@@ -1,0 +1,31 @@
+name: Databases release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - observer-image
+      - publish-databases
+      - .github/workflows/databases-release.yml
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: publish the observer's databases as a release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # creates the release that holds the databases
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./publish-databases "$RUNNER_TEMP/databases"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

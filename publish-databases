@@ -1,0 +1,41 @@
+#!/bin/sh
+set -eu
+
+work="${1:?usage: publish-databases WORK_DIRECTORY}"
+harness="$(cd "$(dirname "$0")" && pwd)"
+image="$(cat "$harness/observer-image")"
+databases_in_image=/var/lib/clamav
+
+rm -rf "$work"
+mkdir -p "$work/image" "$work/databases"
+container="$(docker create "$image")"
+trap 'docker rm "$container" >/dev/null' EXIT
+docker cp --quiet "$container:$databases_in_image/." "$work/image"
+find "$work/image" -maxdepth 1 -type f \( -name '*.cvd' -o -name '*.cld' -o -name '*.cvd.sign' -o -name '*.cld.sign' \) \
+    -exec cp {} "$work/databases/" \;
+
+cd "$work/databases"
+sha256sum -- * > "$work/SHA256SUMS"
+mv "$work/SHA256SUMS" .
+versions="$(find . -maxdepth 1 -name '*.sign' | sed -e 's|^\./||' -e 's|\.c[lv]d\.sign$||' | sort | paste -sd- -)"
+tag="databases-$versions"
+
+if gh release view "$tag" >/dev/null 2>&1; then
+    gh release download "$tag" --pattern SHA256SUMS --output "$work/published-SHA256SUMS"
+    if cmp -s SHA256SUMS "$work/published-SHA256SUMS"; then
+        echo "publish-databases: $tag is already published with these databases"
+        exit 0
+    fi
+    echo "publish-databases: $tag is published with different files; a release is never replaced" >&2
+    exit 1
+fi
+
+gh release create "$tag" --title "Databases $versions" --notes "$(cat <<EOF
+The official databases the observer image loads, copied unchanged out of \`$image\` (\`$databases_in_image\`), for anything that needs the pinned databases without the reference scanner: Debar's acceptance tests fetch them from here and check them against their own checksums.
+
+The databases are under their publisher's terms.
+
+\`SHA256SUMS\` lists every file's SHA-256.
+EOF
+)" -- *
+echo "publish-databases: published $tag"
