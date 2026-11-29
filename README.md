@@ -25,6 +25,8 @@ The comparison harness for [Debar](https://github.com/mkhanal/debar) and the Cla
 | `builder/build-inputs.sh` | Unpacks the pinned databases and builds a sample of inputs with the builder |
 | `builder/prove-against-reference.sh` | Proves built inputs against the reference scanner |
 | `.github/workflows/compare.yml` | The reusable workflow Debar's CI calls |
+| `speed-race/` | The speed race: times Debar and ClamAV on the same files, interleaved, and reports how many times faster Debar is on each kind |
+| `.github/workflows/speed-race.yml` | Runs the speed race weekly and on demand, on amd64 and arm64 |
 
 ## Running it locally
 
@@ -178,6 +180,21 @@ Of the 3,641,493 signatures in the pinned `main` and `daily` databases, **42,530
 `builder/prove-against-reference.sh WORK_DIRECTORY` unpacks `main` and `daily` from the pinned ClamAV image with `sigtool`, builds a sample of inputs in the toolchain image, scans them with that image's `clamscan --allmatch --no-summary --disable-cache`, and fails on any input not detected by the signature it was built for. `EXTENDED_SAMPLE`, `LOGICAL_SAMPLE` and `SAMPLE_SEED` set the sample; the sample is drawn by a small seeded shuffle of the builder's own, so the same seed draws the same signatures whatever crate versions change. The `Builder proof` workflow proves the seed-1 sample (2,500 inputs) on every change and every buildable signature weekly.
 
 The proof reads `clamscan`'s output rather than the observer's reports: it needs only which signatures matched each file, from the same library and databases, and scans with the clean cache off so that identical inputs cannot hide one another.
+
+## The speed race
+
+Debar must scan every kind of file at least twice as fast as ClamAV. Debar checks that on every change by counting instructions, calibrated against wall time once; the speed race checks the same promise with a stopwatch, on GitHub's runners, so a drift in that calibration shows up. It is a report run weekly and on demand (`.github/workflows/speed-race.yml`, on `ubuntu-24.04` and `ubuntu-24.04-arm`), not a gate on Debar's changes. A run fails when a kind's median is below 2×.
+
+```sh
+speed-race/race DEBAR_RELEASE_DIRECTORY CORPUS_DIRECTORY RESULTS_DIRECTORY
+speed-race/summarise RESULTS_DIRECTORY DEBAR_COMMIT
+```
+
+1. **The corpus** is the one Debar's throughput ratchet scans, written by Debar's own `acceptance` crate: `speed-race/corpus` is a small program, copied into Debar's checkout and built there, that writes it. Each kind (`system`, `text`, `html`, `binary`, `pdf`, `ole2`, `tar`) is one folder of about 4 MiB; `system` is the first 4 MiB of `/usr/bin` in Debar's toolchain image.
+2. **One container** runs both scanners: the pinned observer image, with no network, holding `clamscan` and the databases. Debar's release binaries are mounted into it, and `debar-compiler` compiles the same databases into Debar's image there. The corpus, databases and image are copied into the container and read once before timing.
+3. **Like for like.** `clamscan` runs with only the parsers Debar has: the options in `race-in-container.sh` and the engine switch file `parsers-debar-has.cfg` beside the databases. Debar runs `debar measure-scan` with its defaults. Both run on one thread, one file at a time, and neither caches a clean result.
+4. **What is timed.** Each scanner's wall time over a kind's folder, named enough times over to fill about `SCAN_SECONDS` (10 by default), less the median of its wall times over an empty folder, one per round. Start and database or image load are counted on neither side.
+5. **Interleaved rounds.** `ROUNDS` rounds (5 by default) each time both scanners on every kind, alternating which goes first, so the runner's noise falls on both alike. `summarise` writes, per kind, the median of the rounds' ratios and the slowest and fastest round, as "Debar is N× faster than the reference".
 
 ## Using it from Debar's CI
 

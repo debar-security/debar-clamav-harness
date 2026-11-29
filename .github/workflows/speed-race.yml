@@ -1,0 +1,75 @@
+name: Speed race with the reference scanner
+
+on:
+  workflow_dispatch:
+    inputs:
+      debar-ref:
+        description: The Debar commit or ref to race.
+        required: false
+        type: string
+        default: main
+      rounds:
+        description: How many interleaved rounds to time, each scanning every kind once on each side.
+        required: false
+        type: string
+        default: "5"
+      scan-seconds:
+        description: About how many seconds each scanner spends scanning one kind in one round.
+        required: false
+        type: string
+        default: "10"
+  schedule:
+    - cron: "23 4 * * 1"
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  race:
+    name: race (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: harness
+          persist-credentials: false
+      - name: Check out Debar
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mkhanal/debar
+          ref: ${{ inputs.debar-ref || 'main' }}
+          path: debar
+          persist-credentials: false
+      - name: Build Debar
+        working-directory: debar
+        run: ./in-toolchain cargo build --release --locked --bin debar --bin debar-compiler
+      - name: Write the corpus of Debar's throughput ratchet
+        run: |
+          cp -R harness/speed-race/corpus debar/target/speed-race-corpus
+          cp debar/Cargo.lock debar/target/speed-race-corpus/
+          cd debar
+          ./in-toolchain cargo run --release --manifest-path target/speed-race-corpus/Cargo.toml -- \
+            /work/target/speed-race-corpus/slices
+      - name: Race Debar against the reference scanner
+        run: harness/speed-race/race debar/target/release debar/target/speed-race-corpus/slices race-results
+        env:
+          ROUNDS: ${{ inputs.rounds || '5' }}
+          SCAN_SECONDS: ${{ inputs.scan-seconds || '10' }}
+      - name: Report how many times faster Debar is
+        run: |
+          status=0
+          harness/speed-race/summarise race-results "$(git -C debar rev-parse HEAD)" > race-summary.md || status=$?
+          cat race-summary.md >> "$GITHUB_STEP_SUMMARY"
+          cat race-summary.md race-results/loads.tsv race-results/rounds.tsv
+          exit "$status"

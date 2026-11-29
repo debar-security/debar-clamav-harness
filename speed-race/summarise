@@ -1,0 +1,68 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 2 ]; then
+    echo "usage: $0 RESULTS_DIRECTORY DEBAR_COMMIT" >&2
+    exit 2
+fi
+results="$1"
+debar_commit="$2"
+times_required=2
+
+echo "## Debar against the reference scanner, $(awk -F': ' '/^architecture:/ { print $2 }' "$results/machine.txt")"
+echo
+awk -F'\t' -v required="$times_required" '
+    function insert(list, count, value,    i) {
+        for (i = count; i > 0 && list[i] > value; i--) list[i + 1] = list[i]
+        list[i + 1] = value
+    }
+    function median(list, count) {
+        return count % 2 ? list[(count + 1) / 2] : (list[count / 2] + list[count / 2 + 1]) / 2
+    }
+    function shown(times) { return times >= 10 ? sprintf("%.0f×", times) : sprintf("%.1f×", times) }
+    FNR == 1 { file++; next }
+    file == 1 && $2 == "reference" { insert(reference_loads, ++reference_load_count, $3) }
+    file == 1 && $2 == "debar" { insert(debar_loads, ++debar_load_count, $3) }
+    file == 2 {
+        if (!($2 in seen)) { seen[$2] = 1; order[++kinds] = $2 }
+        total[$1, $2, $3] = $6
+        copies[$1, $2, $3] = $4
+        if ($1 + 0 > rounds) rounds = $1 + 0
+    }
+    END {
+        load["reference"] = median(reference_loads, reference_load_count)
+        load["debar"] = median(debar_loads, debar_load_count)
+        print "| Kind | Debar is N× faster than the reference (median) | Slowest round | Fastest round |"
+        print "| --- | --- | --- | --- |"
+        below = 0
+        for (k = 1; k <= kinds; k++) {
+            kind = order[k]
+            n = 0
+            split("", ratios)
+            for (r = 1; r <= rounds; r++) {
+                reference = (total[r, kind, "reference"] - load["reference"]) / copies[r, kind, "reference"]
+                debar = (total[r, kind, "debar"] - load["debar"]) / copies[r, kind, "debar"]
+                if (reference > 0 && debar > 0) insert(ratios, n++, reference / debar)
+            }
+            if (n == 0) {
+                printf "| %s | no round measured | | |\n", kind
+                below = 1
+                continue
+            }
+            times = median(ratios, n)
+            mark = ""
+            if (times < required) { mark = " (below " required "×)"; below = 1 }
+            printf "| %s | %s%s | %s | %s |\n", kind, shown(times), mark, shown(ratios[1]), shown(ratios[n])
+        }
+        print ""
+        printf "Median of %d interleaved rounds; at least %d× is required on every kind.\n", rounds, required
+        exit below
+    }
+' "$results/loads.tsv" "$results/rounds.tsv" || status=$?
+echo
+echo "Debar \`$debar_commit\`. Both scanners run on one thread, one file at a time, in one container, over the same files. A scanner's time for a kind is its wall time over the kind's files, named as many times over as fill several seconds, less the median of its wall times over an empty folder, one per round, so neither side's start or database load is counted."
+echo
+echo '```'
+cat "$results/machine.txt"
+echo '```'
+exit "${status:-0}"

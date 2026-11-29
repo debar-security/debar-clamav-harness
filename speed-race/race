@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+
+usage="usage: $0 DEBAR_RELEASE_DIRECTORY CORPUS_DIRECTORY RESULTS_DIRECTORY (ROUNDS, SCAN_SECONDS)"
+if [ "$#" -ne 3 ]; then
+    echo "$usage" >&2
+    exit 2
+fi
+speed_race="$(cd "$(dirname "$0")" && pwd)"
+observer_image="$(cat "$speed_race/../observer-image")"
+debar_release="$(cd "$1" && pwd)"
+corpus="$(cd "$2" && pwd)"
+mkdir -p "$3"
+results="$(cd "$3" && pwd)"
+chmod 777 "$results"
+
+exec docker run --rm --network none --entrypoint bash \
+    --volume "$speed_race:/speed-race:ro" \
+    --volume "$debar_release:/debar:ro" \
+    --volume "$corpus:/corpus:ro" \
+    --volume "$results:/results" \
+    "$observer_image" /speed-race/race-in-container.sh "${ROUNDS:-5}" "${SCAN_SECONDS:-10}" /results
