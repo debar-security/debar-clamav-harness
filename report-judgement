@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+judgement="${1:?usage: report-judgement passed|failed DEBAR_SHA RUN_URL}"
+debar_sha="${2:?usage: report-judgement passed|failed DEBAR_SHA RUN_URL}"
+run_url="${3:?usage: report-judgement passed|failed DEBAR_SHA RUN_URL}"
+label=debar
+issue_title="Debar's main differs from the reference scanner in ways the harness does not yet know"
+
+gh label create "$label" --force --color B60205 \
+    --description "A judgement of Debar's main that Debar mirrors into its own issues" >/dev/null
+
+open_issue="$(gh issue list --state open --label "$label" --json number,title --limit 100 \
+    | jq --raw-output --arg title "$issue_title" 'map(select(.title == $title))[0].number // empty')"
+
+case "$judgement" in
+    failed)
+        if [ -n "$open_issue" ]; then
+            gh issue comment "$open_issue" --body "Still failing at mkhanal/debar@$debar_sha: $run_url"
+            echo "Commented on #$open_issue"
+        else
+            gh issue create --label "$label" --title "$issue_title" --body "$(cat <<BODY
+**Problem.** The comparison finds differences between Debar's main and the reference scanner that the known differences do not list. A signature may observe any of them until the run shows otherwise.
+
+**Evidence.** mkhanal/debar@$debar_sha, judged in $run_url. Each failing job prints its new differences, named by input and object path.
+
+**Done when.** The comparison of Debar's main passes: every new difference is fixed in Debar, or accepted by a person into this repository's known differences with the evidence that no detection depends on it. This issue closes by itself when a later commit passes.
+BODY
+)"
+        fi
+        ;;
+    passed)
+        if [ -n "$open_issue" ]; then
+            gh issue close "$open_issue" --comment "The comparison passes again at mkhanal/debar@$debar_sha: $run_url"
+            echo "Closed #$open_issue"
+        fi
+        ;;
+    *)
+        echo "report-judgement: unknown judgement $judgement" >&2
+        exit 2
+        ;;
+esac

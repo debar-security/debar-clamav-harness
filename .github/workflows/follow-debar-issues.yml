@@ -1,0 +1,29 @@
+name: Follow Debar's mirrors of the regression issues
+
+on:
+  schedule:
+    - cron: "22,52 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  follow:
+    name: follow the closes of Debar's mirror issues
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write # comments on and labels this repository's regression issues
+      actions: write # dispatches the comparison of Debar's main when a mirror is closed by a commit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./follow-debar-issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

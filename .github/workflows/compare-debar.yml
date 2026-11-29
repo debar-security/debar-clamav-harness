@@ -201,6 +201,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      issues: write # opens, comments on and closes the regression issue labelled debar
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -221,12 +222,13 @@ jobs:
         with:
           path: judgement
           key: ${{ needs.choose.outputs.judgement-key }}
-      - name: Report the judgement to Debar
-        run: ./report-to-debar "$(cat judgement)" "$DEBAR_SHA" "$RUN_URL"
+      - name: Keep the regression issue up to date
+        if: github.ref == 'refs/heads/main' && (inputs.debar-ref == '' || inputs.debar-ref == 'main')
+        run: ./report-judgement "$(cat judgement)" "$DEBAR_SHA" "$RUN_URL"
         env:
-          GH_TOKEN: ${{ secrets.DEBAR_REPORTING_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           DEBAR_SHA: ${{ needs.choose.outputs.debar-sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          REPORT_ON_ISSUE: ${{ github.ref == 'refs/heads/main' && (inputs.debar-ref == '' || inputs.debar-ref == 'main') }}
       - name: Fail when the comparison found new differences
         run: test "$(cat judgement)" = passed

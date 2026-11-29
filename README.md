@@ -26,7 +26,8 @@ The comparison harness for [Debar](https://github.com/mkhanal/debar) and the Cla
 | `builder/prove-against-reference.sh` | Proves built inputs against the reference scanner |
 | `.github/workflows/compare.yml` | The reusable workflow that compares one Debar commit with the reference on amd64 and arm64 |
 | `.github/workflows/compare-debar.yml` | Judges each new commit on Debar's `main` with every ratchet, on a schedule, on every push here and on demand |
-| `report-to-debar` | Sets the judgement as a commit status in Debar and keeps one issue there open while `main` fails |
+| `report-judgement` | Keeps one issue labelled `debar` open here while Debar's `main` fails, which Debar mirrors into its own issues |
+| `follow-debar-issues`, `.github/workflows/follow-debar-issues.yml` | Reflect how Debar closed its mirror of a regression issue on the issue here: a commit has Debar's `main` judged again, a close with no commit labels the issue `needs-decision` |
 | `publish-databases`, `.github/workflows/databases-release.yml` | Publish the observer image's databases, unchanged, as a release of this repository: the only way Debar fetches the pinned databases |
 | `speed-race/` | The speed race: times Debar and ClamAV on the same files, interleaved, and reports how many times faster Debar is on each kind |
 | `.github/workflows/speed-race.yml` | Runs the speed race weekly and on demand, on amd64 and arm64 |
@@ -205,8 +206,15 @@ Debar's own repository and CI never run the reference scanner. This repository p
 
 - **When.** Every 20 minutes, on every push to this repository's `main`, and on demand (`gh workflow run compare-debar.yml -f debar-ref=<commit, branch or tag>`, `-f judge-again=true` to repeat a judgement).
 - **What.** The first job resolves the Debar ref (`main` by default) to a commit. A pair of Debar commit and harness commit is judged once: its judgement is remembered in the Actions cache, so a scheduled run on a pair already judged stops there. Otherwise every ratchet job runs, each through `compare.yml` on amd64 and arm64: the fixtures, the scan-core fixtures under default and lowered limits, raw-only runs, and inputs built from the extended and logical signatures of targets 0, 3, 4 and 7, with every match and without.
-- **Where the result goes.** The run's summary names the commit and its judgement, and the run fails on a new difference. With the `DEBAR_REPORTING_TOKEN` secret set, `report-to-debar` also sets the status `comparison with the reference scanner` on the Debar commit, linking the run, and, for Debar's `main` judged from this repository's `main`, opens one issue in Debar while the comparison fails, comments on it at each later failing commit, and closes it when a commit passes again. Without the secret the judgement stays in this repository's runs.
-- **The token.** A fine-grained personal access token whose resource owner is `mkhanal`, with access to `mkhanal/debar` only and the repository permissions **Commit statuses: read and write** and **Issues: read and write** (Metadata: read comes with them), saved as the Actions secret `DEBAR_REPORTING_TOKEN` of this repository.
+- **Where the result goes.** The run's summary names the commit and its judgement, and the run fails on a new difference. For Debar's `main` judged from this repository's `main`, `report-judgement` keeps one issue here labelled `debar` open while the comparison fails, comments on it at each later failing commit, and closes it when a commit passes again. Debar reads this repository's public `debar` issues on its own schedule and mirrors them into its own issues with its own token, so no secret is needed on either side.
+
+**Regression issues and Debar's mirrors.** Each repository writes only its own issues, with its own `GITHUB_TOKEN`, and reads the other's public ones; neither holds a secret. The states follow rules, never the last writer:
+
+1. An issue here labelled `debar` opens on a failing judgement of Debar's `main` and closes only on evidence: a later judgement passes, because Debar fixed the difference or because a person added it to the known differences (a push here judges `main` again).
+2. Debar mirrors each open one into an issue of its own, marked `<!-- comparison-issue: URL -->`, closes the mirror when the issue here closes, and reopens a mirror closed while the issue here is still open.
+3. Every 30 minutes `follow-debar-issues` reads the close events of each open issue's mirror, each once (it marks the events it handled in its comments): a close by a commit is commented here and has Debar's `main` judged again; a close as not planned, or with no commit, is commented and labelled `needs-decision`, for a person to decide whether the difference becomes a known one.
+
+So a close in Debar never closes the issue here, and only the issue here sets the mirror's state.
 
 A Debar change that closes a gap shows the ratchet lines it no longer needs in the run's output, without failing; a Debar change that makes a difference a person accepts needs its line added here before the judgement passes again.
 
