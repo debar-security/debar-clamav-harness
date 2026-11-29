@@ -14,7 +14,7 @@ The comparison harness for [Debar](https://github.com/mkhanal/debar) and the Cla
 | `stand-in/` | `debar-stand-in`, which writes a valid report of the top-level object alone, to prove the Debar side until Debar can scan |
 | `known-differences.jsonl` | The ratchet for the stand-in: every difference already known |
 | `known-differences-first-match.jsonl` | The stand-in's ratchet when both scanners stop at their first strong detection |
-| `debar-known-differences.jsonl` | The ratchet for Debar, which Debar's CI judges its fixtures and its inputs built from extended and logical signatures of targets 0 and 4 by |
+| `debar-known-differences.jsonl` | The ratchet for Debar, which the comparison of Debar judges its fixtures and its inputs built from extended and logical signatures of targets 0 and 4 by |
 | `debar-known-differences-first-match.jsonl` | Debar's ratchet when both scanners stop at their first strong detection, for its fixtures and its target-0 inputs |
 | `debar-known-differences-web-pages.jsonl` | Debar's ratchet for inputs built from extended and logical signatures of target 3, whose detections come only from a page's normalised views, which Debar does not build yet |
 | `debar-known-differences-text.jsonl` | Debar's ratchet for inputs built from extended and logical signatures of target 7: only an input typed HTML, whose detection comes from the page's normalised JavaScript |
@@ -24,7 +24,10 @@ The comparison harness for [Debar](https://github.com/mkhanal/debar) and the Cla
 | `fixtures/build-containers` | Builds small containers, for raw-only runs: ZIP, gzip, tar and PDF holding the EICAR test file, a ZIP inside binary data, and PE, ELF and OLE2 headers before the generic signature |
 | `builder/build-inputs.sh` | Unpacks the pinned databases and builds a sample of inputs with the builder |
 | `builder/prove-against-reference.sh` | Proves built inputs against the reference scanner |
-| `.github/workflows/compare.yml` | The reusable workflow Debar's CI calls |
+| `.github/workflows/compare.yml` | The reusable workflow that compares one Debar commit with the reference on amd64 and arm64 |
+| `.github/workflows/compare-debar.yml` | Judges each new commit on Debar's `main` with every ratchet, on a schedule, on every push here and on demand |
+| `report-to-debar` | Sets the judgement as a commit status in Debar and keeps one issue there open while `main` fails |
+| `publish-databases`, `.github/workflows/databases-release.yml` | Publish the observer image's databases, unchanged, as a release of this repository: the only way Debar fetches the pinned databases |
 | `speed-race/` | The speed race: times Debar and ClamAV on the same files, interleaved, and reports how many times faster Debar is on each kind |
 | `.github/workflows/speed-race.yml` | Runs the speed race weekly and on demand, on amd64 and arm64 |
 
@@ -196,25 +199,38 @@ speed-race/summarise RESULTS_DIRECTORY DEBAR_COMMIT
 4. **What is timed.** Each scanner's wall time over a kind's folder, named enough times over to fill about `SCAN_SECONDS` (10 by default), less the median of its wall times over an empty folder, one per round. Start and database or image load are counted on neither side.
 5. **Interleaved rounds.** `ROUNDS` rounds (5 by default) each time both scanners on every kind, alternating which goes first, so the runner's noise falls on both alike. `summarise` writes, per kind, the median of the rounds' ratios and the slowest and fastest round, as "Debar is N× faster than the reference".
 
-## Using it from Debar's CI
+## Judging Debar
 
-Debar's CI calls the reusable workflow, pinned to a commit of this repository:
+Debar's own repository and CI never run the reference scanner. This repository pulls Debar and judges it, with the `Compare Debar with the reference scanner` workflow (`compare-debar.yml`):
+
+- **When.** Every 20 minutes, on every push to this repository's `main`, and on demand (`gh workflow run compare-debar.yml -f debar-ref=<commit, branch or tag>`, `-f judge-again=true` to repeat a judgement).
+- **What.** The first job resolves the Debar ref (`main` by default) to a commit. A pair of Debar commit and harness commit is judged once: its judgement is remembered in the Actions cache, so a scheduled run on a pair already judged stops there. Otherwise every ratchet job runs, each through `compare.yml` on amd64 and arm64: the fixtures, the scan-core fixtures under default and lowered limits, raw-only runs, and inputs built from the extended and logical signatures of targets 0, 3, 4 and 7, with every match and without.
+- **Where the result goes.** The run's summary names the commit and its judgement, and the run fails on a new difference. With the `DEBAR_REPORTING_TOKEN` secret set, `report-to-debar` also sets the status `comparison with the reference scanner` on the Debar commit, linking the run, and, for Debar's `main` judged from this repository's `main`, opens one issue in Debar while the comparison fails, comments on it at each later failing commit, and closes it when a commit passes again. Without the secret the judgement stays in this repository's runs.
+- **The token.** A fine-grained personal access token whose resource owner is `mkhanal`, with access to `mkhanal/debar` only and the repository permissions **Commit statuses: read and write** and **Issues: read and write** (Metadata: read comes with them), saved as the Actions secret `DEBAR_REPORTING_TOKEN` of this repository.
+
+A Debar change that closes a gap shows the ratchet lines it no longer needs in the run's output, without failing; a Debar change that makes a difference a person accepts needs its line added here before the judgement passes again.
+
+## The reusable workflow
+
+`compare.yml` compares one Debar commit:
 
 ```yaml
 jobs:
   compare:
     permissions:
       contents: read
-    uses: mkhanal/debar-clamav-harness/.github/workflows/compare.yml@<commit>
+    uses: $/.github/workflows/compare.yml
     with:
-      harness-ref: <the same commit>
+      harness-ref: ${{ github.sha }}
+      debar-repository: mkhanal/debar
+      debar-ref: <the commit>
       build-command: ./in-toolchain cargo build --release --locked
       debar-command: debar/target/release/debar <arguments that scan "$HARNESS_INPUT" with the databases in "$HARNESS_DATABASES" and write the report to "$HARNESS_REPORT">
 ```
 
-With `built-target: "0"` it scans, instead of the fixtures, an input built from every buildable extended signature of that target type plus `boundary-sample` (default 2,000) signatures across a 128 KiB boundary, and reports how many each scanner detected under the signature each input was built for. `extended-sample` (default every one) and `logical-sample` (default none) set how many extended and logical signatures of the target the inputs are built from; Debar's logical-signature jobs pass `extended-sample: "0"` and a `logical-sample` above the count. `matching: first` runs both scanners without all-match. `fixture-sets` names the fixture sets to scan in place of the basic one (`basic`, `scan-core`, `containers`, separated by spaces), and `scan-options` the settings both scanners run with, as `--scan-options` takes them. `known-differences` names the ratchet file to judge by (default `known-differences.jsonl`); Debar passes `debar-known-differences.jsonl`, or for targets 3 and 7 the ratchet named for that target's content.
+With `built-target: "0"` it scans, instead of the fixtures, an input built from every buildable extended signature of that target type plus `boundary-sample` (default 2,000) signatures across a 128 KiB boundary, and reports how many each scanner detected under the signature each input was built for. `extended-sample` (default every one) and `logical-sample` (default none) set how many extended and logical signatures of the target the inputs are built from; the logical-signature jobs pass `extended-sample: "0"` and a `logical-sample` above the count. `matching: first` runs both scanners without all-match. `fixture-sets` names the fixture sets to scan in place of the basic one (`basic`, `scan-core`, `containers`, separated by spaces), and `scan-options` the settings both scanners run with, as `--scan-options` takes them. `known-differences` names the ratchet file to judge by (default `known-differences.jsonl`); Debar's jobs pass `debar-known-differences.jsonl`, or for targets 3 and 7 the ratchet named for that target's content.
 
-It runs on amd64 and arm64. It checks out this repository at `harness-ref` into `harness/` and Debar (by default the calling repository at the triggering commit; `debar-repository` and `debar-ref` override them) into `debar/`, runs `build-command` inside `debar/`, builds the fixtures unless `inputs-directory` names others, and runs `harness/run-harness run` from the directory holding both checkouts with this repository's known differences. This repository's own CI calls the same workflow with the stand-in as Debar.
+It runs on amd64 and arm64. It checks out this repository at `harness-ref` into `harness/` and Debar (`debar-repository` at `debar-ref`, by default the calling repository at the triggering commit) into `debar/`, runs `build-command` inside `debar/`, builds the fixtures unless `inputs-directory` names others, and runs `harness/run-harness run` from the directory holding both checkouts with this repository's known differences. This repository's own CI calls the same workflow with the stand-in as Debar.
 
 ## The observer image
 

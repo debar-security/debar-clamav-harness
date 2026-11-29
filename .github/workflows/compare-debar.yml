@@ -1,0 +1,232 @@
+name: Compare Debar with the reference scanner
+
+on:
+  schedule:
+    - cron: "*/20 * * * *"
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      debar-ref:
+        description: The Debar commit, branch or tag to judge.
+        required: false
+        type: string
+        default: main
+      judge-again:
+        description: Judge the commit even when this harness commit has already judged it.
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  choose:
+    name: choose the Debar commit to judge
+    runs-on: ubuntu-24.04
+    permissions: {}
+    outputs:
+      debar-sha: ${{ steps.commit.outputs.sha }}
+      judgement-key: ${{ steps.commit.outputs.judgement-key }}
+      judge: ${{ steps.judged.outputs.cache-hit != 'true' || inputs.judge-again == true }}
+    steps:
+      - name: Resolve the Debar commit
+        id: commit
+        run: |
+          sha="$(gh api "repos/mkhanal/debar/commits/${DEBAR_REF:-main}" --jq .sha)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "judgement-key=judgement-debar-$sha-harness-$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "Debar ${DEBAR_REF:-main} is $sha" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          DEBAR_REF: ${{ inputs.debar-ref }}
+          GH_TOKEN: ${{ github.token }}
+      - name: Look for an earlier judgement of this commit by this harness commit
+        id: judged
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: judgement
+          key: ${{ steps.commit.outputs.judgement-key }}
+          lookup-only: true
+
+  compare:
+    name: ${{ matrix.name }}
+    needs: choose
+    if: needs.choose.outputs.judge == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: the harness's fixtures
+            known-differences: debar-known-differences.jsonl
+          - name: inputs built from every generic extended signature, and across window boundaries
+            known-differences: debar-known-differences.jsonl
+            built-target: "0"
+            boundary-sample: "2000"
+          - name: inputs built from every extended signature for web pages
+            known-differences: debar-known-differences-web-pages.jsonl
+            built-target: "3"
+            boundary-sample: "0"
+          - name: inputs built from every extended signature for mail
+            known-differences: debar-known-differences.jsonl
+            built-target: "4"
+            boundary-sample: "0"
+          - name: inputs built from every extended signature for text
+            known-differences: debar-known-differences-text.jsonl
+            built-target: "7"
+            boundary-sample: "0"
+          - name: inputs built from every generic logical signature
+            known-differences: debar-known-differences.jsonl
+            built-target: "0"
+            boundary-sample: "0"
+            extended-sample: "0"
+            logical-sample: "1000000"
+          - name: inputs built from every logical signature for web pages
+            known-differences: debar-known-differences-web-pages.jsonl
+            built-target: "3"
+            boundary-sample: "0"
+            extended-sample: "0"
+            logical-sample: "1000000"
+          - name: inputs built from every logical signature for mail
+            known-differences: debar-known-differences.jsonl
+            built-target: "4"
+            boundary-sample: "0"
+            extended-sample: "0"
+            logical-sample: "1000000"
+          - name: inputs built from every logical signature for text
+            known-differences: debar-known-differences-text.jsonl
+            built-target: "7"
+            boundary-sample: "0"
+            extended-sample: "0"
+            logical-sample: "1000000"
+          - name: the harness's fixtures, without every match
+            known-differences: debar-known-differences-first-match.jsonl
+            matching: first
+          - name: inputs built from every generic extended signature, and across window boundaries, without every match
+            known-differences: debar-known-differences-first-match.jsonl
+            matching: first
+            built-target: "0"
+            boundary-sample: "2000"
+          - name: inputs built from every generic logical signature, without every match
+            known-differences: debar-known-differences-first-match.jsonl
+            matching: first
+            built-target: "0"
+            boundary-sample: "0"
+            extended-sample: "0"
+            logical-sample: "1000000"
+          - name: the scan-core fixtures
+            known-differences: debar-known-differences-scan-core.jsonl
+            fixture-sets: scan-core
+          - name: the scan-core fixtures, without every match
+            known-differences: debar-known-differences-scan-core.jsonl
+            fixture-sets: scan-core
+            matching: first
+          - name: the scan-core fixtures, under lowered limits
+            known-differences: debar-known-differences-scan-core.jsonl
+            fixture-sets: scan-core
+            scan-options: "--max-files 3 --max-scan-size 1500000 --max-file-size 2000000 --max-recursion 2 --alert-exceeds-max"
+          - name: the scan-core fixtures, under lowered limits, without every match
+            known-differences: debar-known-differences-scan-core.jsonl
+            fixture-sets: scan-core
+            scan-options: "--max-files 3 --max-scan-size 1500000 --max-file-size 2000000 --max-recursion 2 --alert-exceeds-max"
+            matching: first
+          - name: every fixture, raw-only
+            known-differences: debar-known-differences-scan-core.jsonl
+            fixture-sets: basic scan-core containers
+            scan-options: "--raw-only"
+          - name: every fixture, raw-only, without every match
+            known-differences: debar-known-differences-scan-core.jsonl
+            fixture-sets: basic scan-core containers
+            scan-options: "--raw-only"
+            matching: first
+          - name: every fixture, raw-only, under lowered limits
+            known-differences: debar-known-differences-scan-core.jsonl
+            fixture-sets: basic scan-core containers
+            scan-options: "--raw-only --max-files 2 --max-scan-size 200000 --max-file-size 2000000"
+          - name: every fixture, raw-only, under lowered limits, without every match
+            known-differences: debar-known-differences-scan-core.jsonl
+            fixture-sets: basic scan-core containers
+            scan-options: "--raw-only --max-files 2 --max-scan-size 200000 --max-file-size 2000000"
+            matching: first
+          - name: inputs built from every generic extended signature, and across window boundaries, raw-only
+            known-differences: debar-known-differences-scan-core.jsonl
+            built-target: "0"
+            boundary-sample: "2000"
+            scan-options: "--raw-only"
+          - name: inputs built from every generic logical signature, raw-only
+            known-differences: debar-known-differences-scan-core.jsonl
+            built-target: "0"
+            boundary-sample: "0"
+            extended-sample: "0"
+            logical-sample: "1000000"
+            scan-options: "--raw-only"
+          - name: inputs built from every generic logical signature, raw-only, without every match
+            known-differences: debar-known-differences-scan-core.jsonl
+            built-target: "0"
+            boundary-sample: "0"
+            extended-sample: "0"
+            logical-sample: "1000000"
+            scan-options: "--raw-only"
+            matching: first
+    permissions:
+      contents: read
+    uses: $/.github/workflows/compare.yml
+    with:
+      harness-ref: ${{ github.sha }}
+      debar-repository: mkhanal/debar
+      debar-ref: ${{ needs.choose.outputs.debar-sha }}
+      known-differences: ${{ matrix.known-differences }}
+      built-target: ${{ matrix.built-target || '' }}
+      boundary-sample: ${{ matrix.boundary-sample || '2000' }}
+      extended-sample: ${{ matrix.extended-sample || '1000000' }}
+      logical-sample: ${{ matrix.logical-sample || '0' }}
+      matching: ${{ matrix.matching || 'every' }}
+      fixture-sets: ${{ matrix.fixture-sets || 'basic' }}
+      scan-options: ${{ matrix.scan-options || '' }}
+      build-command: ./in-toolchain cargo build --release --locked --bin debar --bin debar-compiler
+      debar-command: >-
+        { test -f debar.image || debar/target/release/debar-compiler --databases "$HARNESS_DATABASES"
+        --image debar.image --account debar-account.json; }
+        && debar/target/release/debar comparison-report --image debar.image
+        $( [ "$HARNESS_MATCHING" = every ] && echo --every-match ) $HARNESS_SCAN_OPTIONS
+        "$HARNESS_INPUT" "$HARNESS_REPORT"
+
+  report:
+    name: report the judgement
+    needs: [choose, compare]
+    if: always() && needs.choose.outputs.judge == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Write the judgement
+        run: |
+          case "$COMPARISON" in
+            success) echo passed ;;
+            failure) echo failed ;;
+            *) echo "The comparison did not finish ($COMPARISON); nothing is judged." >&2; exit 1 ;;
+          esac > judgement
+          echo "Debar $DEBAR_SHA, judged by harness $GITHUB_SHA: $(cat judgement)" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          COMPARISON: ${{ needs.compare.result }}
+          DEBAR_SHA: ${{ needs.choose.outputs.debar-sha }}
+      - name: Remember the judgement, so later runs skip this commit
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: judgement
+          key: ${{ needs.choose.outputs.judgement-key }}
+      - name: Report the judgement to Debar
+        run: ./report-to-debar "$(cat judgement)" "$DEBAR_SHA" "$RUN_URL"
+        env:
+          GH_TOKEN: ${{ secrets.DEBAR_REPORTING_TOKEN }}
+          DEBAR_SHA: ${{ needs.choose.outputs.debar-sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REPORT_ON_ISSUE: ${{ github.ref == 'refs/heads/main' && (inputs.debar-ref == '' || inputs.debar-ref == 'main') }}
+      - name: Fail when the comparison found new differences
+        run: test "$(cat judgement)" = passed
