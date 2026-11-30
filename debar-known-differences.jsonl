@@ -1,12 +1,3 @@
 {"input":"275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f","kind":"detection_only_in_reference","path":[],"signature":"Eicar-Signature"}
 {"input":"fe27bd4cb6a15a16544f782eadcef99b4954d7f7f6d53c45092242226812091a","kind":"detection_only_in_reference","path":["275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f"],"signature":"Eicar-Signature","gap":"Signature programs are not run (Debar piece 7): Eicar-Signature is reported by a bytecode program, on the zip's member as on the test file itself"}
-{"input":"57c0ad8317bb8ea7729d6a9ceb33ec0e9757ed54f8bc2a85539d59107a0f82f9","kind":"detection_only_in_reference","path":[],"signature":"Html.Exploit.CodeBaseExec-2"}
-{"input":"91c2ed742582c1fc1a380fc1d2629691cd0d07f55ffd73587aa076ffcedfd85d","kind":"detection_only_in_reference","path":[],"signature":"Html.Exploit.CodeBaseExec-2"}
-{"input":"57acdd4bcb6e879bc227c7dd1dc94d9359219422213cc112b964c28df136c38b","kind":"detection_only_in_reference","path":[],"signature":"Html.Exploit.CodeBaseExec-2"}
-{"input":"c3f7fd19e62be30f0d16f2b3527421c60890201f7768f1d06764642ad7d65078","kind":"detection_only_in_reference","path":[],"signature":"Html.Exploit.CodeBaseExec-2"}
-{"input":"e41fe69478b155ccdaf1cbb5a9bcec0461ea7c3e3233c5a18de79e77ee831467","kind":"detection_only_in_reference","path":[],"signature":"Html.Trojan.Nimda-4"}
-{"input":"bb9c1dc3ee863ef107d9c1347952b3251b54dd885861121dbbb1a621a65a67bf","kind":"detection_only_in_reference","path":[],"signature":"Html.Trojan.Nimda-4"}
-{"input":"762b6713196794f6f96f589aad17b5bffdac3bdaa7ffdabdda2d12998381cd38","kind":"detection_only_in_reference","path":[],"signature":"Html.Exploit.MHTRedir-19"}
-{"input":"762b6713196794f6f96f589aad17b5bffdac3bdaa7ffdabdda2d12998381cd38","kind":"detection_only_in_reference","path":[],"signature":"Html.Exploit.MHTRedir-18"}
-{"input":"124cf4ddbb5a5e868e14f385b490263738bf055b09e6b8224422bf1de4d07b1c","kind":"detection_only_in_reference","path":[],"signature":"Html.Exploit.IFrame-3"}
 {"input":"7ebe322c678fc2dfb80e908a75fe2b7f768d35d24d1652c77cbb4b7e9b6cffdd","kind":"object_only_in_reference","path":["63f2698796a92c0397cca4b69b5fe8667901439e3bc41ebd8c18a091691e2833"],"type":"CL_TYPE_MSCAB","detections":[]}
