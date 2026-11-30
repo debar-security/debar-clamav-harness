@@ -18,7 +18,6 @@ jobs:
     permissions:
       contents: read
       issues: write # comments on and labels this repository's regression issues
-      actions: write # dispatches the comparison of Debar's main when a mirror is closed by a commit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

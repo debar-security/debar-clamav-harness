@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+debar=mkhanal/debar
+harness="${GH_REPO:?poll-debar-issues needs GH_REPO, this repository}"
+since="${1:-}"
+
+if [ -z "$since" ]; then
+    since="$(gh api "repos/$harness/actions/workflows/poll-debar-issues.yml/runs?status=success&per_page=1" \
+        --jq '.workflow_runs[0].created_at // empty')"
+fi
+if [ -z "$since" ]; then
+    since="$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%SZ)"
+fi
+echo "Debar issues closed as completed since $since"
+
+judged_titles="$(gh run list --workflow compare-debar.yml --limit 1000 --json displayTitle --jq '.[].displayTitle')"
+
+closing_commit() {
+    local issue="$1" closed_at="$2" commit pull_request
+    commit="$(gh api --paginate "repos/$debar/issues/$issue/events?per_page=100" \
+        | jq --slurp --raw-output '[add // [] | .[] | select(.event == "closed")] | last | .commit_id // empty')"
+    if [ -n "$commit" ]; then
+        echo "$commit"
+        return
+    fi
+    pull_request="$(gh api --paginate "repos/$debar/issues/$issue/timeline?per_page=100" \
+        | jq --slurp --raw-output '[add // [] | .[] | select(.event == "cross-referenced") | .source.issue
+            | select(.pull_request.merged_at != null)] | last | .number // empty')"
+    if [ -n "$pull_request" ]; then
+        gh api "repos/$debar/pulls/$pull_request" --jq .merge_commit_sha
+        return
+    fi
+    gh api "repos/$debar/commits?sha=main&until=$closed_at&per_page=1" --jq '.[0].sha'
+}
+
+gh api --paginate "repos/$debar/issues?state=closed&since=$since&per_page=100" \
+    | jq --slurp --raw-output --arg since "$since" 'add // [] | .[]
+        | select(.pull_request == null and .state_reason == "completed" and .closed_at >= $since)
+        | "\(.number) \(.closed_at)"' \
+    | while read -r issue closed_at; do
+        title="Judge the commit that closed mkhanal/debar#$issue"
+        if printf '%s\n' "$judged_titles" | grep -qxF "$title"; then
+            echo "mkhanal/debar#$issue is already judged"
+            continue
+        fi
+        commit="$(closing_commit "$issue" "$closed_at")"
+        gh workflow run compare-debar.yml --ref main -f debar-ref="$commit" -f debar-issue="$issue"
+        echo "Asked for the judgement of mkhanal/debar@$commit, which closed mkhanal/debar#$issue" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+    done

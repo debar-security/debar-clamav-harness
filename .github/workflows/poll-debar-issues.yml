@@ -1,0 +1,35 @@
+name: Poll Debar's closed issues
+
+on:
+  schedule:
+    - cron: "41 * * * *"
+  workflow_dispatch:
+    inputs:
+      since:
+        description: Look at Debar issues closed since this time (ISO 8601), instead of since the last successful poll.
+        required: false
+        type: string
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  poll:
+    name: judge the commit that closed each Debar issue
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # dispatches one comparison per closed Debar issue
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./poll-debar-issues "$SINCE"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SINCE: ${{ inputs.since }}

@@ -32,15 +32,13 @@ gh issue list --label debar --state open --json number,url --limit 100 \
                 fi
                 event_marker="<!-- debar-close-event: $event -->"
                 if [ "$commit" != - ]; then
-                    gh issue comment "$number" --body "$debar#$mirror was closed by mkhanal/debar@$commit. This issue closes only when a comparison of Debar's main passes, so Debar's main is judged again. $event_marker"
-                    gh workflow run compare-debar.yml --ref main -f debar-ref=main
+                    gh issue comment "$number" --body "$debar#$mirror was closed by mkhanal/debar@$commit. This issue closes only when a comparison passes; the poll of Debar's closed issues judges that commit. $event_marker"
                 elif [ "$reason" = not_planned ]; then
                     gh issue comment "$number" --body "$debar#$mirror was closed as not planned by \`$actor\`, with no commit. A person decides whether the difference becomes a known difference; until then this issue stays open, and Debar reopens its mirror. $event_marker"
                     gh issue edit "$number" --add-label needs-decision
                 else
-                    gh issue comment "$number" --body "$debar#$mirror was closed by \`$actor\` with no commit named. If a merged change fixed it, the comparison of Debar's main judged again now closes this issue; otherwise a person decides whether the difference becomes a known difference. $event_marker"
+                    gh issue comment "$number" --body "$debar#$mirror was closed by \`$actor\` with no commit named. If a merged change fixed it, the poll of Debar's closed issues judges it and a pass closes this issue; otherwise a person decides whether the difference becomes a known difference. $event_marker"
                     gh issue edit "$number" --add-label needs-decision
-                    gh workflow run compare-debar.yml --ref main -f debar-ref=main
                 fi
                 echo "Followed the close of $debar#$mirror (event $event) on #$number"
             done
