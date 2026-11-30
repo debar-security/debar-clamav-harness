@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-debar=mkhanal/debar
+debar=debar-security/debar
 harness="${GH_REPO:?poll-debar-issues needs GH_REPO, this repository}"
 since="${1:-}"
 
@@ -39,12 +39,12 @@ gh api --paginate "repos/$debar/issues?state=closed&since=$since&per_page=100" \
         | select(.pull_request == null and .state_reason == "completed" and .closed_at >= $since)
         | "\(.number) \(.closed_at)"' \
     | while read -r issue closed_at; do
-        title="Judge the commit that closed mkhanal/debar#$issue"
+        title="Judge the commit that closed $debar#$issue"
         if printf '%s\n' "$judged_titles" | grep -qxF "$title"; then
-            echo "mkhanal/debar#$issue is already judged"
+            echo "$debar#$issue is already judged"
             continue
         fi
         commit="$(closing_commit "$issue" "$closed_at")"
         gh workflow run compare-debar.yml --ref main -f debar-ref="$commit" -f debar-issue="$issue"
-        echo "Asked for the judgement of mkhanal/debar@$commit, which closed mkhanal/debar#$issue" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+        echo "Asked for the judgement of $debar@$commit, which closed $debar#$issue" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
     done

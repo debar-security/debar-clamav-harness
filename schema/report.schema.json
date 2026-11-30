@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/mkhanal/debar-clamav-harness/schema/report.schema.json",
+  "$id": "https://github.com/debar-security/debar-clamav-harness/schema/report.schema.json",
   "title": "Scan report record",
   "description": "One line of a scan report in JSON Lines. A report describes one scanned input: its first line is the top-level object, and every later line is an object the scanner reached inside it, each after its parent.",
   "oneOf": [

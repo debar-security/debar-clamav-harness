@@ -27,7 +27,7 @@ RUN cc -std=c11 -O2 -Wall -Wextra -Werror -D_GNU_SOURCE \
         -L/opt/reference/lib -lclamav -Wl,--allow-shlib-undefined
 
 FROM ${CLAMAV_IMAGE}
-LABEL org.opencontainers.image.source="https://github.com/mkhanal/debar-clamav-harness" \
+LABEL org.opencontainers.image.source="https://github.com/debar-security/debar-clamav-harness" \
       org.opencontainers.image.description="Records what libclamav 1.5.4 reaches and detects, object by object, with the official databases of the pinned clamav/clamav-debian image" \
       org.opencontainers.image.licenses="GPL-2.0-only"
 COPY --from=observer /build/clamav-observer /usr/local/bin/clamav-observer

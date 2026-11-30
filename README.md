@@ -1,6 +1,6 @@
 # debar-clamav-harness
 
-The comparison harness for [Debar](https://github.com/mkhanal/debar) and the ClamAV signature format. It scans the same files with ClamAV 1.5.4, the reference scanner the ClamAV databases were written for, and with Debar, lines up what each one reached inside every file and what each one detected, object by object, and names every difference. A committed list of known differences lets it run on every Debar change while most of Debar is still to be built: a run fails only on a difference not on the list.
+The comparison harness for [Debar](https://github.com/debar-security/debar) and the ClamAV signature format. It scans the same files with ClamAV 1.5.4, the reference scanner the ClamAV databases were written for, and with Debar, lines up what each one reached inside every file and what each one detected, object by object, and names every difference. A committed list of known differences lets it run on every Debar change while most of Debar is still to be built: a run fails only on a difference not on the list.
 
 ## The parts
 
@@ -205,7 +205,7 @@ speed-race/summarise RESULTS_DIRECTORY DEBAR_COMMIT
 
 Debar's own repository and CI never run the reference scanner. This repository pulls Debar and judges it, with the `Compare Debar with the reference scanner` workflow (`compare-debar.yml`):
 
-- **When.** Once per piece of work handed in to Debar, not per commit: every hour `poll-debar-issues` finds the Debar issues closed as completed since its last successful run (public API, no token) and, for each issue not yet judged, starts `compare-debar.yml` on the commit that closed it: the closing commit, else the merge commit of the merged pull request that references it, else the head of Debar's `main` when it closed. The run is named `Judge the commit that closed mkhanal/debar#N`, which is how the poll knows an issue is judged. Also: once on Debar's `main` after a push here that changes what judging means (`compare.yml`, the known differences, fixtures, builder, harness, schema, observer pin), and on demand for experiments and branches (`gh workflow run compare-debar.yml -f debar-ref=<commit, branch or tag>`, `-f judge-again=true` to repeat a judgement; `gh workflow run poll-debar-issues.yml -f since=<ISO time>` to look further back).
+- **When.** Once per piece of work handed in to Debar, not per commit: every hour `poll-debar-issues` finds the Debar issues closed as completed since its last successful run (public API, no token) and, for each issue not yet judged, starts `compare-debar.yml` on the commit that closed it: the closing commit, else the merge commit of the merged pull request that references it, else the head of Debar's `main` when it closed. The run is named `Judge the commit that closed debar-security/debar#N`, which is how the poll knows an issue is judged. Also: once on Debar's `main` after a push here that changes what judging means (`compare.yml`, the known differences, fixtures, builder, harness, schema, observer pin), and on demand for experiments and branches (`gh workflow run compare-debar.yml -f debar-ref=<commit, branch or tag>`, `-f judge-again=true` to repeat a judgement; `gh workflow run poll-debar-issues.yml -f since=<ISO time>` to look further back).
 - **What.** The first job resolves the Debar ref (`main` by default) to a commit. A pair of Debar commit and harness commit is judged once: its judgement is remembered in the Actions cache, so a push or dispatch on a pair already judged stops there; a judgement for a closed issue always runs. Otherwise every ratchet job runs, each through `compare.yml` on amd64 and arm64: the fixtures, the scan-core fixtures under default and lowered limits, raw-only runs, and inputs built from the extended and logical signatures of targets 0, 3, 4 and 7, with every match and without.
 - **Where the result goes.** The run's summary names the commit and its judgement, and the run fails on a new difference. For a closed issue's commit or Debar's `main`, judged from this repository's `main`, `report-judgement` keeps one issue here labelled `debar` open while the comparison fails, comments on it at each later failing judgement, and closes it when one passes again; each comment names the Debar commit and the Debar issue it was judged for. Debar reads this repository's public `debar` issues on its own schedule and mirrors them into its own issues with its own token, so no secret is needed on either side.
 
@@ -231,7 +231,7 @@ jobs:
     uses: $/.github/workflows/compare.yml
     with:
       harness-ref: ${{ github.sha }}
-      debar-repository: mkhanal/debar
+      debar-repository: debar-security/debar
       debar-ref: <the commit>
       build-command: ./in-toolchain cargo build --release --locked
       debar-command: debar/target/release/debar <arguments that scan "$HARNESS_INPUT" with the databases in "$HARNESS_DATABASES" and write the report to "$HARNESS_REPORT">
@@ -245,7 +245,7 @@ It runs on amd64 and arm64. It checks out this repository at `harness-ref` into 
 
 `observer/Dockerfile` builds the observer in the pinned `clamav/clamav-debian:1.5.4` image (`sha256:cce3e1a4…`), so the library under observation and the databases are byte for byte those of that image. The image ships no C headers, so the build takes the public headers from the ClamAV 1.5.4 source tarball, checking its SHA-256 (`1af1117a…`), and configures the two generated ones itself. The observer is compiled against them and linked to the image's own `libclamav.so.12`. Databases are never downloaded from ClamAV's servers.
 
-The `Observer image` workflow builds the image natively on amd64 and arm64 whenever `observer/` changes on `main`, checks that each detects the EICAR test file, publishes one multi-architecture image to `ghcr.io/mkhanal/debar-clamav-observer`, and prints its digest. Committing that digest to `observer-image` is what moves the harness to the new observer; the `harness` binary carries the pinned image from the commit it was built at.
+The `Observer image` workflow builds the image natively on amd64 and arm64 whenever `observer/` changes on `main`, checks that each detects the EICAR test file, publishes one multi-architecture image to `ghcr.io/debar-security/debar-clamav-observer`, and prints its digest. Committing that digest to `observer-image` is what moves the harness to the new observer; the `harness` binary carries the pinned image from the commit it was built at.
 
 ## Licences
 

@@ -6,9 +6,9 @@ judgement="${1:?$usage}"
 debar_sha="${2:?$usage}"
 run_url="${3:?$usage}"
 debar_issue="${4:-}"
-judged="mkhanal/debar@$debar_sha"
+judged="debar-security/debar@$debar_sha"
 if [ -n "$debar_issue" ]; then
-    judged="$judged, the commit that closed mkhanal/debar#$debar_issue,"
+    judged="$judged, the commit that closed debar-security/debar#$debar_issue,"
 fi
 label=debar
 issue_title="Debar's main differs from the reference scanner in ways the harness does not yet know"

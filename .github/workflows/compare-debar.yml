@@ -1,5 +1,5 @@
 name: Compare Debar with the reference scanner
-run-name: ${{ inputs.debar-issue != '' && format('Judge the commit that closed mkhanal/debar#{0}', inputs.debar-issue) || format('Compare Debar {0} with the reference scanner', inputs.debar-ref || 'main') }}
+run-name: ${{ inputs.debar-issue != '' && format('Judge the commit that closed debar-security/debar#{0}', inputs.debar-issue) || format('Compare Debar {0} with the reference scanner', inputs.debar-ref || 'main') }}
 
 on:
   push:
@@ -51,10 +51,10 @@ jobs:
       - name: Resolve the Debar commit
         id: commit
         run: |
-          sha="$(gh api "repos/mkhanal/debar/commits/${DEBAR_REF:-main}" --jq .sha)"
+          sha="$(gh api "repos/debar-security/debar/commits/${DEBAR_REF:-main}" --jq .sha)"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "judgement-key=judgement-debar-$sha-harness-$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          echo "Debar ${DEBAR_REF:-main} is $sha${DEBAR_ISSUE:+, the commit that closed mkhanal/debar#$DEBAR_ISSUE}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Debar ${DEBAR_REF:-main} is $sha${DEBAR_ISSUE:+, the commit that closed debar-security/debar#$DEBAR_ISSUE}" >> "$GITHUB_STEP_SUMMARY"
         env:
           DEBAR_REF: ${{ inputs.debar-ref }}
           DEBAR_ISSUE: ${{ inputs.debar-issue }}
@@ -191,7 +191,7 @@ jobs:
     uses: $/.github/workflows/compare.yml
     with:
       harness-ref: ${{ github.sha }}
-      debar-repository: mkhanal/debar
+      debar-repository: debar-security/debar
       debar-ref: ${{ needs.choose.outputs.debar-sha }}
       known-differences: ${{ matrix.known-differences }}
       built-target: ${{ matrix.built-target || '' }}

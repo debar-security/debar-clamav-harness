@@ -106,7 +106,7 @@ jobs:
       - name: Check out the harness
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: mkhanal/debar-clamav-harness
+          repository: debar-security/debar-clamav-harness
           ref: ${{ inputs.harness-ref }}
           path: harness
           persist-credentials: false
