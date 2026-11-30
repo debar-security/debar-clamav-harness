@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use harness::difference::{Difference, DifferenceKind, ObjectPath};
-use harness::ratchet::{Additions, DifferenceListError, KnownDifferences, judge};
+use harness::ratchet::{Additions, DifferenceListError, KnownDifferences, ListedAddition, judge};
 use harness_report::{Sha256, Verdict};
 
 fn sha(fill: u8) -> Sha256 {
@@ -329,4 +329,112 @@ fn a_stronger_potentially_unwanted_verdict_follows_from_a_listed_potentially_unw
 
     assert!(strong_only.fails());
     assert!(!potentially_unwanted.fails());
+}
+
+fn object_only_in(side_debar: bool, input: u8, file_type: &str) -> Difference {
+    let path = ObjectPath(vec![sha(input)]);
+    let file_type = Some(file_type.to_owned());
+    Difference {
+        input: sha(input),
+        kind: if side_debar {
+            DifferenceKind::ObjectOnlyInDebar {
+                path,
+                file_type,
+                detections: vec![],
+            }
+        } else {
+            DifferenceKind::ObjectOnlyInReference {
+                path,
+                file_type,
+                detections: vec![],
+            }
+        },
+    }
+}
+
+const ZIP64_CAUSE: &str = r#""cause":"The reference does not extract ZIP64 entries""#;
+
+#[test]
+fn an_object_only_debar_reached_is_reported_apart_as_an_addition_and_fails_while_unlisted() {
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &Additions::default(),
+        &inputs(&[1]),
+        vec![object_only_in(true, 1, "CL_TYPE_TEXT_ASCII")],
+    );
+
+    assert_eq!(judgement.new, Vec::<Difference>::new());
+    assert_eq!(
+        judgement.additions.unlisted,
+        [object_only_in(true, 1, "CL_TYPE_TEXT_ASCII")]
+    );
+    assert!(judgement.fails());
+}
+
+#[test]
+fn a_rule_covers_a_kind_of_object_only_debar_reached_and_reports_its_cause() {
+    let listed = additions(&format!(
+        r#"{{"kind":"object_only_in_debar","type":"CL_TYPE_TEXT_ASCII",{ZIP64_CAUSE}}}"#
+    ));
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &listed,
+        &inputs(&[1, 2]),
+        vec![
+            object_only_in(true, 1, "CL_TYPE_TEXT_ASCII"),
+            object_only_in(true, 2, "CL_TYPE_PDF"),
+        ],
+    );
+
+    assert_eq!(
+        judgement.additions.listed,
+        [ListedAddition {
+            difference: object_only_in(true, 1, "CL_TYPE_TEXT_ASCII"),
+            cause: "The reference does not extract ZIP64 entries".to_owned(),
+        }]
+    );
+    assert_eq!(
+        judgement.additions.unlisted,
+        [object_only_in(true, 2, "CL_TYPE_PDF")]
+    );
+    assert!(judgement.fails());
+}
+
+#[test]
+fn a_known_difference_cannot_stand_for_an_object_only_debar_reached() {
+    let judgement = judge(
+        &known(r#"{"kind":"object_only_in_debar"}"#),
+        &Additions::default(),
+        &inputs(&[1]),
+        vec![object_only_in(true, 1, "CL_TYPE_TEXT_ASCII")],
+    );
+
+    assert_eq!(judgement.known, Vec::<Difference>::new());
+    assert_eq!(
+        judgement.additions.unlisted,
+        [object_only_in(true, 1, "CL_TYPE_TEXT_ASCII")]
+    );
+    assert!(judgement.fails());
+}
+
+#[test]
+fn an_object_only_the_reference_reached_still_fails_whatever_the_additions_list() {
+    let listed = additions(&format!(
+        r#"{{"kind":"object_only_in_reference",{ZIP64_CAUSE}}}"#
+    ));
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &listed,
+        &inputs(&[1]),
+        vec![object_only_in(false, 1, "CL_TYPE_TEXT_ASCII")],
+    );
+
+    assert_eq!(
+        judgement.new,
+        [object_only_in(false, 1, "CL_TYPE_TEXT_ASCII")]
+    );
+    assert_eq!(judgement.additions.listed, Vec::<ListedAddition>::new());
+    assert!(judgement.fails());
 }

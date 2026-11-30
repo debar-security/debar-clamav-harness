@@ -1,6 +1,6 @@
 # debar-clamav-harness
 
-The comparison harness for [Debar](https://github.com/debar-security/debar) and the ClamAV signature format. It scans the same files with ClamAV 1.5.4, the reference scanner the ClamAV databases were written for, and with Debar, lines up what each one reached inside every file and what each one detected, object by object, and names every difference. A committed list of known differences lets it run on every Debar change while most of Debar is still to be built: a run fails only on a difference not on the list. The reference's detections are a floor for Debar, not a ceiling: a detection only Debar makes is an addition, reported apart and passing once its kind is listed with its cause.
+The comparison harness for [Debar](https://github.com/debar-security/debar) and the ClamAV signature format. It scans the same files with ClamAV 1.5.4, the reference scanner the ClamAV databases were written for, and with Debar, lines up what each one reached inside every file and what each one detected, object by object, and names every difference. A committed list of known differences lets it run on every Debar change while most of Debar is still to be built: a run fails only on a difference not on the list. The reference's detections are a floor for Debar, not a ceiling: a detection only Debar makes, or an object only Debar reached, is an addition, reported apart and passing once its kind is listed with its cause.
 
 ## The parts
 
@@ -18,7 +18,7 @@ The comparison harness for [Debar](https://github.com/debar-security/debar) and 
 | `debar-known-differences-first-match.jsonl` | Debar's ratchet when both scanners stop at their first strong detection, for its fixtures and its target-0 inputs |
 | `debar-known-differences-web-pages.jsonl` | Debar's ratchet for inputs built from extended and logical signatures of target 3, whose detections come only from a page's normalised views, which Debar does not build yet |
 | `debar-known-differences-text.jsonl` | Debar's ratchet for inputs built from extended and logical signatures of target 7: only an input typed HTML, whose detection comes from the page's normalised JavaScript |
-| `debar-additions.jsonl` | The [additions](#additions) every Debar job judges by: each kind of detection only Debar makes, with its cause |
+| `debar-additions.jsonl` | The [additions](#additions) every Debar job judges by: each kind of detection only Debar makes, or object only Debar reached, with its cause |
 | `debar-known-differences-scan-core.jsonl` | Debar's ratchet for the scan-core fixtures under default and lowered limits, and for raw-only runs: only what pieces after the scan core deliver |
 | `fixtures/build` | Builds the small fixture files CI compares: the EICAR test file, a zip holding it beside a clean file, a clean text file and a file too small to scan |
 | `fixtures/build-scan-core` | Builds the scan-core fixtures, kinds that need no format parser: binary data with an official generic signature at its start, across and after the first 128 KiB, at its end and past 2 MiB; compiled Python and an AI model; three ignored kinds; RAR and 7z markers inside binary data, eleven of them, one across the first 128 KiB and one holding 1 MiB; and binary data an official handler-type signature rescans as PDF |
@@ -156,17 +156,19 @@ The list only shrinks as Debar's pieces land. A line is added only when a person
 
 ## Additions
 
-Debar must report every detection the reference reports, but the reference's detections are a floor, not a ceiling: where the reference misses a detection because of a defect, or a limit set for its own design's resources, Debar may detect more. So a difference that shows Debar detecting more is an **addition**, judged apart from the other differences:
+Debar must report every detection the reference reports, but the reference's detections are a floor, not a ceiling: where the reference misses a detection because of a defect, or a limit set for its own design's resources, Debar may detect more, and may hand matching more of a file than the reference reaches, such as ZIP64 entries or files attached inside a PDF. So a difference that shows Debar detecting or reaching more is an **addition**, judged apart from the other differences:
 
-- a `detection_only_in_debar`, and
+- a `detection_only_in_debar`,
+- an `object_only_in_debar`, and
 - a `verdict_differs` where Debar's verdict is stronger: `potentially_unwanted` or `strong_indicator` where the reference found nothing, or `strong_indicator` where it found only a potentially unwanted one.
 
-Everything else still fails unless it is a known difference: a detection only the reference makes, a weaker verdict from Debar (or any verdict difference involving `trusted`), and, when the reference reports a detection without all-match, a Debar name that is not one of the reference's (`detection_not_reported_by_reference`) or not of its class.
+Everything else still fails unless it is a known difference: a detection only the reference makes, an object only the reference reached, a weaker verdict from Debar (or any verdict difference involving `trusted`), and, when the reference reports a detection without all-match, a Debar name that is not one of the reference's (`detection_not_reported_by_reference`) or not of its class.
 
-`debar-additions.jsonl` lists the additions a person has reviewed, in the same line format as the known differences, with a `cause` in place of the `gap`. Every line must name its cause, as a sentence a user of the reference can check against its public behaviour: the limit or defect that makes the reference miss what Debar detects. Notes on how the reference works inside stay in Debar's private study folder.
+`debar-additions.jsonl` lists the additions a person has reviewed, in the same line format as the known differences, with a `cause` in place of the `gap`. Every line must name its cause, as a sentence a user of the reference can check against its public behaviour: the limit or defect that makes the reference miss what Debar detects or reaches. Notes on how the reference works inside stay in Debar's private study folder.
 
 ```json
 {"kind":"detection_only_in_debar","signature":"Html.Example-1","cause":"The reference does not normalise an HTML page over its 40 MiB limit (MaxHTMLNormalize), so a signature on the page's normalised views never matches it"}
+{"kind":"object_only_in_debar","type":"CL_TYPE_PDF","cause":"The reference does not extract a file attached inside a PDF, so it never scans what the attachment holds"}
 ```
 
 - A line without an input is a rule for a kind of addition: it covers every addition whose fields include all of its fields, on any input and any number of times, so each kind is reviewed once. A line naming an input covers one occurrence.

@@ -91,7 +91,7 @@ on:
         default: known-differences.jsonl
       additions:
         description: >-
-          The additions to judge detections only Debar makes by, each listed with its cause, a path
+          The additions to judge detections only Debar makes and objects only it reached by, each listed with its cause, a path
           in the harness repository. Without one, every addition fails.
         required: false
         type: string

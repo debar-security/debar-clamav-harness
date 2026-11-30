@@ -77,7 +77,7 @@ impl DifferenceKind {
     #[must_use]
     pub fn is_addition(&self) -> bool {
         match self {
-            Self::DetectionOnlyInDebar { .. } => true,
+            Self::DetectionOnlyInDebar { .. } | Self::ObjectOnlyInDebar { .. } => true,
             Self::VerdictDiffers { reference, debar } => {
                 match (detection_strength(*reference), detection_strength(*debar)) {
                     (Some(reference), Some(debar)) => debar > reference,
@@ -86,7 +86,6 @@ impl DifferenceKind {
             }
             Self::DatabasesDiffer { .. }
             | Self::ObjectOnlyInReference { .. }
-            | Self::ObjectOnlyInDebar { .. }
             | Self::TypeDiffers { .. }
             | Self::DepthDiffers { .. }
             | Self::SizeDiffers { .. }
