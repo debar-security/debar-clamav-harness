@@ -89,6 +89,13 @@ on:
         required: false
         type: string
         default: known-differences.jsonl
+      additions:
+        description: >-
+          The additions to judge detections only Debar makes by, each listed with its cause, a path
+          in the harness repository. Without one, every addition fails.
+        required: false
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -149,6 +156,9 @@ jobs:
           else
             set -- --input "${INPUTS_DIRECTORY:-fixtures}"
           fi
+          if [ -n "$ADDITIONS" ]; then
+            set -- "$@" --additions "harness/$ADDITIONS"
+          fi
           harness/run-harness run "$@" \
             --debar-command "$DEBAR_COMMAND" \
             --known-differences "harness/$KNOWN_DIFFERENCES" \
@@ -159,6 +169,7 @@ jobs:
           INPUTS_DIRECTORY: ${{ inputs.inputs-directory }}
           BUILT_TARGET: ${{ inputs.built-target }}
           KNOWN_DIFFERENCES: ${{ inputs.known-differences }}
+          ADDITIONS: ${{ inputs.additions }}
           MATCHING: ${{ inputs.matching }}
           SCAN_OPTIONS: ${{ inputs.scan-options }}
           DEBAR_COMMAND: ${{ inputs.debar-command }}

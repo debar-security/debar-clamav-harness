@@ -8,15 +8,16 @@ use harness::console::print_outcome;
 use harness::debar_command::DebarCommand;
 use harness::matching::Matching;
 use harness::observer::Observer;
-use harness::ratchet::KnownDifferences;
+use harness::ratchet::{Additions, KnownDifferences};
 use harness::run::{RunSettings, compare_reports, judge, run};
 use harness::scan_options::ScanOptions;
 
 const USAGE: &str = "usage:
   harness compare --reference REPORT --debar REPORT [--known-differences FILE]
-                  [--reference-every-match REPORT]
+                  [--additions FILE] [--reference-every-match REPORT]
   harness run --input FILE_OR_DIRECTORY --debar-command COMMAND
-              [--known-differences FILE] [--observer-image IMAGE] [--work-directory DIRECTORY]
+              [--known-differences FILE] [--additions FILE] [--observer-image IMAGE]
+              [--work-directory DIRECTORY]
               [--manifest FILE] [--matching every|first] [--scan-options OPTIONS]
 
 harness run scans every file of the input with the reference observer and with COMMAND,
@@ -36,8 +37,12 @@ reports a limit reached as a detection, and --raw-only scans raw-only: every par
 object typed and then matched once against the signatures for any type. The observer takes
 them as they are, and COMMAND finds them in HARNESS_SCAN_OPTIONS.
 
-Exit status: 0 when every difference is a known one, 1 when a new difference was found,
-2 when the comparison could not be made.";
+A detection only Debar makes, or a stronger verdict, is an addition: it is judged by the
+additions named with --additions, each listed with its cause, never by the known
+differences, and fails the run when no line of the additions covers it.
+
+Exit status: 0 when every difference is a known one and every addition a listed one, 1 when
+a new difference or an unlisted addition was found, 2 when the comparison could not be made.";
 
 const EXIT_NEW_DIFFERENCES: u8 = 1;
 const EXIT_NOT_COMPARED: u8 = 2;
@@ -49,11 +54,13 @@ enum Task {
         reference_every_match: Option<PathBuf>,
         debar: PathBuf,
         known_differences: Option<PathBuf>,
+        additions: Option<PathBuf>,
     },
     Run {
         input: PathBuf,
         debar_command: String,
         known_differences: Option<PathBuf>,
+        additions: Option<PathBuf>,
         observer_image: Option<String>,
         work_directory: Option<PathBuf>,
         manifest: Option<PathBuf>,
@@ -80,8 +87,10 @@ fn perform(task: Task) -> Result<bool, String> {
             reference_every_match,
             debar,
             known_differences,
+            additions,
         } => {
             let known = read_known_differences(known_differences.as_deref())?;
+            let additions = read_additions(additions.as_deref())?;
             let compared = compare_reports(
                 debar.display().to_string(),
                 &reference,
@@ -89,12 +98,13 @@ fn perform(task: Task) -> Result<bool, String> {
                 &debar,
             )
             .map_err(|error| error.to_string())?;
-            judge(&known, vec![compared])
+            judge(&known, &additions, vec![compared])
         }
         Task::Run {
             input,
             debar_command,
             known_differences,
+            additions,
             observer_image,
             work_directory,
             manifest,
@@ -109,6 +119,7 @@ fn perform(task: Task) -> Result<bool, String> {
                 matching,
                 scan_options,
                 known_differences: read_known_differences(known_differences.as_deref())?,
+                additions: read_additions(additions.as_deref())?,
                 work_directory: work_directory
                     .unwrap_or_else(|| std::env::temp_dir().join(DEFAULT_WORK_DIRECTORY_NAME)),
                 manifest,
@@ -130,6 +141,15 @@ fn read_known_differences(path: Option<&Path>) -> Result<KnownDifferences, Strin
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
+fn read_additions(path: Option<&Path>) -> Result<Additions, String> {
+    let Some(path) = path else {
+        return Ok(Additions::default());
+    };
+    let file =
+        File::open(path).map_err(|error| format!("cannot open {}: {error}", path.display()))?;
+    Additions::read(BufReader::new(file)).map_err(|error| format!("{}: {error}", path.display()))
+}
+
 fn parse_task(arguments: Vec<OsString>) -> Result<Task, String> {
     let mut arguments = arguments.into_iter();
     let task = arguments.next();
@@ -146,6 +166,7 @@ fn parse_task(arguments: Vec<OsString>) -> Result<Task, String> {
             reference_every_match: options.reference_every_match.map(PathBuf::from),
             debar: required("--debar", options.debar.clone())?.into(),
             known_differences: options.known_differences.map(PathBuf::from),
+            additions: options.additions.map(PathBuf::from),
         }),
         Some("run") => Ok(Task::Run {
             input: required("--input", options.input.clone())?.into(),
@@ -153,6 +174,7 @@ fn parse_task(arguments: Vec<OsString>) -> Result<Task, String> {
                 .into_string()
                 .map_err(|_| "--debar-command must be valid UTF-8".to_owned())?,
             known_differences: options.known_differences.map(PathBuf::from),
+            additions: options.additions.map(PathBuf::from),
             observer_image: options
                 .observer_image
                 .map(OsString::into_string)
@@ -189,6 +211,7 @@ struct Options {
     input: Option<OsString>,
     debar_command: Option<OsString>,
     known_differences: Option<OsString>,
+    additions: Option<OsString>,
     observer_image: Option<OsString>,
     work_directory: Option<OsString>,
     manifest: Option<OsString>,
@@ -205,6 +228,7 @@ impl Options {
             Some("--input") => &mut self.input,
             Some("--debar-command") => &mut self.debar_command,
             Some("--known-differences") => &mut self.known_differences,
+            Some("--additions") => &mut self.additions,
             Some("--observer-image") => &mut self.observer_image,
             Some("--work-directory") => &mut self.work_directory,
             Some("--manifest") => &mut self.manifest,

@@ -11,6 +11,7 @@ What this repository is and how its parts fit: [README.md](README.md).
 - **Rust runs in Debar's toolchain image**: `./in-toolchain <command>`, pinned in `toolchain-image`. `./in-toolchain ./check` runs every check CI runs.
 - **Images are pinned by digest**, and actions by commit SHA. Workflows stay zizmor-clean, with the least token permissions and no `pull_request_target`.
 - **`known-differences.jsonl` only shrinks**, except when a person accepts a new difference; the commit adding it says why.
+- **`debar-additions.jsonl` grows only by review.** A detection only Debar makes is an addition, not a regression; a line is added only when a person has reviewed that kind of addition, and its `cause` names the reference's defect or resource limit as its public behaviour shows it, never its internals.
 
 ## Commits
 

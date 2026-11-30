@@ -3,7 +3,7 @@ use std::fmt;
 
 use harness_report::{Object, ObjectId, Report, Sha256};
 
-use crate::difference::{Difference, DifferenceKind, ObjectPath};
+use crate::difference::{DetectionClass, Difference, DifferenceKind, ObjectPath};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DifferentInputs {
@@ -33,9 +33,12 @@ pub fn compare_first_match(
     debar: &Report,
 ) -> Result<Vec<Difference>, DifferentInputs> {
     same_input(reference, reference_every_match)?;
+    let allowed = every_detection(reference_every_match);
+    if allowed.is_empty() && every_detection(reference).is_empty() {
+        return compare_with(reference, debar, Detections::PerObjectSets);
+    }
     let mut differences = compare_with(reference, debar, Detections::FirstMatchName)?;
     let input = reference.top_level().sha256;
-    let allowed = every_detection(reference_every_match);
     let reference_classes: BTreeSet<DetectionClass> = every_detection(reference)
         .iter()
         .map(|signature| DetectionClass::of(signature))
@@ -57,27 +60,6 @@ pub fn compare_first_match(
 enum Detections {
     PerObjectSets,
     FirstMatchName,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum DetectionClass {
-    Strong,
-    PotentiallyUnwanted,
-}
-
-const POTENTIALLY_UNWANTED_PREFIXES: [&str; 3] = ["PUA.", "Heuristics.", "BC.Heuristics."];
-
-impl DetectionClass {
-    fn of(signature: &str) -> Self {
-        if POTENTIALLY_UNWANTED_PREFIXES
-            .iter()
-            .any(|prefix| signature.starts_with(prefix))
-        {
-            Self::PotentiallyUnwanted
-        } else {
-            Self::Strong
-        }
-    }
 }
 
 #[must_use]
@@ -264,6 +246,9 @@ impl Comparison<'_> {
             ),
         };
         self.kinds.push(kind);
+        if let (Side::Debar, Detections::PerObjectSets) = (side, self.detections) {
+            self.compare_detections(&path, &[], &object.detections);
+        }
         for child in children {
             self.report_unmatched(&path, child, side);
         }

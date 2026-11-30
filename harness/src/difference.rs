@@ -73,6 +73,71 @@ pub enum DifferenceKind {
     },
 }
 
+impl DifferenceKind {
+    #[must_use]
+    pub fn is_addition(&self) -> bool {
+        match self {
+            Self::DetectionOnlyInDebar { .. } => true,
+            Self::VerdictDiffers { reference, debar } => {
+                match (detection_strength(*reference), detection_strength(*debar)) {
+                    (Some(reference), Some(debar)) => debar > reference,
+                    (None, _) | (_, None) => false,
+                }
+            }
+            Self::DatabasesDiffer { .. }
+            | Self::ObjectOnlyInReference { .. }
+            | Self::ObjectOnlyInDebar { .. }
+            | Self::TypeDiffers { .. }
+            | Self::DepthDiffers { .. }
+            | Self::SizeDiffers { .. }
+            | Self::HashDiffers { .. }
+            | Self::DetectionOnlyInReference { .. }
+            | Self::DetectionNotReportedByReference { .. }
+            | Self::DetectionOfAnotherClass { .. } => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DetectionClass {
+    Strong,
+    PotentiallyUnwanted,
+}
+
+const POTENTIALLY_UNWANTED_PREFIXES: [&str; 3] = ["PUA.", "Heuristics.", "BC.Heuristics."];
+
+impl DetectionClass {
+    #[must_use]
+    pub fn of(signature: &str) -> Self {
+        if POTENTIALLY_UNWANTED_PREFIXES
+            .iter()
+            .any(|prefix| signature.starts_with(prefix))
+        {
+            Self::PotentiallyUnwanted
+        } else {
+            Self::Strong
+        }
+    }
+
+    #[must_use]
+    pub fn reported_by(verdict: Verdict) -> Option<Self> {
+        match verdict {
+            Verdict::StrongIndicator => Some(Self::Strong),
+            Verdict::PotentiallyUnwanted => Some(Self::PotentiallyUnwanted),
+            Verdict::NothingFound | Verdict::Trusted => None,
+        }
+    }
+}
+
+fn detection_strength(verdict: Verdict) -> Option<u8> {
+    match verdict {
+        Verdict::NothingFound => Some(0),
+        Verdict::PotentiallyUnwanted => Some(1),
+        Verdict::StrongIndicator => Some(2),
+        Verdict::Trusted => None,
+    }
+}
+
 impl ObjectPath {
     #[must_use]
     pub fn child(&self, content: Sha256) -> Self {

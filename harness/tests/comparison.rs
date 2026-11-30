@@ -119,6 +119,38 @@ fn an_object_only_debar_reached_is_reported() {
 }
 
 #[test]
+fn each_detection_on_an_object_only_debar_reached_is_also_a_detection_only_in_debar() {
+    let reference = zip_with(vec![]);
+    let debar = zip_with(vec![
+        detected(object(1, Some(0), 1, "CL_TYPE_ZIP", 2), &["Outer", "Outer"]),
+        detected(object(2, Some(1), 2, "CL_TYPE_TEXT_ASCII", 3), &["Inner"]),
+    ]);
+    assert_eq!(
+        kinds(&reference, &debar),
+        [
+            DifferenceKind::ObjectOnlyInDebar {
+                path: path(&[2]),
+                file_type: Some("CL_TYPE_ZIP".to_owned()),
+                detections: vec!["Outer".to_owned(), "Outer".to_owned()],
+            },
+            DifferenceKind::DetectionOnlyInDebar {
+                path: path(&[2]),
+                signature: "Outer".to_owned(),
+            },
+            DifferenceKind::ObjectOnlyInDebar {
+                path: path(&[2, 3]),
+                file_type: Some("CL_TYPE_TEXT_ASCII".to_owned()),
+                detections: vec!["Inner".to_owned()],
+            },
+            DifferenceKind::DetectionOnlyInDebar {
+                path: path(&[2, 3]),
+                signature: "Inner".to_owned(),
+            },
+        ]
+    );
+}
+
+#[test]
 fn identical_siblings_are_paired_one_for_one() {
     let reference = zip_with(vec![
         object(1, Some(0), 1, "CL_TYPE_TEXT_ASCII", 2),
@@ -354,6 +386,32 @@ fn without_every_match_a_name_the_reference_never_reports_for_the_input_is_a_dif
         [DifferenceKind::DetectionNotReportedByReference {
             signature: "Win.Trojan.Other-1".to_owned(),
         }]
+    );
+}
+
+#[test]
+fn without_every_match_when_the_reference_reports_nothing_each_debar_detection_is_one_only_in_debar()
+ {
+    let reference = zip_with(vec![object(1, Some(0), 1, "CL_TYPE_HTML", 2)]);
+    let debar = report(
+        Verdict::StrongIndicator,
+        vec![
+            object(0, None, 0, "CL_TYPE_ZIP", 1),
+            detected(object(1, Some(0), 1, "CL_TYPE_HTML", 2), &["Html.Big"]),
+        ],
+    );
+    assert_eq!(
+        first_match_kinds(&reference, &reference, &debar),
+        [
+            DifferenceKind::VerdictDiffers {
+                reference: Verdict::NothingFound,
+                debar: Verdict::StrongIndicator,
+            },
+            DifferenceKind::DetectionOnlyInDebar {
+                path: path(&[2]),
+                signature: "Html.Big".to_owned(),
+            },
+        ]
     );
 }
 

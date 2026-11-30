@@ -8,6 +8,7 @@ on:
       - .github/workflows/compare.yml
       - .github/workflows/compare-debar.yml
       - "*known-differences*.jsonl"
+      - debar-additions.jsonl
       - fixtures/**
       - builder/**
       - harness/**
@@ -194,6 +195,7 @@ jobs:
       debar-repository: debar-security/debar
       debar-ref: ${{ needs.choose.outputs.debar-sha }}
       known-differences: ${{ matrix.known-differences }}
+      additions: debar-additions.jsonl
       built-target: ${{ matrix.built-target || '' }}
       boundary-sample: ${{ matrix.boundary-sample || '2000' }}
       extended-sample: ${{ matrix.extended-sample || '1000000' }}

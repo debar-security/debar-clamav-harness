@@ -1,6 +1,6 @@
 # debar-clamav-harness
 
-The comparison harness for [Debar](https://github.com/debar-security/debar) and the ClamAV signature format. It scans the same files with ClamAV 1.5.4, the reference scanner the ClamAV databases were written for, and with Debar, lines up what each one reached inside every file and what each one detected, object by object, and names every difference. A committed list of known differences lets it run on every Debar change while most of Debar is still to be built: a run fails only on a difference not on the list.
+The comparison harness for [Debar](https://github.com/debar-security/debar) and the ClamAV signature format. It scans the same files with ClamAV 1.5.4, the reference scanner the ClamAV databases were written for, and with Debar, lines up what each one reached inside every file and what each one detected, object by object, and names every difference. A committed list of known differences lets it run on every Debar change while most of Debar is still to be built: a run fails only on a difference not on the list. The reference's detections are a floor for Debar, not a ceiling: a detection only Debar makes is an addition, reported apart and passing once its kind is listed with its cause.
 
 ## The parts
 
@@ -18,6 +18,7 @@ The comparison harness for [Debar](https://github.com/debar-security/debar) and 
 | `debar-known-differences-first-match.jsonl` | Debar's ratchet when both scanners stop at their first strong detection, for its fixtures and its target-0 inputs |
 | `debar-known-differences-web-pages.jsonl` | Debar's ratchet for inputs built from extended and logical signatures of target 3, whose detections come only from a page's normalised views, which Debar does not build yet |
 | `debar-known-differences-text.jsonl` | Debar's ratchet for inputs built from extended and logical signatures of target 7: only an input typed HTML, whose detection comes from the page's normalised JavaScript |
+| `debar-additions.jsonl` | The [additions](#additions) every Debar job judges by: each kind of detection only Debar makes, with its cause |
 | `debar-known-differences-scan-core.jsonl` | Debar's ratchet for the scan-core fixtures under default and lowered limits, and for raw-only runs: only what pieces after the scan core deliver |
 | `fixtures/build` | Builds the small fixture files CI compares: the EICAR test file, a zip holding it beside a clean file, a clean text file and a file too small to scan |
 | `fixtures/build-scan-core` | Builds the scan-core fixtures, kinds that need no format parser: binary data with an official generic signature at its start, across and after the first 128 KiB, at its end and past 2 MiB; compiled Python and an AI model; three ignored kinds; RAR and 7z markers inside binary data, eleven of them, one across the first 128 KiB and one holding 1 MiB; and binary data an official handler-type signature rescans as PDF |
@@ -51,15 +52,15 @@ fixtures/build target/fixtures
 
 ```text
 harness run --input FILE_OR_DIRECTORY --debar-command COMMAND
-            [--known-differences FILE] [--observer-image IMAGE] [--work-directory DIRECTORY]
-            [--manifest FILE] [--matching every|first] [--scan-options OPTIONS]
+            [--known-differences FILE] [--additions FILE] [--observer-image IMAGE]
+            [--work-directory DIRECTORY] [--manifest FILE] [--matching every|first] [--scan-options OPTIONS]
 ```
 
 1. Every regular file under the input is an input, in name order.
 2. The databases are copied out of the observer image, so both scanners load the same files.
 3. The observer scans every input in one container, with no network. With `--matching first` it scans without all-match, so each scan stops at its first strong detection, and then scans every input again with all-match, to know every name the reference reports for it; the default, `every`, scans with all-match only.
 4. `COMMAND` runs under `sh -c` once per input, with `HARNESS_INPUT` (the file to scan), `HARNESS_REPORT` (where to write its report), `HARNESS_DATABASES` (the directory of databases), `HARNESS_MATCHING` (`every` or `first`, as given to the observer) and `HARNESS_SCAN_OPTIONS` (the scan options, below) set. It must write a report in the schema below and exit 0; any other exit stops the run.
-5. Each pair of reports is compared, as [below](#matching-objects-and-naming-differences), and the differences are judged against the known differences.
+5. Each pair of reports is compared, as [below](#matching-objects-and-naming-differences); the additions are judged against `--additions` and every other difference against the known differences.
 6. With `--scan-options`, one argument of words separated by spaces, both scanners run with the same settings: `--max-files N`, `--max-scan-size N`, `--max-file-size N` and `--max-recursion N` set a limit (0 switches the first three off), `--alert-exceeds-max` reports the first limit reached as a detection, and `--raw-only` scans raw-only. The observer takes the words as they are and the Debar command finds them in `HARNESS_SCAN_OPTIONS`; any other word, or `--raw-only` with `--alert-exceeds-max`, stops the run before it starts.
 7. With `--manifest`, the builder's `manifest.tsv` for the inputs, the run also counts how many inputs each scanner detected under the signature the input was built for.
 
@@ -67,12 +68,12 @@ harness run --input FILE_OR_DIRECTORY --debar-command COMMAND
 
 ```text
 harness compare --reference REPORT --debar REPORT [--known-differences FILE]
-                [--reference-every-match REPORT]
+                [--additions FILE] [--reference-every-match REPORT]
 ```
 
 Compares two reports already written. With `--reference-every-match`, the reference's report of the same input with all-match, the two reports are judged as made without all-match.
 
-Both commands print the new differences, the known ones and the known ones that no longer occur, each with the line that names it in the known differences. They exit 0 when every difference is known, 1 when a new difference was found, and 2 when the comparison could not be made.
+Both commands print the new differences, the known ones and the known ones that no longer occur, each with the line that names it in the known differences, and then the additions: those not listed, those listed with their cause, and listed ones that no longer occur. They exit 0 when every difference is known and every addition listed, 1 when a new difference or an unlisted addition was found, and 2 when the comparison could not be made.
 
 ## The report schema
 
@@ -124,16 +125,16 @@ The order in which either side reached its children never matters, only their co
 | --- | --- |
 | `databases_differ` | The two scanners loaded different database versions |
 | `verdict_differs` | The verdicts for the whole input differ |
-| `object_only_in_reference`, `object_only_in_debar` | An object one side reached and the other did not, with its type and detections |
+| `object_only_in_reference`, `object_only_in_debar` | An object one side reached and the other did not, with its type and detections; with all-match, or when the reference reports nothing, each detection on an object only Debar reached is also a `detection_only_in_debar` |
 | `type_differs` | A paired object was typed differently |
 | `depth_differs` | A paired object was reached at another depth |
 | `size_differs` | A paired object's length differs |
 | `hash_differs` | A paired object's content differs at the same length |
-| `detection_only_in_reference`, `detection_only_in_debar` | With all-match: a signature one side reported on a paired object and the other never did |
-| `detection_not_reported_by_reference` | Without all-match: a signature Debar reported that the reference does not report anywhere in the input with all-match |
+| `detection_only_in_reference`, `detection_only_in_debar` | With all-match, or without it when the reference reports nothing for the input: a signature one side reported on a paired object and the other never did |
+| `detection_not_reported_by_reference` | Without all-match, when the reference reports a detection: a signature Debar reported that the reference does not report anywhere in the input with all-match |
 | `detection_of_another_class` | Without all-match: a signature Debar reported whose class (potentially unwanted, a name starting `PUA.`, `Heuristics.` or `BC.Heuristics.`, or strong, any other) is not the class of any name the reference reported without all-match |
 
-**Detections are compared as Debar's parity defines them**: the verdict, and the detections as a set. With all-match, each paired object's detections are compared as a set of names: the order they were reported in and how often one repeats are not compared. Without all-match, each scanner stops at its first strong detection, and which of several genuine names comes first is not compared: Debar's detections may be any the reference reports for the input with all-match, on any object, of a class the reference reported without it. The verdict and every object fact are compared as with all-match.
+**Detections are compared as Debar's parity defines them**: the verdict, and the detections as a set. With all-match, each paired object's detections are compared as a set of names: the order they were reported in and how often one repeats are not compared. Without all-match, each scanner stops at its first strong detection, and which of several genuine names comes first is not compared: when the reference reports a detection, Debar's detections may be any the reference reports for the input with all-match, on any object, of a class the reference reported without it. When the reference reports nothing for the input, with all-match or without, there is no name to choose among, and Debar's detections are compared object by object as with all-match. The verdict and every object fact are compared as with all-match.
 
 ## The ratchet
 
@@ -152,6 +153,29 @@ The order in which either side reached its children never matters, only their co
 The list only shrinks as Debar's pieces land. A line is added only when a person accepts the difference, in a commit that says why.
 
 `known-differences.jsonl` holds what the stand-in cannot do: it types nothing, extracts nothing and detects nothing. `debar-known-differences.jsonl` holds what Debar does not yet do, which shrinks as its pieces land.
+
+## Additions
+
+Debar must report every detection the reference reports, but the reference's detections are a floor, not a ceiling: where the reference misses a detection because of a defect, or a limit set for its own design's resources, Debar may detect more. So a difference that shows Debar detecting more is an **addition**, judged apart from the other differences:
+
+- a `detection_only_in_debar`, and
+- a `verdict_differs` where Debar's verdict is stronger: `potentially_unwanted` or `strong_indicator` where the reference found nothing, or `strong_indicator` where it found only a potentially unwanted one.
+
+Everything else still fails unless it is a known difference: a detection only the reference makes, a weaker verdict from Debar (or any verdict difference involving `trusted`), and, when the reference reports a detection without all-match, a Debar name that is not one of the reference's (`detection_not_reported_by_reference`) or not of its class.
+
+`debar-additions.jsonl` lists the additions a person has reviewed, in the same line format as the known differences, with a `cause` in place of the `gap`. Every line must name its cause, as a sentence a user of the reference can check against its public behaviour: the limit or defect that makes the reference miss what Debar detects. Notes on how the reference works inside stay in Debar's private study folder.
+
+```json
+{"kind":"detection_only_in_debar","signature":"Html.Example-1","cause":"The reference does not normalise an HTML page over its 40 MiB limit (MaxHTMLNormalize), so a signature on the page's normalised views never matches it"}
+```
+
+- A line without an input is a rule for a kind of addition: it covers every addition whose fields include all of its fields, on any input and any number of times, so each kind is reviewed once. A line naming an input covers one occurrence.
+- A stronger verdict needs no line of its own: it passes when the same input has a listed `detection_only_in_debar` of the class the verdict reports (strong for `strong_indicator`, potentially unwanted for `potentially_unwanted`), and is reported with that detection's cause. A stronger verdict with no such detection, which no added detection explains, fails.
+- An addition no line covers fails the run, like a new difference, until a person reviews it and lists its kind with its cause, or Debar stops making it.
+- The known differences never cover an addition, and the additions never cover anything else.
+- Listed additions that no longer occur, and rules that covered nothing, are reported without failing the run.
+
+Every Debar job judges by `debar-additions.jsonl` (`compare.yml`'s `additions` input; `--additions`). Without one, as for the stand-in, every addition fails.
 
 ## The input builder
 
@@ -198,13 +222,13 @@ Debar's own repository and CI never run the reference scanner. This repository p
 
 **Regression issues and Debar's mirrors.** Each repository writes only its own issues, with its own `GITHUB_TOKEN`, and reads the other's public ones; neither holds a secret. The states follow rules, never the last writer:
 
-1. An issue here labelled `debar` opens on a failing judgement of Debar's `main` and closes only on evidence: a later judgement passes, because Debar fixed the difference or because a person added it to the known differences (a push here judges `main` again).
+1. An issue here labelled `debar` opens on a failing judgement of Debar's `main` and closes only on evidence: a later judgement passes, because Debar fixed the difference or because a person added it to the known differences, or listed an addition with its cause (a push here judges `main` again).
 2. Debar mirrors each open one into an issue of its own, marked `<!-- comparison-issue: URL -->`, closes the mirror when the issue here closes, and reopens a mirror closed while the issue here is still open.
 3. Every 30 minutes `follow-debar-issues` reads the close events of each open issue's mirror, each once (it marks the events it handled in its comments): a close by a commit is commented here, and the poll judges that commit as it does any closed issue; a close as not planned, or with no commit, is commented and labelled `needs-decision`, for a person to decide whether the difference becomes a known one.
 
 So a close in Debar never closes the issue here, and only the issue here sets the mirror's state.
 
-A Debar change that closes a gap shows the ratchet lines it no longer needs in the run's output, without failing; a Debar change that makes a difference a person accepts needs its line added here before the judgement passes again.
+A Debar change that closes a gap shows the ratchet lines it no longer needs in the run's output, without failing; a Debar change that makes a difference a person accepts, or a new kind of addition, needs its line added here before the judgement passes again.
 
 ## The reusable workflow
 

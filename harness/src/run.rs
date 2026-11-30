@@ -12,7 +12,8 @@ use crate::difference::Difference;
 use crate::inputs::{Inputs, InputsError};
 use crate::matching::Matching;
 use crate::observer::{Observer, ObserverError};
-use crate::ratchet::{Judgement, KnownDifferences};
+use crate::ratchet;
+use crate::ratchet::{Additions, Judgement, KnownDifferences};
 use crate::scan_options::ScanOptions;
 
 pub struct RunSettings {
@@ -22,6 +23,7 @@ pub struct RunSettings {
     pub matching: Matching,
     pub scan_options: ScanOptions,
     pub known_differences: KnownDifferences,
+    pub additions: Additions,
     pub work_directory: PathBuf,
     pub manifest: Option<PathBuf>,
 }
@@ -140,7 +142,7 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
             &debar_report,
         )?);
     }
-    let mut outcome = judge(&settings.known_differences, compared);
+    let mut outcome = judge(&settings.known_differences, &settings.additions, compared);
     outcome.built_inputs =
         built_for.map(|built_for| summarise_built_inputs(&built_for, &outcome.compared));
     Ok(outcome)
@@ -225,14 +227,18 @@ pub fn compare_reports(
 }
 
 #[must_use]
-pub fn judge(known: &KnownDifferences, compared: Vec<ComparedInput>) -> Outcome {
+pub fn judge(
+    known: &KnownDifferences,
+    additions: &Additions,
+    compared: Vec<ComparedInput>,
+) -> Outcome {
     let inputs_compared: BTreeSet<Sha256> = compared.iter().map(|input| input.input).collect();
     let differences = compared
         .iter()
         .flat_map(|input| input.differences.iter().cloned())
         .collect();
     Outcome {
-        judgement: known.judge(&inputs_compared, differences),
+        judgement: ratchet::judge(known, additions, &inputs_compared, differences),
         compared,
         built_inputs: None,
     }
