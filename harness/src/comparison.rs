@@ -23,8 +23,14 @@ impl fmt::Display for DifferentInputs {
 
 impl std::error::Error for DifferentInputs {}
 
+#[derive(Debug)]
+pub struct ComparedReports {
+    pub differences: Vec<Difference>,
+    pub debar_content: BTreeMap<ObjectPath, Sha256>,
+}
+
 pub fn compare(reference: &Report, debar: &Report) -> Result<Vec<Difference>, DifferentInputs> {
-    compare_with(reference, debar, Detections::PerObjectSets)
+    compare_in_full(reference, None, debar).map(|compared| compared.differences)
 }
 
 pub fn compare_first_match(
@@ -32,12 +38,24 @@ pub fn compare_first_match(
     reference_every_match: &Report,
     debar: &Report,
 ) -> Result<Vec<Difference>, DifferentInputs> {
+    compare_in_full(reference, Some(reference_every_match), debar)
+        .map(|compared| compared.differences)
+}
+
+pub fn compare_in_full(
+    reference: &Report,
+    reference_every_match: Option<&Report>,
+    debar: &Report,
+) -> Result<ComparedReports, DifferentInputs> {
+    let Some(reference_every_match) = reference_every_match else {
+        return compare_with(reference, debar, Detections::PerObjectSets);
+    };
     same_input(reference, reference_every_match)?;
     let allowed = every_detection(reference_every_match);
     if allowed.is_empty() && every_detection(reference).is_empty() {
         return compare_with(reference, debar, Detections::PerObjectSets);
     }
-    let mut differences = compare_with(reference, debar, Detections::FirstMatchName)?;
+    let mut compared = compare_with(reference, debar, Detections::FirstMatchName)?;
     let input = reference.top_level().sha256;
     let reference_classes: BTreeSet<DetectionClass> = every_detection(reference)
         .iter()
@@ -51,9 +69,9 @@ pub fn compare_first_match(
         } else {
             continue;
         };
-        differences.push(Difference { input, kind });
+        compared.differences.push(Difference { input, kind });
     }
-    Ok(differences)
+    Ok(compared)
 }
 
 #[derive(Clone, Copy)]
@@ -86,7 +104,7 @@ fn compare_with(
     reference: &Report,
     debar: &Report,
     detections: Detections,
-) -> Result<Vec<Difference>, DifferentInputs> {
+) -> Result<ComparedReports, DifferentInputs> {
     same_input(reference, debar)?;
     let input = reference.top_level().sha256;
     let mut comparison = Comparison {
@@ -94,6 +112,7 @@ fn compare_with(
         debar: children_by_parent(debar),
         detections,
         kinds: Vec::new(),
+        debar_content: BTreeMap::new(),
     };
     if reference.scanner().databases != debar.scanner().databases {
         comparison.kinds.push(DifferenceKind::DatabasesDiffer {
@@ -112,11 +131,14 @@ fn compare_with(
         reference.top_level(),
         debar.top_level(),
     );
-    Ok(comparison
-        .kinds
-        .into_iter()
-        .map(|kind| Difference { input, kind })
-        .collect())
+    Ok(ComparedReports {
+        differences: comparison
+            .kinds
+            .into_iter()
+            .map(|kind| Difference { input, kind })
+            .collect(),
+        debar_content: comparison.debar_content,
+    })
 }
 
 type ChildrenByParent<'report> = BTreeMap<ObjectId, Vec<&'report Object>>;
@@ -136,6 +158,7 @@ struct Comparison<'report> {
     debar: ChildrenByParent<'report>,
     detections: Detections,
     kinds: Vec<DifferenceKind>,
+    debar_content: BTreeMap<ObjectPath, Sha256>,
 }
 
 enum Side {
@@ -145,6 +168,7 @@ enum Side {
 
 impl Comparison<'_> {
     fn compare_paired(&mut self, path: &ObjectPath, reference: &Object, debar: &Object) {
+        self.debar_content.insert(path.clone(), debar.sha256);
         self.compare_facts(path, reference, debar);
         match self.detections {
             Detections::PerObjectSets => {
@@ -246,6 +270,9 @@ impl Comparison<'_> {
             ),
         };
         self.kinds.push(kind);
+        if let Side::Debar = side {
+            self.debar_content.insert(path.clone(), object.sha256);
+        }
         if let (Side::Debar, Detections::PerObjectSets) = (side, self.detections) {
             self.compare_detections(&path, &[], &object.detections);
         }

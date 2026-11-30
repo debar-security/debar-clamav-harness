@@ -10,7 +10,7 @@ pub struct Difference {
     pub kind: DifferenceKind,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ObjectPath(pub Vec<Sha256>);
 

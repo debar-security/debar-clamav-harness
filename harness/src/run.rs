@@ -6,12 +6,14 @@ use std::path::{Path, PathBuf};
 
 use harness_report::{Report, ReportError, Sha256};
 
-use crate::comparison::{DifferentInputs, compare, compare_first_match, every_detection};
+use crate::clean::{CleanJudgement, judge_clean};
+use crate::comparison::{DifferentInputs, compare_in_full, every_detection};
 use crate::debar_command::{DebarCommand, DebarCommandError};
-use crate::difference::Difference;
+use crate::difference::{Difference, ObjectPath};
 use crate::inputs::{Inputs, InputsError};
 use crate::matching::Matching;
 use crate::observer::{Observer, ObserverError};
+use crate::proof::{ProofError, ProofRequest, Proofs, proof_requests, prove};
 use crate::ratchet;
 use crate::ratchet::{Additions, Judgement, KnownDifferences};
 use crate::scan_options::ScanOptions;
@@ -24,8 +26,16 @@ pub struct RunSettings {
     pub scan_options: ScanOptions,
     pub known_differences: KnownDifferences,
     pub additions: Additions,
+    pub judging: Judging,
     pub work_directory: PathBuf,
     pub manifest: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Judging {
+    #[default]
+    Differences,
+    CleanInputs,
 }
 
 pub struct ComparedInput {
@@ -34,12 +44,18 @@ pub struct ComparedInput {
     pub differences: Vec<Difference>,
     pub reference_detections: BTreeSet<String>,
     pub debar_detections: BTreeSet<String>,
+    pub debar_content: BTreeMap<ObjectPath, Sha256>,
 }
 
 pub struct Outcome {
     pub compared: Vec<ComparedInput>,
-    pub judgement: Judgement,
+    pub judged: Judged,
     pub built_inputs: Option<BuiltInputs>,
+}
+
+pub enum Judged {
+    Differences(Judgement),
+    CleanInputs(CleanJudgement),
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -71,6 +87,7 @@ pub enum RunError {
         name: String,
         error: DifferentInputs,
     },
+    Proof(ProofError),
 }
 
 struct WorkDirectory {
@@ -78,6 +95,9 @@ struct WorkDirectory {
     reference: PathBuf,
     reference_every_match: PathBuf,
     debar: PathBuf,
+    debar_objects: PathBuf,
+    proof_objects: PathBuf,
+    proof_reports: PathBuf,
 }
 
 pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
@@ -115,6 +135,7 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
         ),
     };
     let mut compared = Vec::new();
+    let mut requests = Vec::new();
     for ((index, relative), reference_report) in inputs
         .relative_paths()
         .iter()
@@ -125,27 +146,68 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
             .as_ref()
             .and_then(|reports| reports.get(index));
         let debar_report = work.debar.join(format!("{index}.jsonl"));
+        let exported_objects = work.debar_objects.join(index.to_string());
+        let input_file = inputs.root().join(relative);
+        fs::create_dir_all(&exported_objects).map_err(|error| RunError::WorkDirectory {
+            path: exported_objects.clone(),
+            error,
+        })?;
         settings
             .debar_command
             .run(
-                &inputs.root().join(relative),
+                &input_file,
                 &work.databases,
                 &debar_report,
                 settings.matching,
                 &settings.scan_options,
+                &exported_objects,
             )
             .map_err(RunError::DebarCommand)?;
-        compared.push(compare_reports(
+        let input = compare_reports(
             relative.display().to_string(),
             reference_report,
             reference_every_match.map(PathBuf::as_path),
             &debar_report,
-        )?);
+        )?;
+        requests.extend(proof_requests(&input, &input_file, &exported_objects));
+        compared.push(input);
     }
-    let mut outcome = judge(&settings.known_differences, &settings.additions, compared);
+    let mut outcome = match settings.judging {
+        Judging::Differences => {
+            let proofs = prove_with_reference(settings, &work, &requests)?;
+            judge(
+                &settings.known_differences,
+                &settings.additions,
+                &proofs,
+                compared,
+            )
+        }
+        Judging::CleanInputs => Outcome {
+            judged: Judged::CleanInputs(judge_clean(&compared)),
+            compared,
+            built_inputs: None,
+        },
+    };
     outcome.built_inputs =
         built_for.map(|built_for| summarise_built_inputs(&built_for, &outcome.compared));
     Ok(outcome)
+}
+
+fn prove_with_reference(
+    settings: &RunSettings,
+    work: &WorkDirectory,
+    requests: &[ProofRequest],
+) -> Result<Proofs, RunError> {
+    if requests.is_empty() {
+        return Ok(Proofs::default());
+    }
+    let raised = settings.scan_options.raised_for_proof();
+    prove(requests, &work.proof_objects, |objects| {
+        settings
+            .observer
+            .observe_with(objects, &work.proof_reports, Matching::EveryMatch, &raised)
+    })
+    .map_err(RunError::Proof)
 }
 
 pub fn read_manifest(path: &Path) -> Result<BTreeMap<String, String>, RunError> {
@@ -209,20 +271,21 @@ pub fn compare_reports(
 ) -> Result<ComparedInput, RunError> {
     let reference = read_report(reference)?;
     let debar = read_report(debar)?;
-    let compared = match reference_every_match {
-        None => compare(&reference, &debar),
-        Some(path) => compare_first_match(&reference, &read_report(path)?, &debar),
-    };
-    let differences = compared.map_err(|error| RunError::DifferentInputs {
-        name: name.clone(),
-        error,
-    })?;
+    let reference_every_match = reference_every_match.map(read_report).transpose()?;
+    let compared =
+        compare_in_full(&reference, reference_every_match.as_ref(), &debar).map_err(|error| {
+            RunError::DifferentInputs {
+                name: name.clone(),
+                error,
+            }
+        })?;
     Ok(ComparedInput {
         name,
         input: reference.top_level().sha256,
-        differences,
+        differences: compared.differences,
         reference_detections: every_detection(&reference),
         debar_detections: every_detection(&debar),
+        debar_content: compared.debar_content,
     })
 }
 
@@ -230,6 +293,7 @@ pub fn compare_reports(
 pub fn judge(
     known: &KnownDifferences,
     additions: &Additions,
+    proofs: &Proofs,
     compared: Vec<ComparedInput>,
 ) -> Outcome {
     let inputs_compared: BTreeSet<Sha256> = compared.iter().map(|input| input.input).collect();
@@ -238,7 +302,13 @@ pub fn judge(
         .flat_map(|input| input.differences.iter().cloned())
         .collect();
     Outcome {
-        judgement: ratchet::judge(known, additions, &inputs_compared, differences),
+        judged: Judged::Differences(ratchet::judge(
+            known,
+            additions,
+            proofs,
+            &inputs_compared,
+            differences,
+        )),
         compared,
         built_inputs: None,
     }
@@ -260,12 +330,18 @@ impl WorkDirectory {
             reference: root.join("reference"),
             reference_every_match: root.join("reference-every-match"),
             debar: root.join("debar"),
+            debar_objects: root.join("debar-objects"),
+            proof_objects: root.join("proof-objects"),
+            proof_reports: root.join("proof-reports"),
         };
         for directory in [
             &work.databases,
             &work.reference,
             &work.reference_every_match,
             &work.debar,
+            &work.debar_objects,
+            &work.proof_objects,
+            &work.proof_reports,
         ] {
             let unusable = |error| RunError::WorkDirectory {
                 path: directory.clone(),
@@ -298,8 +374,19 @@ impl fmt::Display for RunError {
                 )
             }
             Self::DifferentInputs { name, error } => write!(formatter, "{name}: {error}"),
+            Self::Proof(error) => error.fmt(formatter),
         }
     }
 }
 
 impl std::error::Error for RunError {}
+
+impl Outcome {
+    #[must_use]
+    pub fn fails(&self) -> bool {
+        match &self.judged {
+            Judged::Differences(judgement) => judgement.fails(),
+            Judged::CleanInputs(judgement) => judgement.fails(),
+        }
+    }
+}

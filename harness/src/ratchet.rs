@@ -6,17 +6,31 @@ use harness_report::Sha256;
 use serde_json::{Map, Value};
 
 use crate::difference::{DetectionClass, Difference, DifferenceKind};
+use crate::proof::{AddedDetection, Proof, Proofs, Unconfirmed};
 
 const INPUT_FIELD: &str = "input";
 const KIND_FIELD: &str = "kind";
 const GAP_FIELD: &str = "gap";
 const CAUSE_FIELD: &str = "cause";
+const DECISION_FIELD: &str = "decision";
+const EVIDENCE_FIELD: &str = "evidence";
+const OBJECT_ONLY_IN_DEBAR: &str = "object_only_in_debar";
+const DETECTION_ONLY_IN_DEBAR: &str = "detection_only_in_debar";
 
 #[derive(Debug, Default)]
 pub struct KnownDifferences(DifferenceList<Option<String>>);
 
 #[derive(Debug, Default)]
-pub struct Additions(DifferenceList<String>);
+pub struct Additions {
+    objects: DifferenceList<String>,
+    decided_detections: DifferenceList<Decision>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decision {
+    pub decision: String,
+    pub evidence: String,
+}
 
 #[derive(Debug)]
 struct DifferenceList<Explanation> {
@@ -47,16 +61,42 @@ pub struct Judgement {
 
 #[derive(Debug, Default)]
 pub struct AdditionsJudgement {
-    pub unlisted: Vec<Difference>,
-    pub listed: Vec<ListedAddition>,
+    pub failing: Vec<FailingAddition>,
+    pub passing: Vec<PassingAddition>,
     pub no_longer_occurring: Vec<Difference>,
     pub rules_not_used: Vec<Rule<String>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct ListedAddition {
+pub struct FailingAddition {
     pub difference: Difference,
-    pub cause: String,
+    pub failure: AdditionFailure,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum AdditionFailure {
+    NotConfirmed(Unconfirmed),
+    NotListed,
+    NoPassingDetectionOfItsClass,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PassingAddition {
+    pub difference: Difference,
+    pub ground: PassingGround,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PassingGround {
+    ConfirmedByReference {
+        object: Sha256,
+    },
+    Decided(Decision),
+    Cause(String),
+    FollowsFrom {
+        signature: String,
+        ground: Box<PassingGround>,
+    },
 }
 
 #[derive(Debug)]
@@ -69,6 +109,7 @@ pub enum DifferenceListError {
 pub fn judge(
     known: &KnownDifferences,
     additions: &Additions,
+    proofs: &Proofs,
     inputs_compared: &BTreeSet<Sha256>,
     differences: Vec<Difference>,
 ) -> Judgement {
@@ -76,8 +117,6 @@ pub fn judge(
         .into_iter()
         .partition(|difference| difference.kind.is_addition());
     let others = known.0.sort(inputs_compared, others);
-    let mut added = additions.0.sort(inputs_compared, added);
-    explain_stronger_verdicts(&mut added);
     Judgement {
         new: others.uncovered,
         known: others
@@ -87,50 +126,122 @@ pub fn judge(
             .collect(),
         no_longer_occurring: others.no_longer_occurring,
         rules_not_used: others.rules_not_used,
-        additions: AdditionsJudgement {
-            unlisted: added.uncovered,
-            listed: added
-                .covered
-                .into_iter()
-                .map(|(difference, cause)| ListedAddition { difference, cause })
-                .collect(),
-            no_longer_occurring: added.no_longer_occurring,
-            rules_not_used: added.rules_not_used,
-        },
+        additions: judge_additions(additions, proofs, inputs_compared, added),
     }
 }
 
-fn explain_stronger_verdicts(added: &mut Sorted<String>) {
-    let (explained, unexplained): (Vec<_>, Vec<_>) = std::mem::take(&mut added.uncovered)
-        .into_iter()
-        .map(|difference| {
-            let cause = stronger_verdict_cause(&difference, &added.covered);
-            (difference, cause)
-        })
-        .partition(|(_, cause)| cause.is_some());
-    added.uncovered = unexplained
-        .into_iter()
-        .map(|(difference, _)| difference)
-        .collect();
-    added.covered.extend(
-        explained
+fn judge_additions(
+    additions: &Additions,
+    proofs: &Proofs,
+    inputs_compared: &BTreeSet<Sha256>,
+    added: Vec<Difference>,
+) -> AdditionsJudgement {
+    let mut judgement = AdditionsJudgement::default();
+    let mut objects = Vec::new();
+    let mut unconfirmed = Vec::new();
+    let mut verdicts = Vec::new();
+    for difference in added {
+        match (&difference.kind, AddedDetection::of(&difference)) {
+            (DifferenceKind::ObjectOnlyInDebar { .. }, _) => objects.push(difference),
+            (_, Some(detection)) => match proofs.of(&detection) {
+                Proof::Confirmed { object } => judgement.passing.push(PassingAddition {
+                    difference,
+                    ground: PassingGround::ConfirmedByReference { object },
+                }),
+                Proof::NotConfirmed(reason) => unconfirmed.push((difference, reason)),
+            },
+            _ => verdicts.push(difference),
+        }
+    }
+    let objects = additions.objects.sort(inputs_compared, objects);
+    judgement
+        .passing
+        .extend(
+            objects
+                .covered
+                .into_iter()
+                .map(|(difference, cause)| PassingAddition {
+                    difference,
+                    ground: PassingGround::Cause(cause),
+                }),
+        );
+    judgement.failing.extend(
+        objects
+            .uncovered
             .into_iter()
-            .filter_map(|(difference, cause)| cause.map(|cause| (difference, cause))),
+            .map(|difference| FailingAddition {
+                difference,
+                failure: AdditionFailure::NotListed,
+            }),
     );
+    let mut reasons = unconfirmed;
+    let decided = additions.decided_detections.sort(
+        inputs_compared,
+        reasons
+            .iter()
+            .map(|(difference, _)| difference.clone())
+            .collect(),
+    );
+    judgement
+        .passing
+        .extend(
+            decided
+                .covered
+                .into_iter()
+                .map(|(difference, decision)| PassingAddition {
+                    difference,
+                    ground: PassingGround::Decided(decision),
+                }),
+        );
+    for difference in decided.uncovered {
+        let position = reasons
+            .iter()
+            .position(|(unconfirmed, _)| *unconfirmed == difference);
+        let reason = match position {
+            Some(position) => reasons.remove(position).1,
+            None => Unconfirmed::NoProofScan,
+        };
+        judgement.failing.push(FailingAddition {
+            difference,
+            failure: AdditionFailure::NotConfirmed(reason),
+        });
+    }
+    for verdict in verdicts {
+        match verdict_ground(&verdict, &judgement.passing) {
+            Some(ground) => judgement.passing.push(PassingAddition {
+                difference: verdict,
+                ground,
+            }),
+            None => judgement.failing.push(FailingAddition {
+                difference: verdict,
+                failure: AdditionFailure::NoPassingDetectionOfItsClass,
+            }),
+        }
+    }
+    judgement.no_longer_occurring = objects.no_longer_occurring;
+    judgement
+        .no_longer_occurring
+        .extend(decided.no_longer_occurring);
+    judgement.rules_not_used = objects.rules_not_used;
+    judgement
 }
 
-fn stronger_verdict_cause(verdict: &Difference, listed: &[(Difference, String)]) -> Option<String> {
+fn verdict_ground(verdict: &Difference, passing: &[PassingAddition]) -> Option<PassingGround> {
     let DifferenceKind::VerdictDiffers { debar, .. } = &verdict.kind else {
         return None;
     };
     let class = DetectionClass::reported_by(*debar)?;
-    listed
+    passing
         .iter()
-        .find_map(|(addition, cause)| match &addition.kind {
+        .find_map(|addition| match &addition.difference.kind {
             DifferenceKind::DetectionOnlyInDebar { signature, .. }
-                if addition.input == verdict.input && DetectionClass::of(signature) == class =>
+                if addition.difference.input == verdict.input
+                    && DetectionClass::of(signature) == class =>
             {
-                Some(format!("follows from {signature}: {cause}"))
+                Some(PassingGround::FollowsFrom {
+                    signature: signature.clone(),
+                    ground: Box::new(addition.ground.clone()),
+                })
             }
             _ => None,
         })
@@ -139,18 +250,27 @@ fn stronger_verdict_cause(verdict: &Difference, listed: &[(Difference, String)])
 impl Judgement {
     #[must_use]
     pub fn fails(&self) -> bool {
-        !self.new.is_empty() || !self.additions.unlisted.is_empty()
+        !self.new.is_empty() || !self.additions.failing.is_empty()
     }
 }
 
 impl KnownDifferences {
     pub fn read(input: impl BufRead) -> Result<Self, DifferenceListError> {
-        DifferenceList::read(input, GAP_FIELD, |gap| match gap {
-            None => Ok(None),
-            Some(Value::String(gap)) => Ok(Some(gap)),
-            Some(_) => Err("the gap a line names is a sentence of text".to_owned()),
-        })
-        .map(Self)
+        let mut list = DifferenceList::default();
+        for (line, mut fields) in read_lines(input)? {
+            let gap = match fields.remove(GAP_FIELD) {
+                None => None,
+                Some(Value::String(gap)) => Some(gap),
+                Some(_) => {
+                    return Err(malformed(
+                        line,
+                        "the gap a line names is a sentence of text",
+                    ));
+                }
+            };
+            list.add(line, fields, gap)?;
+        }
+        Ok(Self(list))
     }
 
     #[must_use]
@@ -166,24 +286,98 @@ impl KnownDifferences {
 
 impl Additions {
     pub fn read(input: impl BufRead) -> Result<Self, DifferenceListError> {
-        DifferenceList::read(input, CAUSE_FIELD, |cause| match cause {
-            Some(Value::String(cause)) => Ok(cause),
-            None | Some(_) => {
-                Err("every addition names its cause, as a sentence of text".to_owned())
+        let mut additions = Self::default();
+        for (line, mut fields) in read_lines(input)? {
+            match fields.get(KIND_FIELD).and_then(Value::as_str) {
+                Some(OBJECT_ONLY_IN_DEBAR) => {
+                    let cause = sentence(&mut fields, CAUSE_FIELD).ok_or_else(|| {
+                        malformed(
+                            line,
+                            "every object only Debar reached is listed with its cause, as a sentence of text",
+                        )
+                    })?;
+                    additions.objects.add(line, fields, cause)?;
+                }
+                Some(DETECTION_ONLY_IN_DEBAR) => {
+                    let decision = decision(line, &mut fields)?;
+                    additions.decided_detections.add(line, fields, decision)?;
+                }
+                _ => {
+                    return Err(malformed(
+                        line,
+                        "the additions list objects only Debar reached, with their cause, and a person's decisions on detections only Debar makes; nothing else",
+                    ));
+                }
             }
-        })
-        .map(Self)
+        }
+        Ok(additions)
     }
 
     #[must_use]
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.objects
+            .len()
+            .saturating_add(self.decided_detections.len())
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.objects.is_empty() && self.decided_detections.is_empty()
     }
+}
+
+fn decision(line: usize, fields: &mut Map<String, Value>) -> Result<Decision, DifferenceListError> {
+    if fields.contains_key(CAUSE_FIELD) {
+        return Err(malformed(
+            line,
+            "a cause never passes a detection only Debar makes: the reference confirms it, or a person decides on one occurrence with its evidence",
+        ));
+    }
+    if !fields.contains_key(INPUT_FIELD) {
+        return Err(malformed(
+            line,
+            "a decision on a detection only Debar makes names the one input, object and signature it was made for",
+        ));
+    }
+    let decision = sentence(fields, DECISION_FIELD);
+    let evidence = sentence(fields, EVIDENCE_FIELD);
+    match (decision, evidence) {
+        (Some(decision), Some(evidence)) => Ok(Decision { decision, evidence }),
+        _ => Err(malformed(
+            line,
+            "a decision on a detection only Debar makes states who decided and when, and its evidence, each as a sentence of text",
+        )),
+    }
+}
+
+fn sentence(fields: &mut Map<String, Value>, name: &str) -> Option<String> {
+    match fields.remove(name) {
+        Some(Value::String(text)) => Some(text),
+        _ => None,
+    }
+}
+
+fn malformed(line: usize, reason: &str) -> DifferenceListError {
+    DifferenceListError::Malformed {
+        line,
+        reason: reason.to_owned(),
+    }
+}
+
+type LineFields = Map<String, Value>;
+
+fn read_lines(input: impl BufRead) -> Result<Vec<(usize, LineFields)>, DifferenceListError> {
+    let mut lines = Vec::new();
+    for (line, text) in (1..).zip(input.lines()) {
+        let text = text.map_err(DifferenceListError::Io)?;
+        if text.trim().is_empty() {
+            continue;
+        }
+        let fields: Map<String, Value> =
+            serde_json::from_str(&text).map_err(|error| malformed(line, &error.to_string()))?;
+        lines.push((line, fields));
+    }
+    Ok(lines)
 }
 
 struct Sorted<Explanation> {
@@ -203,40 +397,31 @@ impl<Explanation> Default for DifferenceList<Explanation> {
 }
 
 impl<Explanation: Clone> DifferenceList<Explanation> {
-    fn read(
-        input: impl BufRead,
-        explanation_field: &str,
-        explanation: impl Fn(Option<Value>) -> Result<Explanation, String>,
-    ) -> Result<Self, DifferenceListError> {
-        let mut list = Self::default();
-        for (line, text) in (1..).zip(input.lines()) {
-            let text = text.map_err(DifferenceListError::Io)?;
-            if text.trim().is_empty() {
-                continue;
-            }
-            let malformed = |reason: String| DifferenceListError::Malformed { line, reason };
-            let mut fields: Map<String, Value> =
-                serde_json::from_str(&text).map_err(|error| malformed(error.to_string()))?;
-            let explanation = explanation(fields.remove(explanation_field)).map_err(malformed)?;
-            if fields.contains_key(INPUT_FIELD) {
-                let difference = serde_json::from_value(Value::Object(fields))
-                    .map_err(|error| malformed(error.to_string()))?;
-                list.entries.push(Listed {
-                    difference,
-                    explanation,
-                });
-            } else if fields.contains_key(KIND_FIELD) {
-                list.rules.push(Rule {
-                    fields,
-                    explanation,
-                });
-            } else {
-                return Err(malformed(
-                    "a line without an input is a rule, and names at least the kind".to_owned(),
-                ));
-            }
+    fn add(
+        &mut self,
+        line: usize,
+        fields: Map<String, Value>,
+        explanation: Explanation,
+    ) -> Result<(), DifferenceListError> {
+        if fields.contains_key(INPUT_FIELD) {
+            let difference = serde_json::from_value(Value::Object(fields))
+                .map_err(|error| malformed(line, &error.to_string()))?;
+            self.entries.push(Listed {
+                difference,
+                explanation,
+            });
+        } else if fields.contains_key(KIND_FIELD) {
+            self.rules.push(Rule {
+                fields,
+                explanation,
+            });
+        } else {
+            return Err(malformed(
+                line,
+                "a line without an input is a rule, and names at least the kind",
+            ));
         }
-        Ok(list)
+        Ok(())
     }
 
     fn len(&self) -> usize {

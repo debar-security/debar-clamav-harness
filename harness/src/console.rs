@@ -3,9 +3,10 @@ use std::io::{self, Write};
 
 use harness_report::Sha256;
 
+use crate::clean::CleanJudgement;
 use crate::difference::{Difference, short_hash};
-use crate::ratchet::AdditionsJudgement;
-use crate::run::Outcome;
+use crate::ratchet::{AdditionFailure, AdditionsJudgement, Judgement, PassingGround};
+use crate::run::{Judged, Outcome};
 
 pub fn print_outcome(outcome: &Outcome, output: &mut impl Write) -> io::Result<()> {
     let names: BTreeMap<Sha256, &str> = outcome
@@ -13,17 +14,56 @@ pub fn print_outcome(outcome: &Outcome, output: &mut impl Write) -> io::Result<(
         .iter()
         .map(|input| (input.input, input.name.as_str()))
         .collect();
-    let judgement = &outcome.judgement;
+    match &outcome.judged {
+        Judged::Differences(judgement) => print_differences(outcome, &names, judgement, output),
+        Judged::CleanInputs(judgement) => print_clean(outcome, &names, judgement, output),
+    }
+}
+
+fn print_clean(
+    outcome: &Outcome,
+    names: &BTreeMap<Sha256, &str>,
+    judgement: &CleanJudgement,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    if !judgement.false_positives.is_empty() {
+        writeln!(
+            output,
+            "False positives: detections Debar makes on clean inputs that the reference does not make there. Each fails the run: fix Debar."
+        )?;
+        for false_positive in &judgement.false_positives {
+            writeln!(
+                output,
+                "  {}: {false_positive}",
+                input_name(names, &false_positive.input())
+            )?;
+        }
+        writeln!(output)?;
+    }
+    writeln!(
+        output,
+        "{} clean inputs compared: {} false positives.",
+        outcome.compared.len(),
+        judgement.false_positives.len()
+    )
+}
+
+fn print_differences(
+    outcome: &Outcome,
+    names: &BTreeMap<Sha256, &str>,
+    judgement: &Judgement,
+    output: &mut impl Write,
+) -> io::Result<()> {
     print_section(
         output,
-        &names,
+        names,
         "New differences. Each fails the run: fix Debar, or add its line to the known differences once the difference is accepted.",
         &judgement.new,
     )?;
-    print_section(output, &names, "Known differences.", &judgement.known)?;
+    print_section(output, names, "Known differences.", &judgement.known)?;
     print_section(
         output,
-        &names,
+        names,
         "Known differences that no longer occur. Remove their lines from the known differences.",
         &judgement.no_longer_occurring,
     )?;
@@ -37,7 +77,7 @@ pub fn print_outcome(outcome: &Outcome, output: &mut impl Write) -> io::Result<(
         }
         writeln!(output)?;
     }
-    print_additions(output, &names, &judgement.additions)?;
+    print_additions(output, names, &judgement.additions)?;
     if let Some(built) = &outcome.built_inputs {
         writeln!(
             output,
@@ -50,13 +90,13 @@ pub fn print_outcome(outcome: &Outcome, output: &mut impl Write) -> io::Result<(
     }
     writeln!(
         output,
-        "{} inputs compared: {} new, {} known, {} no longer occurring; additions: {} not listed, {} listed, {} no longer occurring.",
+        "{} inputs compared: {} new, {} known, {} no longer occurring; additions: {} failing, {} passing, {} no longer occurring.",
         outcome.compared.len(),
         judgement.new.len(),
         judgement.known.len(),
         judgement.no_longer_occurring.len(),
-        judgement.additions.unlisted.len(),
-        judgement.additions.listed.len(),
+        judgement.additions.failing.len(),
+        judgement.additions.passing.len(),
         judgement.additions.no_longer_occurring.len()
     )
 }
@@ -66,24 +106,29 @@ fn print_additions(
     names: &BTreeMap<Sha256, &str>,
     additions: &AdditionsJudgement,
 ) -> io::Result<()> {
-    print_section(
-        output,
-        names,
-        "Additions not listed: detections only Debar makes, or a stronger verdict. Each fails the run: fix Debar, or list its kind with its cause in the additions once a person has reviewed it.",
-        &additions.unlisted,
-    )?;
-    if !additions.listed.is_empty() {
-        writeln!(output, "Additions listed with their cause.")?;
-        for addition in &additions.listed {
+    if !additions.failing.is_empty() {
+        writeln!(
+            output,
+            "Additions that fail: detections only Debar makes that the reference does not confirm, objects only Debar reached whose kind is not listed, and stronger verdicts no passing detection explains. Each fails the run: fix Debar; list a kind of object with its cause once a person has reviewed it; a detection passes only when the reference makes it on the same object alone with every limit raised, or by a person's decision on that one occurrence, recorded with its evidence."
+        )?;
+        for addition in &additions.failing {
             print_difference(output, names, &addition.difference)?;
-            writeln!(output, "    cause: {}", addition.cause)?;
+            writeln!(output, "    fails: {}", failure_text(&addition.failure))?;
+        }
+        writeln!(output)?;
+    }
+    if !additions.passing.is_empty() {
+        writeln!(output, "Additions that pass.")?;
+        for addition in &additions.passing {
+            print_difference(output, names, &addition.difference)?;
+            writeln!(output, "    passes: {}", ground_text(&addition.ground))?;
         }
         writeln!(output)?;
     }
     print_section(
         output,
         names,
-        "Listed additions that no longer occur. Remove their lines from the additions.",
+        "Listed additions that no longer occur, or that the reference now confirms. Remove their lines from the additions.",
         &additions.no_longer_occurring,
     )?;
     if !additions.rules_not_used.is_empty() {
@@ -97,6 +142,46 @@ fn print_additions(
         writeln!(output)?;
     }
     Ok(())
+}
+
+fn failure_text(failure: &AdditionFailure) -> String {
+    match failure {
+        AdditionFailure::NotConfirmed(unconfirmed) => {
+            format!("not confirmed by the reference: {unconfirmed}")
+        }
+        AdditionFailure::NotListed => {
+            "no line of the additions lists this kind of object with its cause".to_owned()
+        }
+        AdditionFailure::NoPassingDetectionOfItsClass => {
+            "no passing detection only Debar makes on this input is of the class this verdict reports".to_owned()
+        }
+    }
+}
+
+fn ground_text(ground: &PassingGround) -> String {
+    match ground {
+        PassingGround::ConfirmedByReference { object } => format!(
+            "the reference makes the same detection scanning the object {} alone with every limit raised",
+            short_hash(object)
+        ),
+        PassingGround::Decided(decision) => format!(
+            "a person's decision: {} Evidence: {}",
+            decision.decision, decision.evidence
+        ),
+        PassingGround::Cause(cause) => format!("cause: {cause}"),
+        PassingGround::FollowsFrom { signature, ground } => {
+            format!(
+                "follows from {signature}, which passes: {}",
+                ground_text(ground)
+            )
+        }
+    }
+}
+
+fn input_name(names: &BTreeMap<Sha256, &str>, input: &Sha256) -> String {
+    names
+        .get(input)
+        .map_or_else(|| short_hash(input), |name| (*name).to_owned())
 }
 
 fn print_section(
@@ -120,9 +205,7 @@ fn print_difference(
     names: &BTreeMap<Sha256, &str>,
     difference: &Difference,
 ) -> io::Result<()> {
-    let name = names
-        .get(&difference.input)
-        .map_or_else(|| short_hash(&difference.input), |name| (*name).to_owned());
+    let name = input_name(names, &difference.input);
     writeln!(output, "  {name}: {}", difference.kind)?;
     writeln!(
         output,

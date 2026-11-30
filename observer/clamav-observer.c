@@ -572,6 +572,10 @@ static int usage(void)
 {
     fputs("usage: clamav-observer [--databases DIRECTORY] [--first-match] [--raw-only | --alert-exceeds-max]\n"
           "                       [--max-files N] [--max-scan-size N] [--max-file-size N] [--max-recursion N]\n"
+          "                       [--max-scan-time N] [--max-embedded-pe N] [--max-html-normalize N]\n"
+          "                       [--max-html-no-tags N] [--max-script-normalize N] [--max-zip-type-rcg N]\n"
+          "                       [--max-partitions N] [--max-icons-pe N] [--pcre-match-limit N]\n"
+          "                       [--pcre-recmatch-limit N] [--pcre-max-file-size N]\n"
           "                       INPUT REPORT [INPUT REPORT]...\n",
           stderr);
     return EXIT_OBSERVATION_FAILED;
@@ -587,6 +591,17 @@ static const struct limit_option LIMIT_OPTIONS[] = {
     {"--max-scan-size", CL_ENGINE_MAX_SCANSIZE},
     {"--max-file-size", CL_ENGINE_MAX_FILESIZE},
     {"--max-recursion", CL_ENGINE_MAX_RECURSION},
+    {"--max-scan-time", CL_ENGINE_MAX_SCANTIME},
+    {"--max-embedded-pe", CL_ENGINE_MAX_EMBEDDEDPE},
+    {"--max-html-normalize", CL_ENGINE_MAX_HTMLNORMALIZE},
+    {"--max-html-no-tags", CL_ENGINE_MAX_HTMLNOTAGS},
+    {"--max-script-normalize", CL_ENGINE_MAX_SCRIPTNORMALIZE},
+    {"--max-zip-type-rcg", CL_ENGINE_MAX_ZIPTYPERCG},
+    {"--max-partitions", CL_ENGINE_MAX_PARTITIONS},
+    {"--max-icons-pe", CL_ENGINE_MAX_ICONSPE},
+    {"--pcre-match-limit", CL_ENGINE_PCRE_MATCH_LIMIT},
+    {"--pcre-recmatch-limit", CL_ENGINE_PCRE_RECMATCH_LIMIT},
+    {"--pcre-max-file-size", CL_ENGINE_PCRE_MAX_FILESIZE},
 };
 
 static const struct limit_option *limit_option_named(const char *name)

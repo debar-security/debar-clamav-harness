@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use harness::difference::{Difference, DifferenceKind, ObjectPath};
+use harness::proof::Proofs;
 use harness::ratchet::{Additions, DifferenceListError, Judgement, KnownDifferences, judge};
 use harness_report::Sha256;
 
@@ -34,7 +35,13 @@ fn judge_known(
     inputs: &BTreeSet<Sha256>,
     differences: Vec<Difference>,
 ) -> Judgement {
-    judge(known, &Additions::default(), inputs, differences)
+    judge(
+        known,
+        &Additions::default(),
+        &Proofs::default(),
+        inputs,
+        differences,
+    )
 }
 
 fn inputs(fills: &[u8]) -> BTreeSet<Sha256> {

@@ -71,6 +71,16 @@ impl Observer {
         matching: Matching,
         scan_options: &ScanOptions,
     ) -> Result<Vec<PathBuf>, ObserverError> {
+        self.observe_with(inputs, reports, matching, scan_options.words())
+    }
+
+    pub fn observe_with(
+        &self,
+        inputs: &Inputs,
+        reports: &Path,
+        matching: Matching,
+        scan_words: &[String],
+    ) -> Result<Vec<PathBuf>, ObserverError> {
         let owner = owner_of(reports)?;
         let input_volume = format!("{}:{INPUT_MOUNT}:ro", inputs.root().display());
         let report_volume = format!("{}:{REPORT_MOUNT}", reports.display());
@@ -103,7 +113,7 @@ impl Observer {
             if matching == Matching::FirstMatch {
                 arguments.push(FIRST_MATCH_OPTION.to_owned());
             }
-            arguments.extend(scan_options.words().iter().cloned());
+            arguments.extend(scan_words.iter().cloned());
             for (input, report) in batch {
                 arguments.push(input.clone());
                 arguments.push(format!("{REPORT_MOUNT}/{report}"));

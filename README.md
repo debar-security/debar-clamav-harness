@@ -1,6 +1,6 @@
 # debar-clamav-harness
 
-The comparison harness for [Debar](https://github.com/debar-security/debar) and the ClamAV signature format. It scans the same files with ClamAV 1.5.4, the reference scanner the ClamAV databases were written for, and with Debar, lines up what each one reached inside every file and what each one detected, object by object, and names every difference. A committed list of known differences lets it run on every Debar change while most of Debar is still to be built: a run fails only on a difference not on the list. The reference's detections are a floor for Debar, not a ceiling: a detection only Debar makes, or an object only Debar reached, is an addition, reported apart and passing once its kind is listed with its cause.
+The comparison harness for [Debar](https://github.com/debar-security/debar) and the ClamAV signature format. It scans the same files with ClamAV 1.5.4, the reference scanner the ClamAV databases were written for, and with Debar, lines up what each one reached inside every file and what each one detected, object by object, and names every difference. A committed list of known differences lets it run on every Debar change while most of Debar is still to be built: a run fails only on a difference not on the list. The reference's detections are a floor for Debar, not a ceiling, but a detection beyond them is never a false positive: a detection only Debar makes is an addition that passes only once the reference makes the same detection on the same object with its limits raised, and an object only Debar reached is an addition that passes once its kind is listed with its cause. On known-clean files, any detection Debar makes that the reference does not fails.
 
 ## The parts
 
@@ -18,7 +18,7 @@ The comparison harness for [Debar](https://github.com/debar-security/debar) and 
 | `debar-known-differences-first-match.jsonl` | Debar's ratchet when both scanners stop at their first strong detection, for its fixtures and its target-0 inputs |
 | `debar-known-differences-web-pages.jsonl` | Debar's ratchet for inputs built from extended and logical signatures of target 3, whose detections come only from a page's normalised views, which Debar does not build yet |
 | `debar-known-differences-text.jsonl` | Debar's ratchet for inputs built from extended and logical signatures of target 7: only an input typed HTML, whose detection comes from the page's normalised JavaScript |
-| `debar-additions.jsonl` | The [additions](#additions) every Debar job judges by: each kind of detection only Debar makes, or object only Debar reached, with its cause |
+| `debar-additions.jsonl` | The [additions](#additions) every Debar job judges by: each kind of object only Debar reached, with its cause, and the rare decisions a person recorded, with their evidence, on a detection only Debar makes that the reference cannot confirm |
 | `debar-known-differences-scan-core.jsonl` | Debar's ratchet for the scan-core fixtures under default and lowered limits, and for raw-only runs: only what pieces after the scan core deliver |
 | `fixtures/build` | Builds the small fixture files CI compares: the EICAR test file, a zip holding it beside a clean file, a clean text file and a file too small to scan |
 | `fixtures/build-scan-core` | Builds the scan-core fixtures, kinds that need no format parser: binary data with an official generic signature at its start, across and after the first 128 KiB, at its end and past 2 MiB; compiled Python and an AI model; three ignored kinds; RAR and 7z markers inside binary data, eleven of them, one across the first 128 KiB and one holding 1 MiB; and binary data an official handler-type signature rescans as PDF |
@@ -27,6 +27,7 @@ The comparison harness for [Debar](https://github.com/debar-security/debar) and 
 | `builder/prove-against-reference.sh` | Proves built inputs against the reference scanner |
 | `.github/workflows/compare.yml` | The reusable workflow that compares one Debar commit with the reference on amd64 and arm64 |
 | `.github/workflows/compare-debar.yml` | Judges one Debar commit with every ratchet: the commit that closed a Debar issue, Debar's `main` after a push here that changes what judging means, or any ref on demand |
+| `.github/workflows/clean-files.yml` | Daily, and on demand, judges Debar's `main` on [clean files](#clean-files): any detection it makes there that the reference does not fails |
 | `poll-debar-issues`, `.github/workflows/poll-debar-issues.yml` | Hourly, find the Debar issues closed as completed since the last poll and ask for the judgement of the commit that closed each, once per issue |
 | `report-judgement` | Keeps one issue labelled `debar` open here while Debar's `main` fails, which Debar mirrors into its own issues |
 | `follow-debar-issues`, `.github/workflows/follow-debar-issues.yml` | Reflect how Debar closed its mirror of a regression issue on the issue here: a close by a commit is judged by the poll, a close with no commit labels the issue `needs-decision` |
@@ -54,15 +55,17 @@ fixtures/build target/fixtures
 harness run --input FILE_OR_DIRECTORY --debar-command COMMAND
             [--known-differences FILE] [--additions FILE] [--observer-image IMAGE]
             [--work-directory DIRECTORY] [--manifest FILE] [--matching every|first] [--scan-options OPTIONS]
+            [--judge differences|clean-inputs]
 ```
 
 1. Every regular file under the input is an input, in name order.
 2. The databases are copied out of the observer image, so both scanners load the same files.
 3. The observer scans every input in one container, with no network. With `--matching first` it scans without all-match, so each scan stops at its first strong detection, and then scans every input again with all-match, to know every name the reference reports for it; the default, `every`, scans with all-match only.
-4. `COMMAND` runs under `sh -c` once per input, with `HARNESS_INPUT` (the file to scan), `HARNESS_REPORT` (where to write its report), `HARNESS_DATABASES` (the directory of databases), `HARNESS_MATCHING` (`every` or `first`, as given to the observer) and `HARNESS_SCAN_OPTIONS` (the scan options, below) set. It must write a report in the schema below and exit 0; any other exit stops the run.
-5. Each pair of reports is compared, as [below](#matching-objects-and-naming-differences); the additions are judged against `--additions` and every other difference against the known differences.
+4. `COMMAND` runs under `sh -c` once per input, with `HARNESS_INPUT` (the file to scan), `HARNESS_REPORT` (where to write its report), `HARNESS_DATABASES` (the directory of databases), `HARNESS_MATCHING` (`every` or `first`, as given to the observer), `HARNESS_SCAN_OPTIONS` (the scan options, below) and `HARNESS_OBJECTS` (an empty directory for this input) set. It must write a report in the schema below and exit 0; any other exit stops the run. It may write each object it reached into `HARNESS_OBJECTS`, as a file named by the object's SHA-256, so that a detection only Debar makes below the top level can be [proved](#proving-a-detection-only-debar-makes).
+5. Each pair of reports is compared, as [below](#matching-objects-and-naming-differences). Every detection only Debar makes is put to the reference in a proof scan: the object it was made on is scanned alone, in one more observer run, with every limit the run did not set raised ([below](#proving-a-detection-only-debar-makes)). The additions are then judged by the proofs and `--additions`, and every other difference against the known differences.
 6. With `--scan-options`, one argument of words separated by spaces, both scanners run with the same settings: `--max-files N`, `--max-scan-size N`, `--max-file-size N` and `--max-recursion N` set a limit (0 switches the first three off), `--alert-exceeds-max` reports the first limit reached as a detection, and `--raw-only` scans raw-only. The observer takes the words as they are and the Debar command finds them in `HARNESS_SCAN_OPTIONS`; any other word, or `--raw-only` with `--alert-exceeds-max`, stops the run before it starts.
 7. With `--manifest`, the builder's `manifest.tsv` for the inputs, the run also counts how many inputs each scanner detected under the signature the input was built for.
+8. With `--judge clean-inputs`, every input is known to be clean, and the run judges only [false positives](#clean-files): no proof scan is made, and no known difference is read.
 
 ### `harness compare`
 
@@ -71,9 +74,9 @@ harness compare --reference REPORT --debar REPORT [--known-differences FILE]
                 [--additions FILE] [--reference-every-match REPORT]
 ```
 
-Compares two reports already written. With `--reference-every-match`, the reference's report of the same input with all-match, the two reports are judged as made without all-match.
+Compares two reports already written. With `--reference-every-match`, the reference's report of the same input with all-match, the two reports are judged as made without all-match. It makes no proof scan, so a detection only Debar makes fails unless a person's decision in `--additions` covers it.
 
-Both commands print the new differences, the known ones and the known ones that no longer occur, each with the line that names it in the known differences, and then the additions: those not listed, those listed with their cause, and listed ones that no longer occur. They exit 0 when every difference is known and every addition listed, 1 when a new difference or an unlisted addition was found, and 2 when the comparison could not be made.
+Both commands print the new differences, the known ones and the known ones that no longer occur, each with the line that names it in the known differences, and then the additions: those that fail, with why, those that pass, with what passes them, and listed ones that no longer occur or are now confirmed. They exit 0 when every difference is known and every addition passes, 1 when a new difference or a failing addition was found (with `--judge clean-inputs`, a false positive), and 2 when the comparison could not be made.
 
 ## The report schema
 
@@ -101,7 +104,7 @@ The `harness-report` crate reads a report into a type that can only hold a valid
 
 ## What the observer records
 
-The observer loads every database in the pinned image's `/var/lib/clamav` (`main`, `daily` and `bytecode`) as `clamscan` does by default, and scans each input with `clamscan`'s default options plus `--allmatch`, or with `--first-match` (the observer's option that `harness run --matching first` passes) without it: every parser on, heuristic alerts on, the library's default limits, the clean cache on. The limit options set the engine's `CL_ENGINE_MAX_FILES`, `CL_ENGINE_MAX_SCANSIZE`, `CL_ENGINE_MAX_FILESIZE` and `CL_ENGINE_MAX_RECURSION`, and `--alert-exceeds-max` adds `CL_SCAN_HEURISTIC_EXCEEDS_MAX`. `--raw-only` scans with no parse, heuristic, mail or developer option and no general option but all-match, which is libclamav's raw-only mode: each object is typed and pattern-matched once as `CL_TYPE_ANY`, with no parser, no file-type recognition inside it and no second pass; handler-type rescans still happen. It registers three of libclamav's scan callbacks:
+The observer loads every database in the pinned image's `/var/lib/clamav` (`main`, `daily` and `bytecode`) as `clamscan` does by default, and scans each input with `clamscan`'s default options plus `--allmatch`, or with `--first-match` (the observer's option that `harness run --matching first` passes) without it: every parser on, heuristic alerts on, the library's default limits, the clean cache on. The limit options set the engine's `CL_ENGINE_MAX_FILES`, `CL_ENGINE_MAX_SCANSIZE`, `CL_ENGINE_MAX_FILESIZE` and `CL_ENGINE_MAX_RECURSION`, and `--alert-exceeds-max` adds `CL_SCAN_HEURISTIC_EXCEEDS_MAX`. For proof scans it also takes `--max-scan-time`, `--max-embedded-pe`, `--max-html-normalize`, `--max-html-no-tags`, `--max-script-normalize`, `--max-zip-type-rcg`, `--max-partitions`, `--max-icons-pe`, `--pcre-match-limit`, `--pcre-recmatch-limit` and `--pcre-max-file-size`, each setting the engine limit of the `clamscan` option it is named after. `--raw-only` scans with no parse, heuristic, mail or developer option and no general option but all-match, which is libclamav's raw-only mode: each object is typed and pattern-matched once as `CL_TYPE_ANY`, with no parser, no file-type recognition inside it and no second pass; handler-type rescans still happen. It registers three of libclamav's scan callbacks:
 
 - **`CL_SCAN_CALLBACK_FILE_TYPE`** records an object the first time it is typed: its id, its nearest recorded ancestor as parent, its depth, size and SHA-256. Each later call updates its type. This callback also fires for objects answered from the clean cache, which never reach the others.
 - **`CL_SCAN_CALLBACK_POST_SCAN`** records the type the object finally settled on.
@@ -156,28 +159,59 @@ The list only shrinks as Debar's pieces land. A line is added only when a person
 
 ## Additions
 
-Debar must report every detection the reference reports, but the reference's detections are a floor, not a ceiling: where the reference misses a detection because of a defect, or a limit set for its own design's resources, Debar may detect more, and may hand matching more of a file than the reference reaches, such as ZIP64 entries or files attached inside a PDF. So a difference that shows Debar detecting or reaching more is an **addition**, judged apart from the other differences:
+Debar must report every detection the reference reports, and the reference's detections are a floor, not a ceiling: where the reference misses a detection because of a defect, or a limit set for its own design's resources, Debar may detect more, and may hand matching more of a file than the reference reaches, such as ZIP64 entries or files attached inside a PDF. But **a detection beyond the reference is never a false positive.** So a difference that shows Debar detecting or reaching more is an **addition**, judged apart from the other differences and never by the known differences:
 
-- a `detection_only_in_debar`,
-- an `object_only_in_debar`, and
-- a `verdict_differs` where Debar's verdict is stronger: `potentially_unwanted` or `strong_indicator` where the reference found nothing, or `strong_indicator` where it found only a potentially unwanted one.
+| Addition | Passes when |
+| --- | --- |
+| `detection_only_in_debar` | The reference confirms it: a proof scan of the same object reports the same signature. Otherwise only by a person's decision on that one occurrence, with its evidence |
+| `object_only_in_debar` | A line of `debar-additions.jsonl` lists its kind with its cause |
+| `verdict_differs` where Debar's verdict is stronger: `potentially_unwanted` or `strong_indicator` where the reference found nothing, or `strong_indicator` where it found only a potentially unwanted one | The same input has a passing `detection_only_in_debar` of the class the verdict reports (strong for `strong_indicator`, potentially unwanted for `potentially_unwanted`); it is reported with that detection's ground |
 
 Everything else still fails unless it is a known difference: a detection only the reference makes, an object only the reference reached, a weaker verdict from Debar (or any verdict difference involving `trusted`), and, when the reference reports a detection without all-match, a Debar name that is not one of the reference's (`detection_not_reported_by_reference`) or not of its class.
 
-`debar-additions.jsonl` lists the additions a person has reviewed, in the same line format as the known differences, with a `cause` in place of the `gap`. Every line must name its cause, as a sentence a user of the reference can check against its public behaviour: the limit or defect that makes the reference miss what Debar detects or reaches. Notes on how the reference works inside stay in Debar's private study folder.
+### Proving a detection only Debar makes
+
+A listed cause is not proof: a defect in Debar, such as wrong normalisation, a wrong offset or the wrong object, would make a detection that a cause waves through. So `harness run` asks the reference itself. For each detection only Debar makes, it takes the object Debar made it on:
+
+- the **top-level object** is the input itself;
+- an object **below the top level** is the file Debar's command wrote into `HARNESS_OBJECTS`, named by the SHA-256 Debar reported for the object at that path (Debar's own content, even where the reference reached the same path with other content). Its SHA-256 is checked; an object not written, or holding other content, cannot be proved.
+
+Every such object is scanned **alone** by the observer, with all-match, keeping every setting the run gave (`--raw-only`, `--alert-exceeds-max` and every limit set with `--scan-options`) and raising every other limit the reference's public options set:
+
+| Limit | Proof scan |
+| --- | --- |
+| `--max-files`, `--max-scan-size`, `--max-file-size`, `--max-scan-time`, `--pcre-max-file-size` | 0, which switches each off |
+| `--max-recursion` | 100, the most `clamscan --max-recursion` accepts |
+| `--max-embedded-pe`, `--max-html-normalize`, `--max-html-no-tags`, `--max-script-normalize`, `--max-zip-type-rcg` | 9223372036854775807 bytes |
+| `--max-partitions`, `--max-icons-pe`, `--pcre-match-limit`, `--pcre-recmatch-limit` | 4294967295 |
+
+The detection is **confirmed** when the reference reports the same signature anywhere in that scan. Scanning the object alone removes what hid it inside the file, a part the reference does not reach such as a ZIP64 entry or a file attached inside a PDF; raising the limits removes the resource limits, such as a page over the 40 MiB `MaxHTMLNormalize` or the 8 MiB `MaxHTMLNoTags`. A scan with no time limit that does not end is ended by its job's timeout, which fails the run; it never passes an addition. `MaxRecHWP3` keeps its default, since raising a recursion bound on hostile input risks the reference's own stack.
+
+A detection the reference does not confirm **fails**, and the run prints what the reference reported instead. A detection that needs its container to match, such as one from a logical signature with a `Container:` condition, cannot be confirmed by scanning the object alone; it fails, for a person to look at.
+
+### What `debar-additions.jsonl` holds
+
+It uses the known-difference line format and holds two kinds of line, and nothing else:
 
 ```json
-{"kind":"detection_only_in_debar","signature":"Html.Example-1","cause":"The reference does not normalise an HTML page over its 40 MiB limit (MaxHTMLNormalize), so a signature on the page's normalised views never matches it"}
 {"kind":"object_only_in_debar","type":"CL_TYPE_PDF","cause":"The reference does not extract a file attached inside a PDF, so it never scans what the attachment holds"}
+{"input":"…","kind":"detection_only_in_debar","path":["…"],"signature":"Html.Example-1","decision":"Kept by <person> on <date>: …","evidence":"…"}
 ```
 
-- A line without an input is a rule for a kind of addition: it covers every addition whose fields include all of its fields, on any input and any number of times, so each kind is reviewed once. A line naming an input covers one occurrence.
-- A stronger verdict needs no line of its own: it passes when the same input has a listed `detection_only_in_debar` of the class the verdict reports (strong for `strong_indicator`, potentially unwanted for `potentially_unwanted`), and is reported with that detection's cause. A stronger verdict with no such detection, which no added detection explains, fails.
-- An addition no line covers fails the run, like a new difference, until a person reviews it and lists its kind with its cause, or Debar stops making it.
-- The known differences never cover an addition, and the additions never cover anything else.
-- Listed additions that no longer occur, and rules that covered nothing, are reported without failing the run.
+- **An object only Debar reached** is listed with its `cause`, a sentence a user of the reference can check against its public behaviour: the limit or defect that makes the reference miss what Debar reaches. A line without an input is a rule for a kind of object: it covers every addition whose fields include all of its fields, on any input and any number of times, so each kind is reviewed once. A line naming an input covers one occurrence. An extra object is not itself a detection; every detection Debar makes on it is a `detection_only_in_debar` of its own, proved as above.
+- **A person's decision** passes one detection the reference cannot confirm. It names the input, path and signature exactly, and carries `decision` (who decided, when, and what) and `evidence` (what shows the detection is true), both sentences. There is no rule for detections: a line without an input, or one with a `cause`, is refused. Decisions should stay rare: each is a detection the reference does not make, kept on a person's word and evidence.
+- An object or a detection no line covers fails the run, until Debar stops making it, the reference confirms it, or a person lists it.
+- Lines that no longer occur, decisions on detections the reference now confirms, and rules that covered nothing are reported without failing the run, so they can be removed.
 
-Every Debar job judges by `debar-additions.jsonl` (`compare.yml`'s `additions` input; `--additions`). Without one, as for the stand-in, every addition fails.
+Notes on how the reference works inside stay in Debar's private study folder. Every Debar job judges by `debar-additions.jsonl` (`compare.yml`'s `additions` input; `--additions`). Without one, as for the stand-in, every object only Debar reached fails, and every detection only Debar makes fails unless the reference confirms it.
+
+## Clean files
+
+A detection beyond the reference must never be a false positive, and the proof above is made only on the inputs the comparison scans, which are built to match signatures. So Debar is also judged on files known to be clean: `harness run --judge clean-inputs` fails on any detection Debar reports for an input that the reference does not report anywhere in that input with all-match, and on any stronger verdict from Debar. Nothing else is judged, and no proof, decision or known difference passes a false positive.
+
+**The clean files** are [debar-speed-corpus](https://github.com/debar-security/debar-speed-corpus) v1, the corpus the speed race uses: 59,607 real files from public, pinned sources (US government documents from govdocs1, gov.uk office documents and archives from NapierOne, Debian source tarballs, Enron mail messages, and the files under `/usr` of a pinned Debian image), each checked against its manifest's SHA-256. They count as clean because their publishers serve them as ordinary documents, sources and programs, and none was chosen for what a signature matches. Where the reference itself detects something in one of them, Debar may report the same name there; only what Debar reports beyond the reference fails.
+
+**When.** `clean-files.yml` judges Debar's `main` daily, and any ref on demand (`gh workflow run clean-files.yml -f debar-ref=<ref>`), on amd64. One run scans every file with both scanners, an hour or more, too slow for each judgement of a closed Debar issue; daily bounds how long a false positive in `main` goes unseen to a day. A pair of Debar commit and harness commit is judged once, as for the comparison. Determinism across architectures is checked by the comparison's jobs. A failing judgement of `main` keeps one issue labelled `debar` open here, titled for false positives, which Debar mirrors like any other.
 
 ## The input builder
 
@@ -224,13 +258,13 @@ Debar's own repository and CI never run the reference scanner. This repository p
 
 **Regression issues and Debar's mirrors.** Each repository writes only its own issues, with its own `GITHUB_TOKEN`, and reads the other's public ones; neither holds a secret. The states follow rules, never the last writer:
 
-1. An issue here labelled `debar` opens on a failing judgement of Debar's `main` and closes only on evidence: a later judgement passes, because Debar fixed the difference or because a person added it to the known differences, or listed an addition with its cause (a push here judges `main` again).
+1. An issue here labelled `debar` opens on a failing judgement of Debar's `main` and closes only on evidence: a later judgement passes, because Debar fixed the difference, because a person added it to the known differences or listed an extra object with its cause, or because the reference now confirms the detection (a push here judges `main` again). The clean files keep an issue of their own, which closes when a later judgement on them passes.
 2. Debar mirrors each open one into an issue of its own, marked `<!-- comparison-issue: URL -->`, closes the mirror when the issue here closes, and reopens a mirror closed while the issue here is still open.
 3. Every 30 minutes `follow-debar-issues` reads the close events of each open issue's mirror, each once (it marks the events it handled in its comments): a close by a commit is commented here, and the poll judges that commit as it does any closed issue; a close as not planned, or with no commit, is commented and labelled `needs-decision`, for a person to decide whether the difference becomes a known one.
 
 So a close in Debar never closes the issue here, and only the issue here sets the mirror's state.
 
-A Debar change that closes a gap shows the ratchet lines it no longer needs in the run's output, without failing; a Debar change that makes a difference a person accepts, or a new kind of addition, needs its line added here before the judgement passes again.
+A Debar change that closes a gap shows the ratchet lines it no longer needs in the run's output, without failing; a Debar change that makes a difference a person accepts, or a new kind of extra object, needs its line added here before the judgement passes again; a detection only Debar makes needs no line when the reference confirms it.
 
 ## The reusable workflow
 

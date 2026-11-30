@@ -25,7 +25,9 @@ on:
         description: >-
           Writes Debar's report of one input, run with sh -c from the directory holding the
           checkouts debar/ and harness/, with HARNESS_INPUT, HARNESS_REPORT, HARNESS_DATABASES,
-          HARNESS_MATCHING and HARNESS_SCAN_OPTIONS set.
+          HARNESS_MATCHING, HARNESS_SCAN_OPTIONS and HARNESS_OBJECTS set. It may write each object
+          it reached into HARNESS_OBJECTS, named by its SHA-256, so the reference can confirm a
+          detection only Debar makes below the top level.
         required: true
         type: string
       inputs-directory:
@@ -91,8 +93,10 @@ on:
         default: known-differences.jsonl
       additions:
         description: >-
-          The additions to judge detections only Debar makes and objects only it reached by, each listed with its cause, a path
-          in the harness repository. Without one, every addition fails.
+          The additions to judge objects only Debar reached by, each kind listed with its cause, and
+          the decisions a person recorded on detections only Debar makes that the reference cannot
+          confirm, a path in the harness repository. Without one, every object only Debar reached
+          fails, and every detection only Debar makes fails unless the reference confirms it.
         required: false
         type: string
         default: ""

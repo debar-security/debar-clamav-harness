@@ -11,7 +11,8 @@ What this repository is and how its parts fit: [README.md](README.md).
 - **Rust runs in Debar's toolchain image**: `./in-toolchain <command>`, pinned in `toolchain-image`. `./in-toolchain ./check` runs every check CI runs.
 - **Images are pinned by digest**, and actions by commit SHA. Workflows stay zizmor-clean, with the least token permissions and no `pull_request_target`.
 - **`known-differences.jsonl` only shrinks**, except when a person accepts a new difference; the commit adding it says why.
-- **`debar-additions.jsonl` grows only by review.** A detection only Debar makes, or an object only Debar reached, is an addition, not a regression; a line is added only when a person has reviewed that kind of addition, and its `cause` names the reference's defect or resource limit as its public behaviour shows it, never its internals.
+- **A detection only Debar makes is never a false positive.** It passes only when the reference confirms it: scanning the object Debar detected it on alone, with every limit the run did not set raised, the reference reports the same signature. A listed cause never passes one. The only exception is a person's decision on one occurrence, recorded in `debar-additions.jsonl` with its evidence, and it should stay rare. On the clean files (`clean-files.yml`) any detection Debar makes that the reference does not is a failure, with no exception.
+- **`debar-additions.jsonl` grows only by review.** An object only Debar reached is an addition, not a regression; a rule line for its kind is added only when a person has reviewed that kind, and its `cause` names the reference's defect or resource limit as its public behaviour shows it, never its internals.
 
 ## Commits
 

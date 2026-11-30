@@ -52,6 +52,21 @@ jobs:
           grep --quiet '"detections":\[[^]]*"Eicar-Signature"' "$RUNNER_TEMP/reports/eicar.jsonl"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Observe it with every limit raised, as a proof scan does
+        run: |
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/input:/input:ro" \
+            --volume "$RUNNER_TEMP/reports:/reports" \
+            "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            --max-files 0 --max-scan-size 0 --max-file-size 0 --max-recursion 100 --max-scan-time 0 \
+            --max-embedded-pe 9223372036854775807 --max-html-normalize 9223372036854775807 \
+            --max-html-no-tags 9223372036854775807 --max-script-normalize 9223372036854775807 \
+            --max-zip-type-rcg 9223372036854775807 --max-partitions 4294967295 --max-icons-pe 4294967295 \
+            --pcre-match-limit 4294967295 --pcre-recmatch-limit 4294967295 --pcre-max-file-size 0 \
+            /input/eicar.com /reports/eicar-raised.jsonl
+          grep --quiet '"detections":\[[^]]*"Eicar-Signature"' "$RUNNER_TEMP/reports/eicar-raised.jsonl"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
       - name: Log in to the GitHub container registry
         run: echo "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
         env:

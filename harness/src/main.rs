@@ -8,8 +8,9 @@ use harness::console::print_outcome;
 use harness::debar_command::DebarCommand;
 use harness::matching::Matching;
 use harness::observer::Observer;
+use harness::proof::Proofs;
 use harness::ratchet::{Additions, KnownDifferences};
-use harness::run::{RunSettings, compare_reports, judge, run};
+use harness::run::{Judging, RunSettings, compare_reports, judge, run};
 use harness::scan_options::ScanOptions;
 
 const USAGE: &str = "usage:
@@ -19,6 +20,7 @@ const USAGE: &str = "usage:
               [--known-differences FILE] [--additions FILE] [--observer-image IMAGE]
               [--work-directory DIRECTORY]
               [--manifest FILE] [--matching every|first] [--scan-options OPTIONS]
+              [--judge differences|clean-inputs]
 
 harness run scans every file of the input with the reference observer and with COMMAND,
 which runs under sh -c with HARNESS_INPUT, HARNESS_REPORT, HARNESS_DATABASES and
@@ -37,12 +39,26 @@ reports a limit reached as a detection, and --raw-only scans raw-only: every par
 object typed and then matched once against the signatures for any type. The observer takes
 them as they are, and COMMAND finds them in HARNESS_SCAN_OPTIONS.
 
-A detection only Debar makes, or a stronger verdict, is an addition: it is judged by the
-additions named with --additions, each listed with its cause, never by the known
-differences, and fails the run when no line of the additions covers it.
+A detection only Debar makes, an object only Debar reached, or a stronger verdict, is an
+addition, never judged by the known differences. A detection only Debar makes passes only
+when the reference confirms it: harness run scans the object Debar detected it on alone with
+the reference, with every limit the run did not set raised, and the reference must report the
+same signature. The top-level object is the input itself; a deeper one is the file Debar's
+command wrote under HARNESS_OBJECTS, named by its SHA-256. Otherwise it passes only by a
+person's decision on that one occurrence, listed in --additions with its decision and
+evidence. An object only Debar reached passes when --additions lists its kind with its cause,
+and a stronger verdict when a passing detection of its class on the same input explains it.
+harness compare makes no proof scan, so every detection only Debar makes fails there unless
+a person decided on it.
 
-Exit status: 0 when every difference is a known one and every addition a listed one, 1 when
-a new difference or an unlisted addition was found, 2 when the comparison could not be made.";
+With --judge clean-inputs every input is known to be clean: the run fails on any detection
+Debar reports for an input that the reference does not report anywhere in it, and on any
+stronger verdict from Debar; nothing else is judged, and no proof, decision or known
+difference passes one.
+
+Exit status: 0 when every difference is a known one and every addition passes, 1 when a new
+difference or a failing addition (or, on clean inputs, a false positive) was found, 2 when the
+comparison could not be made.";
 
 const EXIT_NEW_DIFFERENCES: u8 = 1;
 const EXIT_NOT_COMPARED: u8 = 2;
@@ -66,6 +82,7 @@ enum Task {
         manifest: Option<PathBuf>,
         matching: Matching,
         scan_options: ScanOptions,
+        judging: Judging,
     },
 }
 
@@ -98,7 +115,7 @@ fn perform(task: Task) -> Result<bool, String> {
                 &debar,
             )
             .map_err(|error| error.to_string())?;
-            judge(&known, &additions, vec![compared])
+            judge(&known, &additions, &Proofs::default(), vec![compared])
         }
         Task::Run {
             input,
@@ -110,6 +127,7 @@ fn perform(task: Task) -> Result<bool, String> {
             manifest,
             matching,
             scan_options,
+            judging,
         } => {
             let settings = RunSettings {
                 input,
@@ -120,6 +138,7 @@ fn perform(task: Task) -> Result<bool, String> {
                 scan_options,
                 known_differences: read_known_differences(known_differences.as_deref())?,
                 additions: read_additions(additions.as_deref())?,
+                judging,
                 work_directory: work_directory
                     .unwrap_or_else(|| std::env::temp_dir().join(DEFAULT_WORK_DIRECTORY_NAME)),
                 manifest,
@@ -128,7 +147,7 @@ fn perform(task: Task) -> Result<bool, String> {
         }
     };
     print_outcome(&outcome, &mut io::stdout().lock()).map_err(|error| error.to_string())?;
-    Ok(!outcome.judgement.fails())
+    Ok(!outcome.fails())
 }
 
 fn read_known_differences(path: Option<&Path>) -> Result<KnownDifferences, String> {
@@ -198,6 +217,15 @@ fn parse_task(arguments: Vec<OsString>) -> Result<Task, String> {
                     |text| ScanOptions::parse(&text),
                 )
                 .map_err(|error| format!("{error}\n{USAGE}"))?,
+            judging: match options.judge.as_ref().map(|word| word.to_str()) {
+                None | Some(Some("differences")) => Judging::Differences,
+                Some(Some("clean-inputs")) => Judging::CleanInputs,
+                Some(_) => {
+                    return Err(format!(
+                        "--judge must be differences or clean-inputs\n{USAGE}"
+                    ));
+                }
+            },
         }),
         _ => Err(USAGE.to_owned()),
     }
@@ -217,6 +245,7 @@ struct Options {
     manifest: Option<OsString>,
     matching: Option<OsString>,
     scan_settings: Option<OsString>,
+    judge: Option<OsString>,
 }
 
 impl Options {
@@ -234,6 +263,7 @@ impl Options {
             Some("--manifest") => &mut self.manifest,
             Some("--matching") => &mut self.matching,
             Some("--scan-options") => &mut self.scan_settings,
+            Some("--judge") => &mut self.judge,
             _ => return Err(format!("unknown option {}\n{USAGE}", flag.display())),
         };
         *slot = Some(value);

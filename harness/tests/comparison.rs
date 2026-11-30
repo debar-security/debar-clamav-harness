@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use harness::comparison::{DifferentInputs, compare, compare_first_match};
+use harness::comparison::{DifferentInputs, compare, compare_first_match, compare_in_full};
 use harness::difference::{Difference, DifferenceKind, ObjectPath};
 use harness_report::{DatabaseVersion, Object, ObjectId, Report, Scanner, Sha256, Verdict};
 
@@ -556,5 +556,32 @@ fn a_difference_is_written_as_one_json_object_naming_its_kind() {
     assert_eq!(
         serde_json::from_str::<Difference>(&json).unwrap(),
         difference
+    );
+}
+
+#[test]
+fn the_content_debar_reached_at_each_path_is_known_even_where_the_reference_names_the_path() {
+    let reference = zip_with(vec![
+        object(1, Some(0), 1, "CL_TYPE_HTML", 2),
+        object(2, Some(0), 1, "CL_TYPE_TEXT_ASCII", 3),
+    ]);
+    let debar = zip_with(vec![
+        object(5, Some(0), 1, "CL_TYPE_HTML", 4),
+        object(6, Some(0), 1, "CL_TYPE_TEXT_ASCII", 3),
+        object(7, Some(0), 1, "CL_TYPE_PDF", 8),
+        object(8, Some(7), 2, "CL_TYPE_TEXT_ASCII", 9),
+    ]);
+
+    let compared = compare_in_full(&reference, None, &debar).unwrap();
+
+    assert_eq!(
+        compared.debar_content.into_iter().collect::<Vec<_>>(),
+        [
+            (path(&[]), sha(1)),
+            (path(&[2]), sha(4)),
+            (path(&[3]), sha(3)),
+            (path(&[8]), sha(8)),
+            (path(&[8, 9]), sha(9)),
+        ]
     );
 }
