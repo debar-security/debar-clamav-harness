@@ -232,7 +232,7 @@ time_kind() {
 }
 
 prepare
-describe >> "$results/machine.txt"
+{ cat "$results/run.txt"; describe; } > "$results/machine.txt"
 cat "$results/machine.txt" >&2
 declare -A detected_files reference_copies debar_copies
 check_same_detections

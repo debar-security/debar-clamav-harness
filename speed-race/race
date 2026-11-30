@@ -33,7 +33,7 @@ esac
     echo "observer image: $observer_image"
     echo "runner image: ${ImageOS:-not a GitHub runner} ${ImageVersion:-}"
     echo "reference temporary files: $reference_temporary_files"
-} > "$results/machine.txt"
+} > "$results/run.txt"
 
 exec docker run --rm --network none --entrypoint bash \
     "$@" \
