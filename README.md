@@ -30,8 +30,6 @@ The comparison harness for [Debar](https://github.com/debar-security/debar) and 
 | `report-judgement` | Keeps one issue labelled `debar` open here while Debar's `main` fails, which Debar mirrors into its own issues |
 | `follow-debar-issues`, `.github/workflows/follow-debar-issues.yml` | Reflect how Debar closed its mirror of a regression issue on the issue here: a close by a commit is judged by the poll, a close with no commit labels the issue `needs-decision` |
 | `publish-databases`, `.github/workflows/databases-release.yml` | Publish the observer image's databases, unchanged, as a release of this repository: the only way Debar fetches the pinned databases |
-| `speed-race/` | The speed race: checks that Debar and ClamAV report the same detections on every file, a positive control among them, then times both on the same files with the same limits, interleaved, and reports how many times faster Debar is on each kind, what each kind measures, and the machine it ran on |
-| `.github/workflows/speed-race.yml` | Runs the speed race weekly and on demand, on amd64 and arm64 |
 
 ## Running it locally
 
@@ -188,18 +186,7 @@ The proof reads `clamscan`'s output rather than the observer's reports: it needs
 
 ## The speed race
 
-Debar must scan every kind of file at least twice as fast as ClamAV. Debar checks that on every change by counting instructions, calibrated against wall time once; the speed race checks the same promise with a stopwatch, on GitHub's runners, so a drift in that calibration shows up. It is a report run weekly and on demand (`.github/workflows/speed-race.yml`, on `ubuntu-24.04` and `ubuntu-24.04-arm`), not a gate on Debar's changes. A run fails when a kind's median is below 2×.
-
-```sh
-speed-race/race DEBAR_RELEASE_DIRECTORY CORPUS_DIRECTORY RESULTS_DIRECTORY
-speed-race/summarise RESULTS_DIRECTORY DEBAR_COMMIT
-```
-
-1. **The corpus** is the one Debar's throughput ratchet scans, written by Debar's own `acceptance` crate: `speed-race/corpus` is a small program, copied into Debar's checkout and built there, that writes it. Each kind (`system`, `text`, `html`, `binary`, `pdf`, `ole2`, `tar`) is one folder of about 4 MiB; `system` is the first 4 MiB of `/usr/bin` in Debar's toolchain image.
-2. **One container** runs both scanners: the pinned observer image, with no network, holding `clamscan` and the databases. Debar's release binaries are mounted into it, and `debar-compiler` compiles the same databases into Debar's image there. The corpus, databases and image are copied into the container and read once before timing.
-3. **Like for like.** `clamscan` runs with only the parsers Debar has: the options in `race-in-container.sh` and the engine switch file `parsers-debar-has.cfg` beside the databases. Debar runs `debar measure-scan` with its defaults. Both run on one thread, one file at a time, and neither caches a clean result.
-4. **What is timed.** Each scanner's wall time over a kind's folder, named enough times over to fill about `SCAN_SECONDS` (10 by default), less the median of its wall times over an empty folder, one per round. Start and database or image load are counted on neither side.
-5. **Interleaved rounds.** `ROUNDS` rounds (5 by default) each time both scanners on every kind, alternating which goes first, so the runner's noise falls on both alike. `summarise` writes, per kind, the median of the rounds' ratios and the slowest and fastest round, as "Debar is N× faster than the reference".
+The wall-clock race of Debar against ClamAV lives in its own public repository, [debar-benchmarks](https://github.com/debar-security/debar-benchmarks), which publishes its results with their provenance. It uses this repository's observer image and its fixtures as the positive control, at a harness commit it records with each result. This repository compares what Debar reports, not how fast.
 
 ## Judging Debar
 
