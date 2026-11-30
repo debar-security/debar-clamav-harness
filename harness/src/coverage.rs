@@ -24,7 +24,6 @@ pub struct SampleCoverage {
     pub debar: Option<BTreeSet<String>>,
     pub debar_failure: Option<String>,
     pub debar_only: Vec<String>,
-    #[serde(serialize_with = "serialize_reason")]
     pub missing: Option<MissingReason>,
 }
 
@@ -175,7 +174,8 @@ fn why_missed(reference: &Report, differences: &[Difference]) -> MissingReason {
         return typed;
     }
     if let Some(extracted) = kinds().find_map(|kind| match kind {
-        DifferenceKind::SizeDiffers { path: at, .. } | DifferenceKind::HashDiffers { path: at, .. }
+        DifferenceKind::SizeDiffers { path: at, .. }
+        | DifferenceKind::HashDiffers { path: at, .. }
             if above_or_at(at) =>
         {
             Some(MissingReason::ExtractedDifferently {
@@ -186,7 +186,11 @@ fn why_missed(reference: &Report, differences: &[Difference]) -> MissingReason {
     }) {
         return extracted;
     }
-    match detected_on.detections.iter().find(|name| is_heuristic(name)) {
+    match detected_on
+        .detections
+        .iter()
+        .find(|name| is_heuristic(name))
+    {
         Some(signature) => MissingReason::ReferenceHeuristic {
             signature: signature.clone(),
         },
@@ -281,9 +285,12 @@ impl fmt::Display for CoverageTable {
             formatter,
             "| Kind (the reference's type) | Samples | Reference detects | Debar, a same name | Share | Debar, every name | Debar only | Debar failed |"
         )?;
-        writeln!(formatter, "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")?;
+        writeln!(
+            formatter,
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+        )?;
         let mut kinds: Vec<(&String, &KindCoverage)> = self.kinds.iter().collect();
-        kinds.sort_by(|(_, left), (_, right)| right.samples.cmp(&left.samples));
+        kinds.sort_by_key(|(_, coverage)| std::cmp::Reverse(coverage.samples));
         for (kind, coverage) in kinds {
             write_row(formatter, kind, coverage)?;
         }
@@ -300,7 +307,7 @@ impl fmt::Display for CoverageTable {
         writeln!(formatter, "| Samples | Reason |")?;
         writeln!(formatter, "| ---: | --- |")?;
         let mut reasons: Vec<(&MissingReason, &usize)> = self.missing_reasons.iter().collect();
-        reasons.sort_by(|(_, left), (_, right)| right.cmp(left));
+        reasons.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
         for (reason, count) in reasons.into_iter().take(MISSING_REASONS_SHOWN) {
             writeln!(formatter, "| {count} | {reason} |")?;
         }
@@ -308,7 +315,11 @@ impl fmt::Display for CoverageTable {
     }
 }
 
-fn write_row(formatter: &mut fmt::Formatter<'_>, kind: &str, coverage: &KindCoverage) -> fmt::Result {
+fn write_row(
+    formatter: &mut fmt::Formatter<'_>,
+    kind: &str,
+    coverage: &KindCoverage,
+) -> fmt::Result {
     writeln!(
         formatter,
         "| {kind} | {} | {} | {} | {} | {} | {} | {} |",
@@ -333,16 +344,17 @@ const TENTHS_PER_PERCENT: usize = 10;
 impl fmt::Display for Share {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Share(part, whole) = *self;
-        match part
+        let per_mille = part
             .checked_mul(PER_MILLE)
-            .and_then(|scaled| scaled.checked_div(whole))
-        {
-            Some(per_mille) => write!(
-                formatter,
-                "{}.{}%",
-                per_mille / TENTHS_PER_PERCENT,
-                per_mille % TENTHS_PER_PERCENT
-            ),
+            .and_then(|scaled| scaled.checked_div(whole));
+        let percent_and_tenth = per_mille.and_then(|per_mille| {
+            Some((
+                per_mille.checked_div(TENTHS_PER_PERCENT)?,
+                per_mille.checked_rem(TENTHS_PER_PERCENT)?,
+            ))
+        });
+        match percent_and_tenth {
+            Some((percent, tenth)) => write!(formatter, "{percent}.{tenth}%"),
             None => formatter.write_str("–"),
         }
     }
@@ -385,12 +397,8 @@ impl fmt::Display for MissingReason {
     }
 }
 
-fn serialize_reason<S: serde::Serializer>(
-    reason: &Option<MissingReason>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    match reason {
-        Some(reason) => serializer.collect_str(reason),
-        None => serializer.serialize_none(),
+impl Serialize for MissingReason {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
     }
 }

@@ -19,6 +19,11 @@ fn object(id: u64, parent: Option<u64>, file_type: Option<&str>, content: u8) ->
     }
 }
 
+fn at_depth(mut object: Object, depth: u32) -> Object {
+    object.depth = depth;
+    object
+}
+
 fn detected(mut object: Object, names: &[&str]) -> Object {
     object.detections = names.iter().map(|name| (*name).to_owned()).collect();
     object
@@ -103,7 +108,7 @@ fn a_detection_inside_an_object_debar_never_reached_is_missed_as_not_reached() {
         object(0, None, Some("CL_TYPE_MSEXE"), 1),
         object(1, Some(0), Some("CL_TYPE_ZIP"), 2),
         detected(
-            object(2, Some(1), Some("CL_TYPE_MSEXE"), 3),
+            at_depth(object(2, Some(1), Some("CL_TYPE_MSEXE"), 3), 2),
             &["Win.Trojan.Agent-1"],
         ),
     ]);
@@ -211,5 +216,8 @@ fn the_table_counts_each_kind_and_the_overall_share_of_reference_detections_deba
         table.contains("| 1 | signature not matched on a CL_TYPE_MSEXE both reached |"),
         "{table}"
     );
-    assert!(table.contains("| 1 | Debar failed to scan the sample |"), "{table}");
+    assert!(
+        table.contains("| 1 | Debar failed to scan the sample |"),
+        "{table}"
+    );
 }
