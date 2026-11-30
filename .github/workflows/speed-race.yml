@@ -18,6 +18,12 @@ on:
         required: false
         type: string
         default: "10"
+      reference-temporary-files:
+        description: Where the reference writes its temporary files, tmpfs or the container's overlay.
+        required: false
+        type: choice
+        options: [tmpfs, overlay]
+        default: tmpfs
   schedule:
     - cron: "23 4 * * 1"
 
@@ -59,17 +65,33 @@ jobs:
           cp -R harness/speed-race/corpus debar/speed-race-corpus
           cp debar/Cargo.lock debar/speed-race-corpus/
           cd debar
-          ./in-toolchain cargo run --release --manifest-path speed-race-corpus/Cargo.toml -- \
+          ./in-toolchain cargo update --workspace --manifest-path speed-race-corpus/Cargo.toml
+          locked_versions() { awk '/^name = /{ name = $3 } /^version = /{ print name, $3 }' "$1" | sort; }
+          moved="$(comm -13 <(locked_versions Cargo.lock) <(locked_versions speed-race-corpus/Cargo.lock) |
+            grep -v '^"speed-race-corpus" ' || true)"
+          if [ -n "$moved" ]; then
+            echo "the corpus would build with versions Debar does not lock: $moved" >&2
+            exit 1
+          fi
+          ./in-toolchain cargo run --release --locked --manifest-path speed-race-corpus/Cargo.toml -- \
             /work/speed-race-corpus/slices
+      - name: Write the positive control, files that signatures detect
+        run: |
+          harness/fixtures/build positive-control
+          harness/fixtures/build-containers positive-control
+          harness/fixtures/build-scan-core positive-control
       - name: Race Debar against the reference scanner
-        run: harness/speed-race/race debar/target/release debar/speed-race-corpus/slices race-results
+        run: |
+          DEBAR_COMMIT="$(git -C debar rev-parse HEAD)" DEBAR_TOOLCHAIN_IMAGE="$(cat debar/toolchain-image)" \
+            harness/speed-race/race debar/target/release debar/speed-race-corpus/slices positive-control race-results
         env:
           ROUNDS: ${{ inputs.rounds || '5' }}
           SCAN_SECONDS: ${{ inputs.scan-seconds || '10' }}
+          REFERENCE_TEMPORARY_FILES: ${{ inputs.reference-temporary-files || 'tmpfs' }}
       - name: Report how many times faster Debar is
         run: |
           status=0
-          harness/speed-race/summarise race-results "$(git -C debar rev-parse HEAD)" > race-summary.md || status=$?
+          harness/speed-race/summarise race-results > race-summary.md || status=$?
           cat race-summary.md >> "$GITHUB_STEP_SUMMARY"
-          cat race-summary.md race-results/loads.tsv race-results/rounds.tsv
+          cat race-summary.md race-results/loads.tsv race-results/rounds.tsv race-results/detections.tsv
           exit "$status"

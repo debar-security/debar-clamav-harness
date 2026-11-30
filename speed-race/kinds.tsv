@@ -1,0 +1,7 @@
+system	programs from /usr/bin of the image Debar is built in
+text	plain text
+html	HTML pages
+binary	random bytes, which both scanners type as UTF-16BE text, not as binary data
+pdf	PDF documents
+ole2	OLE2 containers in which neither scanner reaches a stream: typing and the container header only
+tar	tar archives

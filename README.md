@@ -30,7 +30,7 @@ The comparison harness for [Debar](https://github.com/mkhanal/debar) and the Cla
 | `report-judgement` | Keeps one issue labelled `debar` open here while Debar's `main` fails, which Debar mirrors into its own issues |
 | `follow-debar-issues`, `.github/workflows/follow-debar-issues.yml` | Reflect how Debar closed its mirror of a regression issue on the issue here: a close by a commit is judged by the poll, a close with no commit labels the issue `needs-decision` |
 | `publish-databases`, `.github/workflows/databases-release.yml` | Publish the observer image's databases, unchanged, as a release of this repository: the only way Debar fetches the pinned databases |
-| `speed-race/` | The speed race: times Debar and ClamAV on the same files, interleaved, and reports how many times faster Debar is on each kind |
+| `speed-race/` | The speed race: checks that Debar and ClamAV report the same detections on every file, a positive control among them, then times both on the same files with the same limits, interleaved, and reports how many times faster Debar is on each kind, what each kind measures, and the machine it ran on |
 | `.github/workflows/speed-race.yml` | Runs the speed race weekly and on demand, on amd64 and arm64 |
 
 ## Running it locally

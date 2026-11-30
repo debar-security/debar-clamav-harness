@@ -1,22 +1,45 @@
 #!/bin/sh
 set -eu
 
-usage="usage: $0 DEBAR_RELEASE_DIRECTORY CORPUS_DIRECTORY RESULTS_DIRECTORY (ROUNDS, SCAN_SECONDS)"
-if [ "$#" -ne 3 ]; then
+usage="usage: $0 DEBAR_RELEASE_DIRECTORY CORPUS_DIRECTORY POSITIVE_CONTROL_DIRECTORY RESULTS_DIRECTORY (DEBAR_COMMIT; ROUNDS, SCAN_SECONDS, REFERENCE_TEMPORARY_FILES=tmpfs|overlay, DEBAR_TOOLCHAIN_IMAGE)"
+if [ "$#" -ne 4 ]; then
     echo "$usage" >&2
     exit 2
 fi
+: "${DEBAR_COMMIT:?$usage}"
 speed_race="$(cd "$(dirname "$0")" && pwd)"
 observer_image="$(cat "$speed_race/../observer-image")"
 debar_release="$(cd "$1" && pwd)"
 corpus="$(cd "$2" && pwd)"
-mkdir -p "$3"
-results="$(cd "$3" && pwd)"
+positive_control="$(cd "$3" && pwd)"
+mkdir -p "$4"
+results="$(cd "$4" && pwd)"
 chmod 777 "$results"
 
+reference_temporary_files="${REFERENCE_TEMPORARY_FILES:-tmpfs}"
+case "$reference_temporary_files" in
+    tmpfs) set -- --tmpfs /tmp/reference-temporary-files:rw,size=4g,mode=1777 ;;
+    overlay) set -- ;;
+    *)
+        echo "REFERENCE_TEMPORARY_FILES is tmpfs or overlay, not $reference_temporary_files" >&2
+        exit 2
+        ;;
+esac
+
+{
+    echo "harness commit: $(git -C "$speed_race" rev-parse HEAD)"
+    echo "Debar commit: $DEBAR_COMMIT"
+    echo "Debar built in: ${DEBAR_TOOLCHAIN_IMAGE:-not recorded}"
+    echo "observer image: $observer_image"
+    echo "runner image: ${ImageOS:-not a GitHub runner} ${ImageVersion:-}"
+    echo "reference temporary files: $reference_temporary_files"
+} > "$results/machine.txt"
+
 exec docker run --rm --network none --entrypoint bash \
+    "$@" \
     --volume "$speed_race:/speed-race:ro" \
     --volume "$debar_release:/debar:ro" \
     --volume "$corpus:/corpus:ro" \
+    --volume "$positive_control:/positive-control:ro" \
     --volume "$results:/results" \
     "$observer_image" /speed-race/race-in-container.sh "${ROUNDS:-5}" "${SCAN_SECONDS:-10}" /results
