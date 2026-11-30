@@ -17,7 +17,7 @@ if [ ! -x "$docker_cli" ]; then
     docker rm "$container" > /dev/null
 fi
 
-exec docker run --rm \
+exec docker run --rm --network none \
     --volume /var/run/docker.sock:/var/run/docker.sock \
     --volume "$docker_cli:/usr/local/bin/docker:ro" \
     --volume "$repository:$repository" \

@@ -29,6 +29,7 @@ The comparison harness for [Debar](https://github.com/debar-security/debar) and 
 | `poll-debar-issues`, `.github/workflows/poll-debar-issues.yml` | Hourly, find the Debar issues closed as completed since the last poll and ask for the judgement of the commit that closed each, once per issue |
 | `report-judgement` | Keeps one issue labelled `debar` open here while Debar's `main` fails, which Debar mirrors into its own issues |
 | `follow-debar-issues`, `.github/workflows/follow-debar-issues.yml` | Reflect how Debar closed its mirror of a regression issue on the issue here: a close by a commit is judged by the poll, a close with no commit labels the issue `needs-decision` |
+| `malware-coverage/`, `.github/workflows/malware-coverage.yml` | Measures what share of the reference's detections Debar makes on a pinned set of real malware from MalwareBazaar, per file kind |
 | `publish-databases`, `.github/workflows/databases-release.yml` | Publish the observer image's databases, unchanged, as a release of this repository: the only way Debar fetches the pinned databases |
 
 ## Running it locally
@@ -183,6 +184,36 @@ Of the 3,641,493 signatures in the pinned `main` and `daily` databases, **42,530
 `builder/prove-against-reference.sh WORK_DIRECTORY` unpacks `main` and `daily` from the pinned ClamAV image with `sigtool`, builds a sample of inputs in the toolchain image, scans them with that image's `clamscan --allmatch --no-summary --disable-cache`, and fails on any input not detected by the signature it was built for. `EXTENDED_SAMPLE`, `LOGICAL_SAMPLE` and `SAMPLE_SEED` set the sample; the sample is drawn by a small seeded shuffle of the builder's own, so the same seed draws the same signatures whatever crate versions change. The `Builder proof` workflow proves the seed-1 sample (2,500 inputs) on every change and every buildable signature weekly.
 
 The proof reads `clamscan`'s output rather than the observer's reports: it needs only which signatures matched each file, from the same library and databases, and scans with the clean cache off so that identical inputs cannot hide one another.
+
+## Coverage on real malware
+
+The ratchets judge Debar on built inputs and fixtures; the speed race's corpus is clean. Neither says how much of the reference's detection on real malware Debar makes. `harness coverage` measures it: both scanners scan every sample with all-match and the default settings, and it prints one row per kind, the type the reference gave the sample's top-level object:
+
+| Column | Counts the samples |
+| --- | --- |
+| Samples | of that kind |
+| Reference detects | on which the reference reports any name |
+| Debar, a same name | of those, on which Debar reports a name the reference reports for the sample |
+| Share | the one before as a share of those the reference detects: the "how close to release" number |
+| Debar, every name | of those the reference detects, on which Debar reports every name the reference reports (Debar's parity) |
+| Debar only | on which Debar reports a name the reference does not report for the sample. Each must be proved before it counts as a detection: a detection only Debar makes is never a false positive |
+| Debar failed | on which the Debar command exited with an error or wrote no valid report; the measurement goes on |
+
+Under the table, the most common reasons Debar missed a sample the reference detects, inferred from the comparison at the first object the reference detected on: Debar failed, an object inside another not reached (`a CL_TYPE_ZIP inside a CL_TYPE_MSEXE not reached`), the top-level or a containing object typed differently, an object extracted with other content, a reference heuristic (`Heuristics.…`), or a signature not matched on an object both reached. `--results FILE` writes one JSON line per sample with the same facts.
+
+```text
+harness coverage --input DIRECTORY --debar-command COMMAND [--results FILE]
+                 [--observer-image IMAGE] [--work-directory DIRECTORY]
+```
+
+**The samples.** `malware-coverage/sample-list.tsv` pins the set: the SHA-256 of each sample, with MalwareBazaar's file type, signature and first-seen time, and the date it was drawn on its first line. `malware-coverage/draw-samples` draws it from the latest samples of 26 file types, about 1,500 in all, within MalwareBazaar's 2,000 downloads per address a day; a new list is a change of its own, so two runs on the same list compare.
+
+**Safety.** The samples are live malware.
+- They are fetched at run time from MalwareBazaar's API (`malware-coverage/fetch-samples`, with the abuse.ch Auth-Key from `MALWAREBAZAAR_AUTH_KEY`, sent from a file so it never appears in a command line or a log), checked against their SHA-256, made read-only, and deleted when the run ends, whether it passed or not.
+- They never enter a git repository, an artifact or a cache: only the table, the per-sample results (hashes and signature names) and the list of samples no longer available are kept.
+- They are never executed. Both scanners read them in containers with no network: the observer as always, and `run-harness` runs the harness and the Debar command with `--network none`.
+
+**Running it.** `malware-coverage/measure DEBAR_CHECKOUT RUN_DIRECTORY` fetches the pinned samples into `RUN_DIRECTORY/samples`, measures the Debar built in `DEBAR_CHECKOUT` (`./in-toolchain cargo build --release --locked --bin debar --bin debar-compiler`), writes `RUN_DIRECTORY/coverage.md` with the run's provenance (the list's date, the Debar and harness commits, the observer image) and removes the samples. Both paths lie under the current directory. The `Measure Debar's coverage of the reference on malware` workflow (`malware-coverage.yml`) runs it on demand on a self-hosted runner labelled `malware-coverage`, never on a GitHub-hosted one: GitHub allows Actions only for developing and testing a project and abuse.ch forbids automated harvesting, so the samples are fetched from one machine the owner chooses, on demand. It publishes the table in the run's summary and keeps it, with the results, as the run's artifact.
 
 ## The speed race
 

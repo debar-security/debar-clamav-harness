@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use harness_report::{Report, ReportError, Sha256};
 
 use crate::comparison::{DifferentInputs, compare, compare_first_match, every_detection};
+use crate::coverage::{DebarScan, SampleCoverage, measure_sample};
 use crate::debar_command::{DebarCommand, DebarCommandError};
 use crate::difference::Difference;
 use crate::inputs::{Inputs, InputsError};
@@ -24,6 +25,13 @@ pub struct RunSettings {
     pub known_differences: KnownDifferences,
     pub work_directory: PathBuf,
     pub manifest: Option<PathBuf>,
+}
+
+pub struct CoverageSettings {
+    pub input: PathBuf,
+    pub debar_command: DebarCommand,
+    pub observer: Observer,
+    pub work_directory: PathBuf,
 }
 
 pub struct ComparedInput {
@@ -144,6 +152,53 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
     outcome.built_inputs =
         built_for.map(|built_for| summarise_built_inputs(&built_for, &outcome.compared));
     Ok(outcome)
+}
+
+pub fn measure_coverage(settings: &CoverageSettings) -> Result<Vec<SampleCoverage>, RunError> {
+    let inputs = Inputs::find(&settings.input).map_err(RunError::Inputs)?;
+    let work = WorkDirectory::prepare(&settings.work_directory)?;
+    settings
+        .observer
+        .copy_databases(&work.databases)
+        .map_err(RunError::Observer)?;
+    let reference_reports = settings
+        .observer
+        .observe(
+            &inputs,
+            &work.reference,
+            Matching::EveryMatch,
+            &ScanOptions::default(),
+        )
+        .map_err(RunError::Observer)?;
+    let mut samples = Vec::new();
+    for ((index, relative), reference_report) in inputs
+        .relative_paths()
+        .iter()
+        .enumerate()
+        .zip(&reference_reports)
+    {
+        let debar_report = work.debar.join(format!("{index}.jsonl"));
+        let scanned = settings.debar_command.run(
+            &inputs.root().join(relative),
+            &work.databases,
+            &debar_report,
+            Matching::EveryMatch,
+            &ScanOptions::default(),
+        );
+        let debar = match scanned {
+            Ok(()) => match read_report(&debar_report) {
+                Ok(report) => DebarScan::Reported(report),
+                Err(unreadable) => DebarScan::Failed(unreadable.to_string()),
+            },
+            Err(DebarCommandError::Failed { status, .. }) => DebarScan::Failed(status.to_string()),
+            Err(not_started) => return Err(RunError::DebarCommand(not_started)),
+        };
+        let name = relative.display().to_string();
+        let sample = measure_sample(&read_report(reference_report)?, &debar)
+            .map_err(|error| RunError::DifferentInputs { name, error })?;
+        samples.push(sample);
+    }
+    Ok(samples)
 }
 
 pub fn read_manifest(path: &Path) -> Result<BTreeMap<String, String>, RunError> {

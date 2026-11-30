@@ -1,15 +1,16 @@
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use harness::console::print_outcome;
+use harness::coverage::{SampleCoverage, tabulate};
 use harness::debar_command::DebarCommand;
 use harness::matching::Matching;
 use harness::observer::Observer;
 use harness::ratchet::KnownDifferences;
-use harness::run::{RunSettings, compare_reports, judge, run};
+use harness::run::{CoverageSettings, RunSettings, compare_reports, judge, measure_coverage, run};
 use harness::scan_options::ScanOptions;
 
 const USAGE: &str = "usage:
@@ -18,6 +19,8 @@ const USAGE: &str = "usage:
   harness run --input FILE_OR_DIRECTORY --debar-command COMMAND
               [--known-differences FILE] [--observer-image IMAGE] [--work-directory DIRECTORY]
               [--manifest FILE] [--matching every|first] [--scan-options OPTIONS]
+  harness coverage --input DIRECTORY --debar-command COMMAND [--results FILE]
+                   [--observer-image IMAGE] [--work-directory DIRECTORY]
 
 harness run scans every file of the input with the reference observer and with COMMAND,
 which runs under sh -c with HARNESS_INPUT, HARNESS_REPORT, HARNESS_DATABASES and
@@ -35,6 +38,13 @@ and --max-recursion N set a limit (0 switches any but the last off), --alert-exc
 reports a limit reached as a detection, and --raw-only scans raw-only: every parser and heuristic off, each
 object typed and then matched once against the signatures for any type. The observer takes
 them as they are, and COMMAND finds them in HARNESS_SCAN_OPTIONS.
+
+harness coverage scans every file of the input with both scanners, with all-match and the
+default settings, and prints, per the reference's type of each file, how many files the
+reference detects and of those how many Debar detects under a name the reference reports.
+A file COMMAND fails on counts as one Debar failed to scan, and the measurement goes on.
+With --results it also writes one JSON line per file: its kind, both scanners' names and,
+for a file the reference detects and Debar misses, the inferred reason.
 
 Exit status: 0 when every difference is a known one, 1 when a new difference was found,
 2 when the comparison could not be made.";
@@ -60,6 +70,13 @@ enum Task {
         matching: Matching,
         scan_options: ScanOptions,
     },
+    Coverage {
+        input: PathBuf,
+        debar_command: String,
+        observer_image: Option<String>,
+        work_directory: Option<PathBuf>,
+        results: Option<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -75,6 +92,26 @@ fn main() -> ExitCode {
 
 fn perform(task: Task) -> Result<bool, String> {
     let outcome = match task {
+        Task::Coverage {
+            input,
+            debar_command,
+            observer_image,
+            work_directory,
+            results,
+        } => {
+            let settings = CoverageSettings {
+                input,
+                debar_command: DebarCommand::new(debar_command),
+                observer: observer(observer_image),
+                work_directory: work_directory_or_default(work_directory),
+            };
+            let samples = measure_coverage(&settings).map_err(|error| error.to_string())?;
+            if let Some(path) = results {
+                write_results(&path, &samples)?;
+            }
+            print!("{}", tabulate(&samples));
+            return Ok(true);
+        }
         Task::Compare {
             reference,
             reference_every_match,
@@ -104,13 +141,11 @@ fn perform(task: Task) -> Result<bool, String> {
             let settings = RunSettings {
                 input,
                 debar_command: DebarCommand::new(debar_command),
-                observer: observer_image
-                    .map_or_else(Observer::pinned, |image| Observer::new(&image)),
+                observer: observer(observer_image),
                 matching,
                 scan_options,
                 known_differences: read_known_differences(known_differences.as_deref())?,
-                work_directory: work_directory
-                    .unwrap_or_else(|| std::env::temp_dir().join(DEFAULT_WORK_DIRECTORY_NAME)),
+                work_directory: work_directory_or_default(work_directory),
                 manifest,
             };
             run(&settings).map_err(|error| error.to_string())?
@@ -118,6 +153,24 @@ fn perform(task: Task) -> Result<bool, String> {
     };
     print_outcome(&outcome, &mut io::stdout().lock()).map_err(|error| error.to_string())?;
     Ok(!outcome.judgement.fails())
+}
+
+fn observer(image: Option<String>) -> Observer {
+    image.map_or_else(Observer::pinned, |image| Observer::new(&image))
+}
+
+fn work_directory_or_default(work_directory: Option<PathBuf>) -> PathBuf {
+    work_directory.unwrap_or_else(|| std::env::temp_dir().join(DEFAULT_WORK_DIRECTORY_NAME))
+}
+
+fn write_results(path: &Path, samples: &[SampleCoverage]) -> Result<(), String> {
+    let unwritable = |error: io::Error| format!("cannot write {}: {error}", path.display());
+    let mut output = BufWriter::new(File::create(path).map_err(unwritable)?);
+    for sample in samples {
+        serde_json::to_writer(&mut output, sample).map_err(|error| unwritable(error.into()))?;
+        writeln!(output).map_err(unwritable)?;
+    }
+    output.flush().map_err(unwritable)
 }
 
 fn read_known_differences(path: Option<&Path>) -> Result<KnownDifferences, String> {
@@ -177,6 +230,19 @@ fn parse_task(arguments: Vec<OsString>) -> Result<Task, String> {
                 )
                 .map_err(|error| format!("{error}\n{USAGE}"))?,
         }),
+        Some("coverage") => Ok(Task::Coverage {
+            input: required("--input", options.input.clone())?.into(),
+            debar_command: required("--debar-command", options.debar_command.clone())?
+                .into_string()
+                .map_err(|_| "--debar-command must be valid UTF-8".to_owned())?,
+            observer_image: options
+                .observer_image
+                .map(OsString::into_string)
+                .transpose()
+                .map_err(|_| "--observer-image must be valid UTF-8".to_owned())?,
+            work_directory: options.work_directory.map(PathBuf::from),
+            results: options.results.map(PathBuf::from),
+        }),
         _ => Err(USAGE.to_owned()),
     }
 }
@@ -194,6 +260,7 @@ struct Options {
     manifest: Option<OsString>,
     matching: Option<OsString>,
     scan_settings: Option<OsString>,
+    results: Option<OsString>,
 }
 
 impl Options {
@@ -210,6 +277,7 @@ impl Options {
             Some("--manifest") => &mut self.manifest,
             Some("--matching") => &mut self.matching,
             Some("--scan-options") => &mut self.scan_settings,
+            Some("--results") => &mut self.results,
             _ => return Err(format!("unknown option {}\n{USAGE}", flag.display())),
         };
         *slot = Some(value);

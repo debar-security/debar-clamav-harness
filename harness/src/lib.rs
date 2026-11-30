@@ -1,5 +1,6 @@
 pub mod comparison;
 pub mod console;
+pub mod coverage;
 pub mod debar_command;
 pub mod difference;
 pub mod inputs;
