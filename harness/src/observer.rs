@@ -28,6 +28,7 @@ const OBSERVER_MEMORY: &str = "8g";
 const OBSERVER_PROCESSES: &str = "256";
 const STALL_CHECK_INTERVAL: Duration = Duration::from_millis(200);
 const TIME_LIMIT_TO_STOP: Duration = Duration::from_secs(60);
+const TIME_LIMIT_PER_DOCKER_CALL: Duration = Duration::from_secs(20);
 const OBSERVER_ERROR_LOG_SUFFIX: &str = ".observer-errors.log";
 
 static CONTAINERS_STARTED: AtomicUsize = AtomicUsize::new(0);
@@ -326,12 +327,9 @@ pub fn run_chunks_until_one_fails<T, E>(
 
 fn stop_container(name: &str) -> bool {
     for step in [vec!["kill", name], vec!["rm", "--force", name]] {
-        let _ = Command::new("docker")
-            .args(step)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let mut command = Command::new("docker");
+        command.args(step);
+        let _ = output_within(command, TIME_LIMIT_PER_DOCKER_CALL);
     }
     let started = Instant::now();
     while started.elapsed() < TIME_LIMIT_TO_STOP {
@@ -344,16 +342,28 @@ fn stop_container(name: &str) -> bool {
 }
 
 fn container_is_gone(name: &str) -> bool {
-    Command::new("docker")
-        .args(["container", "inspect", name])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-        .is_ok_and(|output| {
+    let mut command = Command::new("docker");
+    command.args(["container", "inspect", name]);
+    output_within(command, TIME_LIMIT_PER_DOCKER_CALL).is_ok_and(|answer| {
+        answer.is_some_and(|output| {
             !output.status.success()
                 && String::from_utf8_lossy(&output.stderr).contains("No such container")
         })
+    })
+}
+
+pub fn output_within(mut command: Command, time_limit: Duration) -> io::Result<Option<Output>> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if wait_for(&mut child, time_limit)?.is_none() {
+        child.kill()?;
+        child.wait()?;
+        return Ok(None);
+    }
+    child.wait_with_output().map(Some)
 }
 
 fn reports_written(reports: &[&Path]) -> io::Result<usize> {

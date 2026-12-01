@@ -10,7 +10,7 @@ use harness::matching::Matching;
 use harness::no_follow;
 use harness::observer::{
     RunUntilStalled, database_copy_arguments, observe_until_settled, observer_container_arguments,
-    observer_error_log, run_chunks_until_one_fails, run_until_stalled,
+    observer_error_log, output_within, run_chunks_until_one_fails, run_until_stalled,
 };
 use harness::run::compare_reports;
 use harness::scan_options::{ScanOptions, ScanOptionsError};
@@ -775,4 +775,23 @@ fn a_timed_out_debar_command_whose_cleanup_reports_failure_is_not_stopped_rather
         matches!(outcome, Err(DebarCommandError::NotStopped { .. })),
         "{outcome:?}"
     );
+}
+
+#[test]
+fn a_docker_call_that_does_not_answer_in_time_is_stopped_and_counts_as_no_answer() {
+    let mut hanging = std::process::Command::new("sh");
+    hanging.arg("-c").arg("exec sleep 30");
+    let started = std::time::Instant::now();
+
+    let answer = output_within(hanging, Duration::from_secs(1)).unwrap();
+
+    assert!(answer.is_none());
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let mut answering = std::process::Command::new("sh");
+    answering.arg("-c").arg("echo gone >&2; exit 1");
+    let answer = output_within(answering, Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer.stderr, b"gone\n");
+    assert!(!answer.status.success());
 }
