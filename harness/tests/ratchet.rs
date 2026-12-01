@@ -3,8 +3,9 @@
 use std::collections::BTreeSet;
 
 use harness::difference::{Difference, DifferenceKind, ObjectPath};
-use harness::ratchet::{KnownDifferences, KnownDifferencesError};
-use harness_report::Sha256;
+use harness::proof::Proofs;
+use harness::ratchet::{Additions, DifferenceListError, Judgement, KnownDifferences, judge};
+use harness_report::{Limit, Sha256};
 
 fn sha(fill: u8) -> Sha256 {
     Sha256::from_digest([fill; 32])
@@ -29,14 +30,31 @@ fn known(differences: &[Difference]) -> KnownDifferences {
     KnownDifferences::read(text.as_bytes()).unwrap()
 }
 
+fn judge_known(
+    known: &KnownDifferences,
+    inputs: &BTreeSet<Sha256>,
+    differences: Vec<Difference>,
+) -> Judgement {
+    judge(
+        known,
+        &Additions::default(),
+        &Proofs::default(),
+        inputs,
+        differences,
+    )
+}
+
 fn inputs(fills: &[u8]) -> BTreeSet<Sha256> {
     fills.iter().map(|fill| sha(*fill)).collect()
 }
 
 #[test]
 fn a_difference_on_the_known_list_does_not_fail_the_run() {
-    let judgement = known(&[missed_detection(1, "Eicar")])
-        .judge(&inputs(&[1]), vec![missed_detection(1, "Eicar")]);
+    let judgement = judge_known(
+        &known(&[missed_detection(1, "Eicar")]),
+        &inputs(&[1]),
+        vec![missed_detection(1, "Eicar")],
+    );
 
     assert_eq!(judgement.new, Vec::<Difference>::new());
     assert_eq!(judgement.known, [missed_detection(1, "Eicar")]);
@@ -46,7 +64,11 @@ fn a_difference_on_the_known_list_does_not_fail_the_run() {
 
 #[test]
 fn a_difference_missing_from_the_known_list_fails_the_run() {
-    let judgement = known(&[]).judge(&inputs(&[1]), vec![missed_detection(1, "Eicar")]);
+    let judgement = judge_known(
+        &known(&[]),
+        &inputs(&[1]),
+        vec![missed_detection(1, "Eicar")],
+    );
 
     assert_eq!(judgement.new, [missed_detection(1, "Eicar")]);
     assert!(judgement.fails());
@@ -54,7 +76,11 @@ fn a_difference_missing_from_the_known_list_fails_the_run() {
 
 #[test]
 fn a_known_difference_that_no_longer_occurs_is_reported_without_failing() {
-    let judgement = known(&[missed_detection(1, "Eicar")]).judge(&inputs(&[1]), vec![]);
+    let judgement = judge_known(
+        &known(&[missed_detection(1, "Eicar")]),
+        &inputs(&[1]),
+        vec![],
+    );
 
     assert_eq!(
         judgement.no_longer_occurring,
@@ -65,14 +91,19 @@ fn a_known_difference_that_no_longer_occurs_is_reported_without_failing() {
 
 #[test]
 fn known_differences_of_inputs_not_compared_are_left_alone() {
-    let judgement = known(&[missed_detection(2, "Eicar")]).judge(&inputs(&[1]), vec![]);
+    let judgement = judge_known(
+        &known(&[missed_detection(2, "Eicar")]),
+        &inputs(&[1]),
+        vec![],
+    );
 
     assert_eq!(judgement.no_longer_occurring, Vec::<Difference>::new());
 }
 
 #[test]
 fn each_known_entry_covers_one_occurrence() {
-    let judgement = known(&[missed_detection(1, "Eicar")]).judge(
+    let judgement = judge_known(
+        &known(&[missed_detection(1, "Eicar")]),
         &inputs(&[1]),
         vec![missed_detection(1, "Eicar"), missed_detection(1, "Eicar")],
     );
@@ -83,8 +114,11 @@ fn each_known_entry_covers_one_occurrence() {
 
 #[test]
 fn a_known_entry_must_match_the_difference_exactly() {
-    let judgement = known(&[missed_detection(1, "Eicar")])
-        .judge(&inputs(&[1]), vec![missed_detection(1, "Eicar-Signature")]);
+    let judgement = judge_known(
+        &known(&[missed_detection(1, "Eicar")]),
+        &inputs(&[1]),
+        vec![missed_detection(1, "Eicar-Signature")],
+    );
 
     assert_eq!(judgement.new, [missed_detection(1, "Eicar-Signature")]);
     assert_eq!(
@@ -108,7 +142,7 @@ fn a_malformed_line_in_the_known_list_is_named() {
 
     assert!(matches!(
         outcome,
-        Err(KnownDifferencesError::Malformed { line: 2, .. })
+        Err(DifferenceListError::Malformed { line: 2, .. })
     ));
 }
 
@@ -120,7 +154,8 @@ fn rules(lines: &str) -> KnownDifferences {
 fn a_line_without_an_input_is_a_rule_covering_every_difference_with_its_fields() {
     let known = rules(r#"{"kind":"detection_only_in_reference","signature":"Eicar"}"#);
 
-    let judgement = known.judge(
+    let judgement = judge_known(
+        &known,
         &inputs(&[1, 2]),
         vec![
             missed_detection(1, "Eicar"),
@@ -137,7 +172,11 @@ fn a_line_without_an_input_is_a_rule_covering_every_difference_with_its_fields()
 
 #[test]
 fn a_rule_that_covers_nothing_in_a_run_is_reported_without_failing() {
-    let judgement = rules(r#"{"kind":"type_differs","debar":null}"#).judge(&inputs(&[1]), vec![]);
+    let judgement = judge_known(
+        &rules(r#"{"kind":"type_differs","debar":null}"#),
+        &inputs(&[1]),
+        vec![],
+    );
 
     assert_eq!(judgement.rules_not_used.len(), 1);
     assert!(!judgement.fails());
@@ -147,7 +186,7 @@ fn a_rule_that_covers_nothing_in_a_run_is_reported_without_failing() {
 fn a_line_with_neither_an_input_nor_a_kind_is_malformed() {
     assert!(matches!(
         KnownDifferences::read(r#"{"signature":"Eicar"}"#.as_bytes()),
-        Err(KnownDifferencesError::Malformed { line: 1, .. })
+        Err(DifferenceListError::Malformed { line: 1, .. })
     ));
 }
 
@@ -157,7 +196,7 @@ fn the_gap_a_line_names_is_read_as_its_explanation_and_not_matched() {
         r#"{"kind":"detection_only_in_reference","signature":"Eicar","gap":"normalised text is not built yet"}"#,
     );
 
-    let judgement = known.judge(&inputs(&[1]), vec![missed_detection(1, "Eicar")]);
+    let judgement = judge_known(&known, &inputs(&[1]), vec![missed_detection(1, "Eicar")]);
 
     assert_eq!(judgement.known.len(), 1);
     assert!(!judgement.fails());
@@ -167,6 +206,55 @@ fn the_gap_a_line_names_is_read_as_its_explanation_and_not_matched() {
 fn a_gap_that_is_not_text_is_malformed() {
     assert!(matches!(
         KnownDifferences::read(r#"{"kind":"type_differs","gap":3}"#.as_bytes()),
-        Err(KnownDifferencesError::Malformed { line: 1, .. })
+        Err(DifferenceListError::Malformed { line: 1, .. })
     ));
+}
+
+fn limit_only_in_debar(input: u8, limit: Limit) -> Difference {
+    Difference {
+        input: sha(input),
+        kind: DifferenceKind::LimitOnlyInDebar { limit },
+    }
+}
+
+#[test]
+fn a_limit_only_debar_reached_is_judged_by_the_known_differences_not_as_an_addition() {
+    let unknown = judge_known(
+        &KnownDifferences::default(),
+        &inputs(&[1]),
+        vec![limit_only_in_debar(1, Limit::HeldBytes)],
+    );
+    assert_eq!(unknown.new, [limit_only_in_debar(1, Limit::HeldBytes)]);
+    assert_eq!(unknown.additions.failing.len(), 0);
+    assert!(unknown.fails());
+
+    let listed = judge_known(
+        &known(&[limit_only_in_debar(1, Limit::HeldBytes)]),
+        &inputs(&[1]),
+        vec![limit_only_in_debar(1, Limit::HeldBytes)],
+    );
+    assert_eq!(listed.new, Vec::<Difference>::new());
+    assert_eq!(listed.known, [limit_only_in_debar(1, Limit::HeldBytes)]);
+}
+
+#[test]
+fn a_known_difference_rule_can_name_a_limit() {
+    let rule = KnownDifferences::read(
+        r#"{"kind":"limit_only_in_debar","limit":"email-headers","gap":"Mail headers are capped differently"}"#
+            .as_bytes(),
+    )
+    .unwrap();
+    let judgement = judge_known(
+        &rule,
+        &inputs(&[1, 2]),
+        vec![
+            limit_only_in_debar(1, Limit::EmailHeaders),
+            limit_only_in_debar(2, Limit::Files),
+        ],
+    );
+    assert_eq!(
+        judgement.known,
+        [limit_only_in_debar(1, Limit::EmailHeaders)]
+    );
+    assert_eq!(judgement.new, [limit_only_in_debar(2, Limit::Files)]);
 }

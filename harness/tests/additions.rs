@@ -1,0 +1,1175 @@
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeSet;
+
+use harness::comparison::compare_first_match;
+use harness::difference::{Difference, DifferenceKind, ObjectPath};
+use harness::proof::{
+    AddedDetection, Confirmation, ExtractedLink, Extractor, Proof, Proofs, ReachedElsewhere,
+    Unconfirmed,
+};
+use harness::ratchet::{
+    AdditionFailure, Additions, Decision, DifferenceListError, FailingAddition, KnownDifferences,
+    PassingAddition, PassingGround, judge,
+};
+use harness_report::{DatabaseVersion, Object, ObjectId, Report, Scanner, Sha256, Verdict};
+
+fn sha(fill: u8) -> Sha256 {
+    Sha256::from_digest([fill; 32])
+}
+
+fn inputs(fills: &[u8]) -> BTreeSet<Sha256> {
+    fills.iter().map(|fill| sha(*fill)).collect()
+}
+
+fn added_detection(input: u8, signature: &str) -> Difference {
+    Difference {
+        input: sha(input),
+        kind: DifferenceKind::DetectionOnlyInDebar {
+            path: ObjectPath(vec![]),
+            debar_path: ObjectPath(vec![]),
+            signature: signature.to_owned(),
+        },
+    }
+}
+
+fn missed_detection(input: u8, signature: &str) -> Difference {
+    Difference {
+        input: sha(input),
+        kind: DifferenceKind::DetectionOnlyInReference {
+            path: ObjectPath(vec![]),
+            signature: signature.to_owned(),
+        },
+    }
+}
+
+fn verdicts(input: u8, reference: Verdict, debar: Verdict) -> Difference {
+    Difference {
+        input: sha(input),
+        kind: DifferenceKind::VerdictDiffers { reference, debar },
+    }
+}
+
+fn detection(input: u8, signature: &str) -> AddedDetection {
+    AddedDetection {
+        input: sha(input),
+        debar_path: ObjectPath(vec![]),
+        signature: signature.to_owned(),
+    }
+}
+
+fn confirmed(detections: &[(u8, &str)]) -> Proofs {
+    detections
+        .iter()
+        .map(|(input, signature)| {
+            (
+                detection(*input, signature),
+                Proof::Confirmed(Confirmation::InWholeInput {
+                    object: sha(*input),
+                }),
+            )
+        })
+        .collect()
+}
+
+fn additions(lines: &str) -> Additions {
+    Additions::read(lines.as_bytes()).unwrap()
+}
+
+fn failing(difference: Difference, failure: AdditionFailure) -> FailingAddition {
+    FailingAddition {
+        difference,
+        failure,
+    }
+}
+
+fn decided_line(difference: &Difference) -> String {
+    let line = serde_json::to_string(difference).unwrap();
+    format!(
+        r#"{},"decision":"Kept by a person on 2026-12-01","evidence":"No independent extractor reads this entry"}}"#,
+        line.strip_suffix('}').unwrap()
+    )
+}
+
+#[test]
+fn a_detection_only_debar_makes_is_reported_apart_and_fails_while_the_reference_has_not_confirmed_it()
+ {
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &Additions::default(),
+        &Proofs::default(),
+        &inputs(&[1]),
+        vec![added_detection(1, "Html.Big")],
+    );
+
+    assert_eq!(judgement.new, Vec::<Difference>::new());
+    assert_eq!(
+        judgement.additions.failing,
+        [failing(
+            added_detection(1, "Html.Big"),
+            AdditionFailure::NotConfirmed(Unconfirmed::NoProofScan)
+        )]
+    );
+    assert!(judgement.fails());
+}
+
+#[test]
+fn a_detection_only_debar_makes_passes_when_the_reference_makes_it_on_the_same_object_once_its_limits_are_raised()
+ {
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &Additions::default(),
+        &confirmed(&[(1, "Html.Big")]),
+        &inputs(&[1]),
+        vec![added_detection(1, "Html.Big")],
+    );
+
+    assert_eq!(judgement.additions.failing, Vec::<FailingAddition>::new());
+    assert_eq!(
+        judgement.additions.passing,
+        [PassingAddition {
+            difference: added_detection(1, "Html.Big"),
+            ground: PassingGround::ConfirmedByReference(Confirmation::InWholeInput {
+                object: sha(1),
+            }),
+        }]
+    );
+    assert!(!judgement.fails());
+}
+
+#[test]
+fn a_detection_the_reference_does_not_make_on_the_same_object_fails_with_what_the_reference_reported()
+ {
+    let not_reported = Unconfirmed::NotReportedInWholeInput {
+        object: sha(1),
+        reported: BTreeSet::from(["Html.Other".to_owned()]),
+    };
+    let proofs: Proofs = [(
+        detection(1, "Html.Big"),
+        Proof::NotConfirmed(not_reported.clone()),
+    )]
+    .into_iter()
+    .collect();
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &Additions::default(),
+        &proofs,
+        &inputs(&[1]),
+        vec![added_detection(1, "Html.Big")],
+    );
+
+    assert_eq!(
+        judgement.additions.failing,
+        [failing(
+            added_detection(1, "Html.Big"),
+            AdditionFailure::NotConfirmed(not_reported)
+        )]
+    );
+    assert!(judgement.fails());
+}
+
+#[test]
+fn a_listed_cause_never_passes_a_detection_only_debar_makes() {
+    let with_input = serde_json::to_string(&added_detection(1, "Html.Big")).unwrap();
+    let with_input_and_cause = format!(
+        r#"{},"cause":"The reference does not normalise pages over 40 MiB"}}"#,
+        with_input.strip_suffix('}').unwrap()
+    );
+    for line in [
+        r#"{"kind":"detection_only_in_debar","signature":"Html.Big","cause":"The reference does not normalise pages over 40 MiB"}"#,
+        r#"{"kind":"detection_only_in_debar","decision":"Kept","evidence":"Seen"}"#,
+        r#"{"kind":"detection_not_reported_by_reference","signature":"Html.Big","cause":"A defect"}"#,
+        r#"{"kind":"detection_of_another_class","cause":"A defect"}"#,
+        with_input_and_cause.as_str(),
+    ] {
+        assert!(
+            matches!(
+                Additions::read(line.as_bytes()),
+                Err(DifferenceListError::Malformed { line: 1, .. })
+            ),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_persons_decision_passes_one_unconfirmed_detection_in_an_admitted_object_whose_cause_an_extractor_verified()
+ {
+    let listed = additions(&format!(
+        "{}\n{}",
+        zip64_admission(),
+        decided_line(&added_inside(1, 7, 8, "Html.Big"))
+    ));
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &listed,
+        &unextracted_inside(&[(1, 7, 8), (2, 7, 8)], "Html.Big"),
+        &inputs(&[1, 2]),
+        vec![
+            zip64_entry(1, 7),
+            added_inside(1, 7, 8, "Html.Big"),
+            added_inside(1, 7, 8, "Html.Big"),
+            zip64_entry(2, 7),
+            added_inside(2, 7, 8, "Html.Big"),
+        ],
+    );
+
+    assert!(judgement.additions.passing.contains(&PassingAddition {
+        difference: added_inside(1, 7, 8, "Html.Big"),
+        ground: PassingGround::Decided(Decision {
+            decision: "Kept by a person on 2026-12-01".to_owned(),
+            evidence: "No independent extractor reads this entry".to_owned(),
+        }),
+    }));
+    assert_eq!(
+        judgement.additions.failing,
+        [
+            failing(
+                added_inside(1, 7, 8, "Html.Big"),
+                AdditionFailure::NotConfirmed(not_extracted_inside(7, 8))
+            ),
+            failing(
+                added_inside(2, 7, 8, "Html.Big"),
+                AdditionFailure::NotConfirmed(not_extracted_inside(7, 8))
+            ),
+        ]
+    );
+    assert!(judgement.fails());
+}
+
+#[test]
+fn a_persons_decision_passes_only_a_detection_whose_own_container_is_the_admitted_object_with_its_cause_verified()
+ {
+    let unverified_containers = [
+        (
+            ObjectPath(vec![sha(7)]),
+            Unconfirmed::NotIndependentlyExtracted {
+                container: sha(1),
+                object: sha(7),
+                verified_links: vec![],
+            },
+        ),
+        (
+            ObjectPath(vec![sha(7), sha(8)]),
+            Unconfirmed::NotIndependentlyExtracted {
+                container: sha(7),
+                object: sha(8),
+                verified_links: vec![link_to(7, Extractor::Zip)],
+            },
+        ),
+        (
+            ObjectPath(vec![sha(7), sha(8)]),
+            Unconfirmed::NotIndependentlyExtracted {
+                container: sha(7),
+                object: sha(8),
+                verified_links: vec![],
+            },
+        ),
+        (
+            ObjectPath(vec![sha(7), sha(8), sha(9)]),
+            Unconfirmed::NotIndependentlyExtracted {
+                container: sha(7),
+                object: sha(8),
+                verified_links: vec![link_to(7, Extractor::Zip64Entries)],
+            },
+        ),
+        (
+            ObjectPath(vec![sha(7), sha(8), sha(9)]),
+            Unconfirmed::NotIndependentlyExtracted {
+                container: sha(8),
+                object: sha(9),
+                verified_links: vec![
+                    link_to(7, Extractor::Zip64Entries),
+                    ExtractedLink {
+                        debar_path: ObjectPath(vec![sha(7), sha(8)]),
+                        extractors: BTreeSet::from([Extractor::Zip]),
+                    },
+                ],
+            },
+        ),
+    ];
+
+    for (debar_path, reason) in unverified_containers {
+        let detected = Difference {
+            input: sha(1),
+            kind: DifferenceKind::DetectionOnlyInDebar {
+                path: debar_path.clone(),
+                debar_path: debar_path.clone(),
+                signature: "Html.Big".to_owned(),
+            },
+        };
+        let listed = additions(&format!(
+            "{}\n{}",
+            zip64_admission(),
+            decided_line(&detected)
+        ));
+        let proofs: Proofs = [(
+            AddedDetection {
+                input: sha(1),
+                debar_path,
+                signature: "Html.Big".to_owned(),
+            },
+            Proof::NotConfirmed(reason.clone()),
+        )]
+        .into_iter()
+        .collect();
+
+        let judgement = judge(
+            &KnownDifferences::default(),
+            &listed,
+            &proofs,
+            &inputs(&[1]),
+            vec![zip64_entry(1, 7), detected.clone()],
+        );
+
+        assert_eq!(
+            judgement.additions.failing,
+            [failing(detected, AdditionFailure::NotConfirmed(reason))]
+        );
+        assert!(judgement.fails());
+    }
+}
+
+#[test]
+fn a_persons_decision_never_passes_a_detection_on_an_object_the_reference_reaches() {
+    let listed = additions(&decided_line(&added_detection(1, "Html.Big")));
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &listed,
+        &Proofs::default(),
+        &inputs(&[1]),
+        vec![added_detection(1, "Html.Big")],
+    );
+
+    assert_eq!(
+        judgement.additions.failing,
+        [failing(
+            added_detection(1, "Html.Big"),
+            AdditionFailure::NotConfirmed(Unconfirmed::NoProofScan)
+        )]
+    );
+    assert!(judgement.fails());
+}
+
+#[test]
+fn a_detection_proved_by_independent_extraction_passes_only_under_an_admitted_kind_of_object_only_debar_reached()
+ {
+    let proved_alone: Proofs = [(
+        AddedDetection {
+            input: sha(1),
+            debar_path: ObjectPath(vec![sha(7)]),
+            signature: "Html.Big".to_owned(),
+        },
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: sha(7),
+            scanned_in: sha(7),
+            links: vec![link_to(7, Extractor::Zip64Entries)],
+            reached_elsewhere_without_it: vec![],
+        }),
+    )]
+    .into_iter()
+    .collect();
+    let differences = vec![zip64_entry(1, 7), added_below(1, 7, "Html.Big")];
+
+    let admitted = judge(
+        &KnownDifferences::default(),
+        &additions(&zip64_admission()),
+        &proved_alone,
+        &inputs(&[1]),
+        differences.clone(),
+    );
+    let not_admitted = judge(
+        &KnownDifferences::default(),
+        &Additions::default(),
+        &proved_alone,
+        &inputs(&[1]),
+        differences,
+    );
+
+    assert!(!admitted.fails());
+    assert!(not_admitted.additions.failing.contains(&failing(
+        added_below(1, 7, "Html.Big"),
+        AdditionFailure::NotUnderAnAdmittedKind
+    )));
+    assert!(not_admitted.fails());
+}
+
+fn added_below(input: u8, object: u8, signature: &str) -> Difference {
+    Difference {
+        input: sha(input),
+        kind: DifferenceKind::DetectionOnlyInDebar {
+            path: ObjectPath(vec![sha(object)]),
+            debar_path: ObjectPath(vec![sha(object)]),
+            signature: signature.to_owned(),
+        },
+    }
+}
+
+fn zip64_entry(input: u8, object: u8) -> Difference {
+    Difference {
+        input: sha(input),
+        kind: DifferenceKind::ObjectOnlyInDebar {
+            path: ObjectPath(vec![sha(object)]),
+            debar_path: ObjectPath(vec![sha(object)]),
+            file_type: Some("CL_TYPE_HTML".to_owned()),
+            container_type: Some("CL_TYPE_ZIP".to_owned()),
+            detections: vec!["Html.Big".to_owned()],
+        },
+    }
+}
+
+fn zip64_admission() -> String {
+    format!(
+        r#"{{"kind":"object_only_in_debar","type":"CL_TYPE_HTML","container_type":"CL_TYPE_ZIP",{ZIP64_CAUSE},"verified_cause":"zip64-entry"}}"#
+    )
+}
+
+fn link_to(object: u8, extractor: Extractor) -> ExtractedLink {
+    ExtractedLink {
+        debar_path: ObjectPath(vec![sha(object)]),
+        extractors: BTreeSet::from([extractor]),
+    }
+}
+
+fn added_inside(input: u8, container: u8, object: u8, signature: &str) -> Difference {
+    Difference {
+        input: sha(input),
+        kind: DifferenceKind::DetectionOnlyInDebar {
+            path: ObjectPath(vec![sha(container), sha(object)]),
+            debar_path: ObjectPath(vec![sha(container), sha(object)]),
+            signature: signature.to_owned(),
+        },
+    }
+}
+
+fn not_extracted_inside(container: u8, object: u8) -> Unconfirmed {
+    Unconfirmed::NotIndependentlyExtracted {
+        container: sha(container),
+        object: sha(object),
+        verified_links: vec![link_to(container, Extractor::Zip64Entries)],
+    }
+}
+
+fn unextracted_inside(detections: &[(u8, u8, u8)], signature: &str) -> Proofs {
+    detections
+        .iter()
+        .map(|(input, container, object)| {
+            (
+                AddedDetection {
+                    input: sha(*input),
+                    debar_path: ObjectPath(vec![sha(*container), sha(*object)]),
+                    signature: signature.to_owned(),
+                },
+                Proof::NotConfirmed(not_extracted_inside(*container, *object)),
+            )
+        })
+        .collect()
+}
+
+fn proved_below(input: u8, object: u8, signature: &str, proof: Proof) -> Proofs {
+    [(
+        AddedDetection {
+            input: sha(input),
+            debar_path: ObjectPath(vec![sha(object)]),
+            signature: signature.to_owned(),
+        },
+        proof,
+    )]
+    .into_iter()
+    .collect()
+}
+
+#[test]
+fn a_persons_decision_never_overrides_a_reference_that_ran_and_did_not_make_the_detection() {
+    let contradictions = [
+        Unconfirmed::NoProofScan,
+        Unconfirmed::InputTrusted { input: sha(1) },
+        Unconfirmed::NotReportedInWholeInput {
+            object: sha(7),
+            reported: BTreeSet::new(),
+        },
+        Unconfirmed::ExportedContentDiffers {
+            object: sha(7),
+            exported: sha(8),
+        },
+        Unconfirmed::AncestorTrusted { ancestor: sha(1) },
+        Unconfirmed::TrustNotShown { ancestor: sha(1) },
+        Unconfirmed::NeedsItsContext {
+            object: sha(7),
+            signature: "Html.Big".to_owned(),
+        },
+        Unconfirmed::NotReportedAlone {
+            object: sha(7),
+            reported: BTreeSet::new(),
+        },
+        Unconfirmed::NotReportedInContext {
+            object: sha(7),
+            scanned_in: sha(1),
+            reported: BTreeSet::new(),
+        },
+        Unconfirmed::ContextBoundSignaturesUnknown,
+        Unconfirmed::ObjectNotExported { object: sha(7) },
+        Unconfirmed::ProofScanCannotShowItFinished,
+        Unconfirmed::ProofScanReachedALimit {
+            scanned: sha(1),
+            limits: BTreeSet::from(["Heuristics.Limits.Exceeded.MaxRecursion".to_owned()]),
+        },
+        Unconfirmed::ReachedElsewhereWithoutIt {
+            object: sha(7),
+            elsewhere: vec![ReachedElsewhere {
+                reference_path: ObjectPath(vec![sha(8), sha(7)]),
+                reported: BTreeSet::new(),
+            }],
+        },
+        Unconfirmed::ObjectTrusted { object: sha(7) },
+    ];
+    let listed = additions(&format!(
+        "{}\n{}",
+        zip64_admission(),
+        decided_line(&added_below(1, 7, "Html.Big"))
+    ));
+
+    for contradiction in contradictions {
+        let judgement = judge(
+            &KnownDifferences::default(),
+            &listed,
+            &proved_below(1, 7, "Html.Big", Proof::NotConfirmed(contradiction.clone())),
+            &inputs(&[1]),
+            vec![zip64_entry(1, 7), added_below(1, 7, "Html.Big")],
+        );
+
+        assert_eq!(
+            judgement.additions.failing,
+            [failing(
+                added_below(1, 7, "Html.Big"),
+                AdditionFailure::NotConfirmed(contradiction)
+            )]
+        );
+        assert!(judgement.fails());
+    }
+}
+
+#[test]
+fn a_persons_decision_never_passes_a_detection_whose_bytes_nothing_showed_to_be_in_the_input() {
+    let listed = additions(&format!(
+        "{}\n{}",
+        zip64_admission(),
+        decided_line(&added_below(1, 7, "Html.Big"))
+    ));
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &listed,
+        &proved_below(
+            1,
+            7,
+            "Html.Big",
+            Proof::NotConfirmed(Unconfirmed::ObjectNotExported { object: sha(7) }),
+        ),
+        &inputs(&[1]),
+        vec![zip64_entry(1, 7), added_below(1, 7, "Html.Big")],
+    );
+
+    assert!(judgement.fails());
+}
+
+#[test]
+fn an_admitted_kind_names_the_container_type_and_the_cause_its_extractor_verifies() {
+    for line in [
+        format!(
+            r#"{{"kind":"object_only_in_debar","type":"CL_TYPE_HTML",{ZIP64_CAUSE},"extractor":"zip"}}"#
+        ),
+        format!(
+            r#"{{"kind":"object_only_in_debar","container_type":"CL_TYPE_ZIP",{ZIP64_CAUSE}}}"#
+        ),
+        format!(
+            r#"{{"kind":"object_only_in_debar",{ZIP64_CAUSE},"verified_cause":"zip64-entry"}}"#
+        ),
+    ] {
+        assert!(
+            matches!(
+                Additions::read(line.as_bytes()),
+                Err(DifferenceListError::Malformed { line: 1, .. })
+            ),
+            "{line}"
+        );
+    }
+}
+
+fn proved_alone_by(extractor: Extractor) -> Proofs {
+    proved_below(
+        1,
+        7,
+        "Html.Big",
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: sha(7),
+            scanned_in: sha(7),
+            links: vec![link_to(7, extractor)],
+            reached_elsewhere_without_it: vec![],
+        }),
+    )
+}
+
+#[test]
+fn a_lone_proof_passes_only_when_an_extractor_verified_the_admitted_cause_on_the_link() {
+    let pdf_attachment_admission = r#"{"kind":"object_only_in_debar","type":"CL_TYPE_HTML","container_type":"CL_TYPE_ZIP","cause":"The reference does not extract a file attached inside a PDF","verified_cause":"pdf-attachment"}"#;
+    let differences = vec![zip64_entry(1, 7), added_below(1, 7, "Html.Big")];
+    let refused = [
+        (zip64_admission(), Extractor::Zip),
+        (zip64_admission(), Extractor::PdfAttachments),
+        (pdf_attachment_admission.to_owned(), Extractor::Zip64Entries),
+    ];
+
+    for (admission, extractor) in refused {
+        let judgement = judge(
+            &KnownDifferences::default(),
+            &additions(&admission),
+            &proved_alone_by(extractor),
+            &inputs(&[1]),
+            differences.clone(),
+        );
+
+        assert_eq!(
+            judgement.additions.failing,
+            [failing(
+                added_below(1, 7, "Html.Big"),
+                AdditionFailure::AdmittedCauseNotVerified {
+                    debar_path: ObjectPath(vec![sha(7)]),
+                    extractors: BTreeSet::from([extractor]),
+                }
+            )]
+        );
+    }
+    let verified = judge(
+        &KnownDifferences::default(),
+        &additions(&zip64_admission()),
+        &proved_alone_by(Extractor::Zip64Entries),
+        &inputs(&[1]),
+        differences,
+    );
+    assert!(!verified.fails());
+}
+
+#[test]
+fn an_admitted_kind_covers_only_objects_in_the_container_type_it_names() {
+    let in_a_pdf = Difference {
+        input: sha(1),
+        kind: DifferenceKind::ObjectOnlyInDebar {
+            path: ObjectPath(vec![sha(7)]),
+            debar_path: ObjectPath(vec![sha(7)]),
+            file_type: Some("CL_TYPE_HTML".to_owned()),
+            container_type: Some("CL_TYPE_PDF".to_owned()),
+            detections: vec!["Html.Big".to_owned()],
+        },
+    };
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &additions(&zip64_admission()),
+        &proved_alone_by(Extractor::Zip64Entries),
+        &inputs(&[1]),
+        vec![in_a_pdf.clone(), added_below(1, 7, "Html.Big")],
+    );
+
+    assert_eq!(
+        judgement.additions.failing,
+        [
+            failing(in_a_pdf, AdditionFailure::NotListed),
+            failing(
+                added_below(1, 7, "Html.Big"),
+                AdditionFailure::NotUnderAnAdmittedKind
+            ),
+        ]
+    );
+}
+
+#[test]
+fn an_admitted_kind_names_a_cause_an_extractor_in_the_observer_image_verifies() {
+    let line = format!(
+        r#"{{"kind":"object_only_in_debar","type":"CL_TYPE_HTML","container_type":"CL_TYPE_RAR",{ZIP64_CAUSE},"verified_cause":"rar-entry"}}"#
+    );
+
+    assert!(matches!(
+        Additions::read(line.as_bytes()),
+        Err(DifferenceListError::Malformed { line: 1, .. })
+    ));
+}
+
+fn first_match_report(names_by_object: &[(u8, Option<u64>, &[&str])]) -> Report {
+    let objects = names_by_object
+        .iter()
+        .zip(0..)
+        .map(|((content, parent, names), id)| Object {
+            id: ObjectId(id),
+            parent: parent.map(ObjectId),
+            depth: u32::from(parent.is_some()),
+            file_type: Some("CL_TYPE_ZIP".to_owned()),
+            size: 1,
+            sha256: sha(*content),
+            detections: names.iter().map(|name| (*name).to_owned()).collect(),
+        })
+        .collect();
+    Report::from_parts(
+        Scanner {
+            name: "test".to_owned(),
+            version: "0".to_owned(),
+            databases: vec![DatabaseVersion {
+                name: "daily".to_owned(),
+                version: 1,
+            }],
+        },
+        Verdict::StrongIndicator,
+        objects,
+    )
+    .unwrap()
+}
+
+#[test]
+fn with_first_match_a_detection_the_reference_never_reports_fails_unless_proved_whatever_the_known_differences_say()
+ {
+    let reference = first_match_report(&[(1, None, &["Real.A"])]);
+    let debar = first_match_report(&[(1, None, &["Evil.FalsePositive"])]);
+    let differences =
+        compare_first_match(&reference, &reference, &debar, &BTreeSet::new()).unwrap();
+    let rule_line =
+        r#"{"kind":"detection_not_reported_by_reference","gap":"Debar names another signature"}"#;
+
+    let refused = KnownDifferences::read(rule_line.as_bytes());
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &Additions::default(),
+        &Proofs::default(),
+        &inputs(&[1]),
+        differences,
+    );
+
+    assert!(matches!(
+        refused,
+        Err(DifferenceListError::Malformed { line: 1, .. })
+    ));
+    assert_eq!(judgement.known, Vec::<Difference>::new());
+    assert_eq!(
+        judgement.additions.failing,
+        [failing(
+            Difference {
+                input: sha(1),
+                kind: DifferenceKind::DetectionNotReportedByReference {
+                    debar_path: ObjectPath(vec![]),
+                    signature: "Evil.FalsePositive".to_owned(),
+                },
+            },
+            AdditionFailure::NotConfirmed(Unconfirmed::NoProofScan)
+        )]
+    );
+    assert!(judgement.fails());
+}
+
+#[test]
+fn the_known_differences_refuse_every_kind_of_addition() {
+    for line in [
+        r#"{"kind":"detection_only_in_debar"}"#,
+        r#"{"kind":"object_only_in_debar"}"#,
+        r#"{"kind":"detection_not_reported_by_reference"}"#,
+        r#"{"kind":"detection_of_another_class","gap":"a class"}"#,
+    ] {
+        assert!(
+            matches!(
+                KnownDifferences::read(line.as_bytes()),
+                Err(DifferenceListError::Malformed { line: 1, .. })
+            ),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn the_known_differences_refuse_a_stronger_verdict_from_debar_and_keep_a_weaker_one() {
+    for stronger in [
+        r#"{"kind":"verdict_differs","reference":"nothing_found","debar":"strong_indicator"}"#,
+        r#"{"kind":"verdict_differs","reference":"potentially_unwanted","debar":"strong_indicator"}"#,
+        r#"{"kind":"verdict_differs","reference":"nothing_found","debar":"potentially_unwanted","gap":"a gap"}"#,
+    ] {
+        assert!(
+            matches!(
+                KnownDifferences::read(stronger.as_bytes()),
+                Err(DifferenceListError::Malformed { line: 1, .. })
+            ),
+            "{stronger}"
+        );
+    }
+    for weaker_or_unordered in [
+        r#"{"kind":"verdict_differs","reference":"strong_indicator","debar":"nothing_found"}"#,
+        r#"{"kind":"verdict_differs","reference":"trusted","debar":"strong_indicator"}"#,
+        r#"{"kind":"verdict_differs","debar":"nothing_found","gap":"a gap"}"#,
+    ] {
+        assert!(
+            KnownDifferences::read(weaker_or_unordered.as_bytes()).is_ok(),
+            "{weaker_or_unordered}"
+        );
+    }
+}
+
+#[test]
+fn with_first_match_a_detection_of_another_class_passes_when_the_whole_input_run_confirms_it() {
+    let another_class = Difference {
+        input: sha(1),
+        kind: DifferenceKind::DetectionOfAnotherClass {
+            debar_path: ObjectPath(vec![]),
+            signature: "PUA.Win.Tool.Packed-1".to_owned(),
+        },
+    };
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &Additions::default(),
+        &confirmed(&[(1, "PUA.Win.Tool.Packed-1")]),
+        &inputs(&[1]),
+        vec![another_class],
+    );
+
+    assert!(!judgement.fails());
+}
+
+#[test]
+fn a_decision_on_a_detection_the_reference_now_confirms_or_debar_no_longer_makes_is_reported_for_removal()
+ {
+    let listed = additions(&decided_line(&added_detection(1, "Html.Big")));
+
+    let confirmed_now = judge(
+        &KnownDifferences::default(),
+        &listed,
+        &confirmed(&[(1, "Html.Big")]),
+        &inputs(&[1]),
+        vec![added_detection(1, "Html.Big")],
+    );
+    let gone = judge(
+        &KnownDifferences::default(),
+        &listed,
+        &Proofs::default(),
+        &inputs(&[1]),
+        vec![],
+    );
+
+    assert_eq!(
+        confirmed_now.additions.no_longer_occurring,
+        [added_detection(1, "Html.Big")]
+    );
+    assert_eq!(
+        gone.additions.no_longer_occurring,
+        [added_detection(1, "Html.Big")]
+    );
+    assert!(!confirmed_now.fails());
+    assert!(!gone.fails());
+}
+
+#[test]
+fn a_decision_names_who_decided_and_the_evidence_as_sentences() {
+    let line = serde_json::to_string(&added_detection(1, "Html.Big")).unwrap();
+    let open = line.strip_suffix('}').unwrap();
+    for line in [
+        format!(r#"{open},"decision":"Kept"}}"#),
+        format!(r#"{open},"evidence":"Seen"}}"#),
+        format!(r#"{open},"decision":3,"evidence":"Seen"}}"#),
+        format!(r#"{open},"decision":"Kept","evidence":["Seen"]}}"#),
+        format!(r#"{open},"decision":"","evidence":"Seen"}}"#),
+        format!(r#"{open},"decision":"Kept","evidence":"  "}}"#),
+        format!(r#"{open},"decision":" \t","evidence":"\n"}}"#),
+    ] {
+        assert!(
+            matches!(
+                Additions::read(line.as_bytes()),
+                Err(DifferenceListError::Malformed { line: 1, .. })
+            ),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn the_additions_list_only_objects_debar_reached_and_decisions_on_its_detections() {
+    for line in [
+        r#"{"kind":"verdict_differs","cause":"Follows from a detection"}"#,
+        r#"{"kind":"detection_only_in_reference","cause":"Not an addition"}"#,
+        r#"{"kind":"object_only_in_reference","cause":"Not an addition"}"#,
+        r#"{"cause":"No kind"}"#,
+    ] {
+        assert!(
+            matches!(
+                Additions::read(line.as_bytes()),
+                Err(DifferenceListError::Malformed { line: 1, .. })
+            ),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_detection_only_the_reference_makes_still_fails_as_a_new_difference() {
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &Additions::default(),
+        &Proofs::default(),
+        &inputs(&[1]),
+        vec![missed_detection(1, "Eicar")],
+    );
+
+    assert_eq!(judgement.new, [missed_detection(1, "Eicar")]);
+    assert_eq!(judgement.additions.passing, Vec::<PassingAddition>::new());
+    assert!(judgement.fails());
+}
+
+#[test]
+fn a_stronger_verdict_from_debar_is_an_addition() {
+    let stronger = vec![
+        verdicts(1, Verdict::NothingFound, Verdict::StrongIndicator),
+        verdicts(1, Verdict::NothingFound, Verdict::PotentiallyUnwanted),
+        verdicts(1, Verdict::PotentiallyUnwanted, Verdict::StrongIndicator),
+    ];
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &Additions::default(),
+        &Proofs::default(),
+        &inputs(&[1]),
+        stronger.clone(),
+    );
+
+    assert_eq!(judgement.new, Vec::<Difference>::new());
+    assert_eq!(
+        judgement.additions.failing,
+        stronger
+            .into_iter()
+            .map(|difference| failing(difference, AdditionFailure::NoPassingDetectionOfItsClass))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_weaker_verdict_from_debar_still_fails_as_a_new_difference() {
+    let weaker_or_unordered = vec![
+        verdicts(1, Verdict::StrongIndicator, Verdict::NothingFound),
+        verdicts(1, Verdict::StrongIndicator, Verdict::PotentiallyUnwanted),
+        verdicts(1, Verdict::PotentiallyUnwanted, Verdict::NothingFound),
+        verdicts(1, Verdict::Trusted, Verdict::StrongIndicator),
+        verdicts(1, Verdict::NothingFound, Verdict::Trusted),
+    ];
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &Additions::default(),
+        &Proofs::default(),
+        &inputs(&[1]),
+        weaker_or_unordered.clone(),
+    );
+
+    assert_eq!(judgement.new, weaker_or_unordered);
+    assert_eq!(judgement.additions.passing, Vec::<PassingAddition>::new());
+    assert!(judgement.fails());
+}
+
+#[test]
+fn a_stronger_verdict_passes_when_it_follows_from_a_confirmed_detection_of_its_class_on_the_same_input()
+ {
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &Additions::default(),
+        &confirmed(&[(1, "Html.Big")]),
+        &inputs(&[1]),
+        vec![
+            verdicts(1, Verdict::NothingFound, Verdict::StrongIndicator),
+            added_detection(1, "Html.Big"),
+        ],
+    );
+
+    assert_eq!(judgement.additions.failing, Vec::<FailingAddition>::new());
+    assert!(judgement.additions.passing.contains(&PassingAddition {
+        difference: verdicts(1, Verdict::NothingFound, Verdict::StrongIndicator),
+        ground: PassingGround::FollowsFrom {
+            signature: "Html.Big".to_owned(),
+            ground: Box::new(PassingGround::ConfirmedByReference(
+                Confirmation::InWholeInput { object: sha(1) },
+            )),
+        },
+    }));
+    assert!(!judgement.fails());
+}
+
+#[test]
+fn a_stronger_verdict_without_a_passing_detection_of_its_class_on_the_same_input_fails() {
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &Additions::default(),
+        &confirmed(&[(1, "PUA.Html.Big"), (1, "Html.Big")]),
+        &inputs(&[1, 2, 3]),
+        vec![
+            verdicts(1, Verdict::NothingFound, Verdict::StrongIndicator),
+            added_detection(1, "PUA.Html.Big"),
+            added_detection(1, "Html.Big"),
+            verdicts(2, Verdict::NothingFound, Verdict::StrongIndicator),
+            verdicts(3, Verdict::NothingFound, Verdict::StrongIndicator),
+            added_detection(3, "Html.Unconfirmed"),
+        ],
+    );
+
+    let failing_verdicts: Vec<&Difference> = judgement
+        .additions
+        .failing
+        .iter()
+        .filter(|addition| addition.failure == AdditionFailure::NoPassingDetectionOfItsClass)
+        .map(|addition| &addition.difference)
+        .collect();
+    assert_eq!(
+        failing_verdicts,
+        [
+            &verdicts(2, Verdict::NothingFound, Verdict::StrongIndicator),
+            &verdicts(3, Verdict::NothingFound, Verdict::StrongIndicator),
+        ]
+    );
+    assert!(judgement.fails());
+}
+
+#[test]
+fn a_stronger_potentially_unwanted_verdict_follows_only_from_a_potentially_unwanted_detection() {
+    let strong_only = judge(
+        &KnownDifferences::default(),
+        &Additions::default(),
+        &confirmed(&[(1, "Html.Big")]),
+        &inputs(&[1]),
+        vec![
+            verdicts(1, Verdict::NothingFound, Verdict::PotentiallyUnwanted),
+            added_detection(1, "Html.Big"),
+        ],
+    );
+    let potentially_unwanted = judge(
+        &KnownDifferences::default(),
+        &Additions::default(),
+        &confirmed(&[(1, "Heuristics.Html.Big")]),
+        &inputs(&[1]),
+        vec![
+            verdicts(1, Verdict::NothingFound, Verdict::PotentiallyUnwanted),
+            added_detection(1, "Heuristics.Html.Big"),
+        ],
+    );
+
+    assert!(strong_only.fails());
+    assert!(!potentially_unwanted.fails());
+}
+
+fn object_only_in(side_debar: bool, input: u8, file_type: &str) -> Difference {
+    let path = ObjectPath(vec![sha(input)]);
+    let file_type = Some(file_type.to_owned());
+    Difference {
+        input: sha(input),
+        kind: if side_debar {
+            DifferenceKind::ObjectOnlyInDebar {
+                debar_path: path.clone(),
+                path,
+                file_type,
+                container_type: Some("CL_TYPE_ZIP".to_owned()),
+                detections: vec![],
+            }
+        } else {
+            DifferenceKind::ObjectOnlyInReference {
+                path,
+                file_type,
+                detections: vec![],
+            }
+        },
+    }
+}
+
+const ZIP64_CAUSE: &str = r#""cause":"The reference does not extract ZIP64 entries""#;
+
+#[test]
+fn an_object_only_debar_reached_is_reported_apart_as_an_addition_and_fails_while_unlisted() {
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &Additions::default(),
+        &Proofs::default(),
+        &inputs(&[1]),
+        vec![object_only_in(true, 1, "CL_TYPE_TEXT_ASCII")],
+    );
+
+    assert_eq!(judgement.new, Vec::<Difference>::new());
+    assert_eq!(
+        judgement.additions.failing,
+        [failing(
+            object_only_in(true, 1, "CL_TYPE_TEXT_ASCII"),
+            AdditionFailure::NotListed
+        )]
+    );
+    assert!(judgement.fails());
+}
+
+#[test]
+fn a_rule_covers_a_kind_of_object_only_debar_reached_and_reports_its_cause() {
+    let listed = additions(&format!(
+        r#"{{"kind":"object_only_in_debar","type":"CL_TYPE_TEXT_ASCII","container_type":"CL_TYPE_ZIP",{ZIP64_CAUSE},"verified_cause":"zip64-entry"}}"#
+    ));
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &listed,
+        &Proofs::default(),
+        &inputs(&[1, 2]),
+        vec![
+            object_only_in(true, 1, "CL_TYPE_TEXT_ASCII"),
+            object_only_in(true, 2, "CL_TYPE_PDF"),
+        ],
+    );
+
+    assert_eq!(
+        judgement.additions.passing,
+        [PassingAddition {
+            difference: object_only_in(true, 1, "CL_TYPE_TEXT_ASCII"),
+            ground: PassingGround::Cause("The reference does not extract ZIP64 entries".to_owned()),
+        }]
+    );
+    assert_eq!(
+        judgement.additions.failing,
+        [failing(
+            object_only_in(true, 2, "CL_TYPE_PDF"),
+            AdditionFailure::NotListed
+        )]
+    );
+    assert!(judgement.fails());
+}
+
+#[test]
+fn every_line_for_an_object_only_debar_reached_names_its_cause_as_a_sentence() {
+    for line in [
+        r#"{"kind":"object_only_in_debar"}"#,
+        r#"{"kind":"object_only_in_debar","cause":3}"#,
+        r#"{"kind":"object_only_in_debar","gap":"not a cause"}"#,
+        r#"{"kind":"object_only_in_debar","container_type":"CL_TYPE_ZIP","verified_cause":"zip64-entry"}"#,
+    ] {
+        assert!(
+            matches!(
+                Additions::read(line.as_bytes()),
+                Err(DifferenceListError::Malformed { line: 1, .. })
+            ),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn an_object_only_the_reference_reached_still_fails_as_a_new_difference() {
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &Additions::default(),
+        &Proofs::default(),
+        &inputs(&[1]),
+        vec![object_only_in(false, 1, "CL_TYPE_TEXT_ASCII")],
+    );
+
+    assert_eq!(
+        judgement.new,
+        [object_only_in(false, 1, "CL_TYPE_TEXT_ASCII")]
+    );
+    assert_eq!(judgement.additions.passing, Vec::<PassingAddition>::new());
+    assert!(judgement.fails());
+}

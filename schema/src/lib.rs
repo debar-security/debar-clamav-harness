@@ -48,9 +48,14 @@ pub enum Limit {
     VbaModuleSize,
     DecodedScriptSize,
     HeldBytes,
+    EmailLineFolds,
+    EmailHeaderBytes,
+    EmailHeaders,
+    EmailMimeArguments,
+    EmailMimeParts,
 }
 
-const EVERY_LIMIT: [Limit; 8] = [
+const EVERY_LIMIT: [Limit; 13] = [
     Limit::ScanTime,
     Limit::FileSize,
     Limit::ScanSize,
@@ -59,6 +64,11 @@ const EVERY_LIMIT: [Limit; 8] = [
     Limit::VbaModuleSize,
     Limit::DecodedScriptSize,
     Limit::HeldBytes,
+    Limit::EmailLineFolds,
+    Limit::EmailHeaderBytes,
+    Limit::EmailHeaders,
+    Limit::EmailMimeArguments,
+    Limit::EmailMimeParts,
 ];
 
 impl Limit {
@@ -78,6 +88,11 @@ impl Limit {
             Self::VbaModuleSize => "vba-module-size",
             Self::DecodedScriptSize => "decoded-script-size",
             Self::HeldBytes => "held-bytes",
+            Self::EmailLineFolds => "email-line-folds",
+            Self::EmailHeaderBytes => "email-header-bytes",
+            Self::EmailHeaders => "email-headers",
+            Self::EmailMimeArguments => "email-mime-arguments",
+            Self::EmailMimeParts => "email-mime-parts",
         }
     }
 

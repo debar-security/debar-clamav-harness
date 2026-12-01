@@ -264,7 +264,7 @@ fn a_report_without_limits_does_not_say_which_were_reached() {
 fn each_limit_is_named_as_the_schema_names_it() {
     let every_limit = with_limits(
         TOP_LEVEL_ZIP,
-        r#"["scan-time","file-size","scan-size","files","recursion","vba-module-size","decoded-script-size","held-bytes"]"#,
+        r#"["scan-time","file-size","scan-size","files","recursion","vba-module-size","decoded-script-size","held-bytes","email-line-folds","email-header-bytes","email-headers","email-mime-arguments","email-mime-parts"]"#,
     );
     assert_eq!(
         read(&[&every_limit]).unwrap().limits_reached(),
@@ -277,6 +277,11 @@ fn each_limit_is_named_as_the_schema_names_it() {
             Limit::VbaModuleSize,
             Limit::DecodedScriptSize,
             Limit::HeldBytes,
+            Limit::EmailLineFolds,
+            Limit::EmailHeaderBytes,
+            Limit::EmailHeaders,
+            Limit::EmailMimeArguments,
+            Limit::EmailMimeParts,
         ]))
     );
     let schema: serde_json::Value =
@@ -299,7 +304,12 @@ fn each_limit_is_named_as_the_schema_names_it() {
             "recursion",
             "vba-module-size",
             "decoded-script-size",
-            "held-bytes"
+            "held-bytes",
+            "email-line-folds",
+            "email-header-bytes",
+            "email-headers",
+            "email-mime-arguments",
+            "email-mime-parts"
         ]
     );
     for limit in [
@@ -311,6 +321,11 @@ fn each_limit_is_named_as_the_schema_names_it() {
         Limit::VbaModuleSize,
         Limit::DecodedScriptSize,
         Limit::HeldBytes,
+        Limit::EmailLineFolds,
+        Limit::EmailHeaderBytes,
+        Limit::EmailHeaders,
+        Limit::EmailMimeArguments,
+        Limit::EmailMimeParts,
     ] {
         assert_eq!(
             serde_json::to_string(&limit).unwrap(),

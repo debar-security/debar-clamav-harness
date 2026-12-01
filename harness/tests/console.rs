@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 
 use harness::console::print_outcome;
-use harness::ratchet::KnownDifferences;
+use harness::proof::Proofs;
+use harness::ratchet::{Additions, KnownDifferences};
 use harness::run::{ComparedInput, judge};
 use harness_report::{Limit, Sha256};
 
@@ -20,7 +21,12 @@ fn input(fill: u8, said: bool, left_to_the_run: &[Limit]) -> ComparedInput {
 }
 
 fn printed(compared: Vec<ComparedInput>) -> String {
-    let outcome = judge(&KnownDifferences::default(), compared);
+    let outcome = judge(
+        &KnownDifferences::default(),
+        &Additions::default(),
+        &Proofs::default(),
+        compared,
+    );
     let mut output = Vec::new();
     print_outcome(&outcome, &mut output).unwrap();
     String::from_utf8(output).unwrap()
