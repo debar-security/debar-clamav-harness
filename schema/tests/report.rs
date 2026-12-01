@@ -264,7 +264,7 @@ fn a_report_without_limits_does_not_say_which_were_reached() {
 fn each_limit_is_named_as_the_schema_names_it() {
     let every_limit = with_limits(
         TOP_LEVEL_ZIP,
-        r#"["scan-time","file-size","scan-size","files","recursion","vba-module-size"]"#,
+        r#"["scan-time","file-size","scan-size","files","recursion","vba-module-size","decoded-script-size","held-bytes"]"#,
     );
     assert_eq!(
         read(&[&every_limit]).unwrap().limits_reached(),
@@ -275,6 +275,8 @@ fn each_limit_is_named_as_the_schema_names_it() {
             Limit::Files,
             Limit::Recursion,
             Limit::VbaModuleSize,
+            Limit::DecodedScriptSize,
+            Limit::HeldBytes,
         ]))
     );
     let schema: serde_json::Value =
@@ -295,7 +297,9 @@ fn each_limit_is_named_as_the_schema_names_it() {
             "scan-size",
             "files",
             "recursion",
-            "vba-module-size"
+            "vba-module-size",
+            "decoded-script-size",
+            "held-bytes"
         ]
     );
     for limit in [
@@ -305,6 +309,8 @@ fn each_limit_is_named_as_the_schema_names_it() {
         Limit::Files,
         Limit::Recursion,
         Limit::VbaModuleSize,
+        Limit::DecodedScriptSize,
+        Limit::HeldBytes,
     ] {
         assert_eq!(
             serde_json::to_string(&limit).unwrap(),
@@ -323,7 +329,7 @@ fn a_limit_the_schema_does_not_name_is_rejected_by_its_name() {
     );
     let message = error.to_string();
     assert!(message.contains("patience"), "{message}");
-    assert!(message.contains("vba-module-size"), "{message}");
+    assert!(message.contains("held-bytes"), "{message}");
 }
 
 #[test]

@@ -46,15 +46,19 @@ pub enum Limit {
     Files,
     Recursion,
     VbaModuleSize,
+    DecodedScriptSize,
+    HeldBytes,
 }
 
-const EVERY_LIMIT: [Limit; 6] = [
+const EVERY_LIMIT: [Limit; 8] = [
     Limit::ScanTime,
     Limit::FileSize,
     Limit::ScanSize,
     Limit::Files,
     Limit::Recursion,
     Limit::VbaModuleSize,
+    Limit::DecodedScriptSize,
+    Limit::HeldBytes,
 ];
 
 impl Limit {
@@ -72,6 +76,8 @@ impl Limit {
             Self::Files => "files",
             Self::Recursion => "recursion",
             Self::VbaModuleSize => "vba-module-size",
+            Self::DecodedScriptSize => "decoded-script-size",
+            Self::HeldBytes => "held-bytes",
         }
     }
 

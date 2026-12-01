@@ -691,3 +691,68 @@ fn a_limit_left_to_the_run_is_one_debar_named_that_the_run_sets_and_the_referenc
         BTreeSet::from([Limit::FileSize])
     );
 }
+
+#[test]
+fn a_decoded_script_size_limit_only_debar_reached_is_a_difference() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::DecodedScriptSize]);
+    assert_eq!(
+        kinds(&reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::DecodedScriptSize
+        }]
+    );
+    assert_eq!(
+        first_match_kinds(&reference, &reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::DecodedScriptSize
+        }]
+    );
+}
+
+#[test]
+fn a_held_bytes_limit_only_debar_reached_is_a_difference() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::HeldBytes]);
+    assert_eq!(
+        kinds(&reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::HeldBytes
+        }]
+    );
+    assert_eq!(
+        first_match_kinds(&reference, &reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::HeldBytes
+        }]
+    );
+}
+
+#[test]
+fn no_alert_of_the_reference_excuses_a_decoded_script_size_or_held_bytes_limit() {
+    let every_alert = zip_with(vec![detected(
+        object(1, Some(0), 1, "CL_TYPE_HTML", 2),
+        &[
+            "Heuristics.Limits.Exceeded.MaxScanTime",
+            "Heuristics.Limits.Exceeded.MaxScanSize",
+            "Heuristics.Limits.Exceeded.MaxFileSize",
+            "Heuristics.Limits.Exceeded.MaxFiles",
+            "Heuristics.Limits.Exceeded.MaxRecursion",
+        ],
+    )]);
+    let debar = reaching(
+        every_alert.clone(),
+        &[Limit::DecodedScriptSize, Limit::HeldBytes],
+    );
+    assert_eq!(
+        kinds(&every_alert, &debar),
+        [
+            DifferenceKind::LimitOnlyInDebar {
+                limit: Limit::DecodedScriptSize
+            },
+            DifferenceKind::LimitOnlyInDebar {
+                limit: Limit::HeldBytes
+            },
+        ]
+    );
+}

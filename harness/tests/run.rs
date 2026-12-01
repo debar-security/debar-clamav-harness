@@ -307,3 +307,22 @@ fn a_run_cannot_move_debars_vba_module_size_limit_off_the_references_cap() {
         })
     );
 }
+
+#[test]
+fn no_scan_option_sets_the_decoded_script_size_or_held_bytes_limit() {
+    for option in ["--max-decoded-script-size", "--max-held-bytes"] {
+        assert_eq!(
+            ScanOptions::parse(&format!("{option} 1")),
+            Err(ScanOptionsError::Unknown {
+                option: option.to_owned()
+            })
+        );
+    }
+    let every_option = ScanOptions::parse(
+        "--max-files 1 --max-scan-size 1 --max-file-size 1 --max-recursion 1 --alert-exceeds-max",
+    )
+    .unwrap();
+    let set = every_option.limits_set();
+    assert!(!set.contains(&Limit::DecodedScriptSize));
+    assert!(!set.contains(&Limit::HeldBytes));
+}
