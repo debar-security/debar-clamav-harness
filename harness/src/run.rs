@@ -330,12 +330,12 @@ pub fn compare_reports(
     let reference = read_report(reference)?;
     let reference_every_match = reference_every_match.map(read_report).transpose()?;
     let debar = read_report(debar)?;
-    let limits_the_run_sets = scan_options.limits_set();
+    let run_limits = scan_options.run_limits();
     let differences = compare_in_full(
         &reference,
         reference_every_match.as_ref(),
         &debar,
-        &limits_the_run_sets,
+        &run_limits,
     )
     .map_err(|error| RunError::DifferentInputs {
         name: name.clone(),
@@ -352,7 +352,7 @@ pub fn compare_reports(
             &reference,
             reference_every_match.as_ref(),
             &debar,
-            &limits_the_run_sets,
+            &run_limits,
         ),
     })
 }

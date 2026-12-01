@@ -258,3 +258,26 @@ fn a_known_difference_rule_can_name_a_limit() {
     );
     assert_eq!(judgement.new, [limit_only_in_debar(2, Limit::Files)]);
 }
+
+#[test]
+fn a_limit_rule_without_a_limit_is_refused() {
+    let read = KnownDifferences::read(r#"{"kind":"limit_only_in_debar"}"#.as_bytes());
+    assert!(matches!(
+        read,
+        Err(DifferenceListError::Malformed { line: 1, .. })
+    ));
+}
+
+#[test]
+fn a_limit_rule_naming_an_unknown_limit_is_refused() {
+    for line in [
+        r#"{"kind":"limit_only_in_debar","limit":"patience"}"#,
+        r#"{"kind":"limit_only_in_debar","limit":3}"#,
+    ] {
+        let read = KnownDifferences::read(line.as_bytes());
+        assert!(
+            matches!(read, Err(DifferenceListError::Malformed { line: 1, .. })),
+            "{line}"
+        );
+    }
+}

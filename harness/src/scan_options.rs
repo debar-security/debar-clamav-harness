@@ -3,6 +3,8 @@ use std::fmt;
 
 use harness_report::Limit;
 
+use crate::comparison::RunLimits;
+
 pub const SCAN_OPTIONS_VARIABLE: &str = "HARNESS_SCAN_OPTIONS";
 
 const OPTIONS_WITH_A_NUMBER: [&str; 4] = [MAX_FILES, MAX_SCAN_SIZE, MAX_FILE_SIZE, MAX_RECURSION];
@@ -114,6 +116,14 @@ impl ScanOptions {
                 (!unset).then_some(limit)
             })
             .collect()
+    }
+
+    #[must_use]
+    pub fn run_limits(&self) -> RunLimits {
+        RunLimits {
+            set_by_the_run: self.limits_set(),
+            alerts_on_limits: self.words.iter().any(|word| word == ALERT_EXCEEDS_MAX),
+        }
     }
 
     #[must_use]

@@ -2,10 +2,12 @@
 
 use std::collections::BTreeSet;
 
+use harness::clean::judge_clean;
 use harness::console::print_outcome;
+use harness::difference::{Difference, DifferenceKind};
 use harness::proof::Proofs;
 use harness::ratchet::{Additions, KnownDifferences};
-use harness::run::{ComparedInput, judge};
+use harness::run::{ComparedInput, Judged, Outcome, judge};
 use harness_report::{Limit, Sha256};
 
 fn input(fill: u8, said: bool, left_to_the_run: &[Limit]) -> ComparedInput {
@@ -54,7 +56,7 @@ fn the_outcome_lists_each_limit_left_to_the_run_with_its_inputs() {
         input(2, true, &[Limit::Files]),
     ]);
     assert!(
-        text.contains("Limits Debar reached that this run sets, not judged by limit:"),
+        text.contains("Limits Debar reached that this run leaves unjudged:"),
         "{text}"
     );
     assert!(text.contains("  file-size: input-1"), "{text}");
@@ -100,4 +102,37 @@ fn a_difference_names_its_input_escaped() {
     let text = printed(vec![hostile]);
     assert!(text.contains(r"  evil\u{7}name: "), "{text}");
     assert!(!text.contains('\u{7}'), "{text}");
+}
+
+#[test]
+fn a_clean_file_run_prints_the_limits_without_failing_on_them() {
+    let mut stopped = input(1, true, &[Limit::Files]);
+    stopped.differences = vec![Difference {
+        input: stopped.input,
+        kind: DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::HeldBytes,
+        },
+    }];
+    let compared = vec![stopped, input(2, false, &[])];
+    let judgement = judge_clean(&compared);
+    assert!(!judgement.fails());
+    let outcome = Outcome {
+        judged: Judged::CleanInputs(judgement),
+        compared,
+        built_inputs: None,
+    };
+    let mut output = Vec::new();
+    print_outcome(&outcome, &mut output).unwrap();
+    let text = String::from_utf8(output).unwrap();
+
+    assert!(
+        text.contains("Limits only Debar reached, not judged in a clean-file run:"),
+        "{text}"
+    );
+    assert!(text.contains("  held-bytes: input-1"), "{text}");
+    assert!(text.contains("  files: input-1"), "{text}");
+    assert!(
+        text.contains("1 of 2 Debar reports did not say which limits their scans reached"),
+        "{text}"
+    );
 }

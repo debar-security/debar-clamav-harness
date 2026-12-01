@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use harness::comparison::compare_first_match;
+use harness::comparison::{RunLimits, compare_first_match};
 use harness::difference::{Difference, DifferenceKind, ObjectPath};
 use harness::proof::{
     AddedDetection, Confirmation, ExtractedLink, Extractor, Proof, Proofs, ReachedElsewhere,
@@ -733,7 +733,7 @@ fn with_first_match_a_detection_the_reference_never_reports_fails_unless_proved_
     let reference = first_match_report(&[(1, None, &["Real.A"])]);
     let debar = first_match_report(&[(1, None, &["Evil.FalsePositive"])]);
     let differences =
-        compare_first_match(&reference, &reference, &debar, &BTreeSet::new()).unwrap();
+        compare_first_match(&reference, &reference, &debar, &RunLimits::default()).unwrap();
     let rule_line =
         r#"{"kind":"detection_not_reported_by_reference","gap":"Debar names another signature"}"#;
 

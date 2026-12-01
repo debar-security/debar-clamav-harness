@@ -388,7 +388,7 @@ fn a_run_compares_each_input_against_the_limits_its_own_scan_options_set() {
         &reference,
         None,
         &debar,
-        &ScanOptions::parse("--max-files 3").unwrap(),
+        &ScanOptions::parse("--max-files 3 --alert-exceeds-max").unwrap(),
     )
     .unwrap();
 
@@ -521,4 +521,51 @@ fn no_scan_option_sets_a_mail_limit() {
     ] {
         assert!(!set.contains(&limit), "{limit}");
     }
+}
+
+#[test]
+fn a_run_without_limit_alerts_leaves_debars_shared_limits_to_the_run_and_judges_its_own_bounds() {
+    let scratch = Scratch::new("compare-default-limits");
+    let reference = scratch.file("reference.jsonl", top_level_line(None).as_bytes());
+    let debar = scratch.file(
+        "debar.jsonl",
+        top_level_line(Some(r#"["email-headers","scan-time","held-bytes"]"#)).as_bytes(),
+    );
+
+    let compared = compare_reports(
+        "input".to_owned(),
+        &reference,
+        None,
+        &debar,
+        &ScanOptions::default(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        compared
+            .differences
+            .into_iter()
+            .map(|difference| difference.kind)
+            .collect::<Vec<_>>(),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::HeldBytes
+        }]
+    );
+    assert_eq!(
+        compared.limits_left_to_the_run,
+        BTreeSet::from([Limit::EmailHeaders, Limit::ScanTime])
+    );
+}
+
+#[test]
+fn a_run_alerts_on_limits_only_when_its_scan_options_say_so() {
+    assert!(
+        ScanOptions::parse("--max-files 3 --alert-exceeds-max")
+            .unwrap()
+            .run_limits()
+            .alerts_on_limits
+    );
+    let quiet = ScanOptions::parse("--max-files 3").unwrap().run_limits();
+    assert!(!quiet.alerts_on_limits);
+    assert_eq!(quiet.set_by_the_run, BTreeSet::from([Limit::Files]));
 }

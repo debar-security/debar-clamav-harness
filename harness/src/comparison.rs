@@ -23,44 +23,43 @@ impl fmt::Display for DifferentInputs {
 
 impl std::error::Error for DifferentInputs {}
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunLimits {
+    pub set_by_the_run: BTreeSet<Limit>,
+    pub alerts_on_limits: bool,
+}
+
 pub fn compare(
     reference: &Report,
     debar: &Report,
-    limits_the_run_sets: &BTreeSet<Limit>,
+    run_limits: &RunLimits,
 ) -> Result<Vec<Difference>, DifferentInputs> {
-    compare_in_full(reference, None, debar, limits_the_run_sets)
+    compare_in_full(reference, None, debar, run_limits)
 }
 
 pub fn compare_first_match(
     reference: &Report,
     reference_every_match: &Report,
     debar: &Report,
-    limits_the_run_sets: &BTreeSet<Limit>,
+    run_limits: &RunLimits,
 ) -> Result<Vec<Difference>, DifferentInputs> {
-    compare_in_full(
-        reference,
-        Some(reference_every_match),
-        debar,
-        limits_the_run_sets,
-    )
+    compare_in_full(reference, Some(reference_every_match), debar, run_limits)
 }
 
 pub fn compare_in_full(
     reference: &Report,
     reference_every_match: Option<&Report>,
     debar: &Report,
-    limits_the_run_sets: &BTreeSet<Limit>,
+    run_limits: &RunLimits,
 ) -> Result<Vec<Difference>, DifferentInputs> {
-    let limits_not_judged = LimitsNotJudged {
-        named_by_reference: limits_named_by(reference, reference_every_match),
-        set_by_the_run: limits_the_run_sets,
-    };
+    let limits_only_in_debar =
+        sort_debar_limits(reference, reference_every_match, debar, run_limits).only_in_debar;
     let Some(reference_every_match) = reference_every_match else {
         return compare_with(
             reference,
             debar,
             Detections::PerObjectSets,
-            &limits_not_judged,
+            &limits_only_in_debar,
         );
     };
     same_input(reference, reference_every_match)?;
@@ -70,14 +69,14 @@ pub fn compare_in_full(
             reference,
             debar,
             Detections::PerObjectSets,
-            &limits_not_judged,
+            &limits_only_in_debar,
         );
     }
     let mut differences = compare_with(
         reference,
         debar,
         Detections::FirstMatchName,
-        &limits_not_judged,
+        &limits_only_in_debar,
     )?;
     let input = reference.top_level().sha256;
     let reference_classes: BTreeSet<DetectionClass> = every_detection(reference)
@@ -152,7 +151,7 @@ fn compare_with(
     reference: &Report,
     debar: &Report,
     detections: Detections,
-    limits_not_judged: &LimitsNotJudged<'_>,
+    limits_only_in_debar: &BTreeSet<Limit>,
 ) -> Result<Vec<Difference>, DifferentInputs> {
     same_input(reference, debar)?;
     let input = reference.top_level().sha256;
@@ -176,12 +175,9 @@ fn compare_with(
         });
     }
     comparison.kinds.extend(
-        limits_named_by_debar(debar)
-            .filter(|limit| {
-                !limits_not_judged.named_by_reference.contains(limit)
-                    && !limits_not_judged.set_by_the_run.contains(limit)
-            })
-            .map(|limit| DifferenceKind::LimitOnlyInDebar { limit }),
+        limits_only_in_debar
+            .iter()
+            .map(|limit| DifferenceKind::LimitOnlyInDebar { limit: *limit }),
     );
     comparison.compare_paired(
         &ObjectPath(Vec::new()),
@@ -195,34 +191,87 @@ fn compare_with(
         .collect())
 }
 
-struct LimitsNotJudged<'run> {
-    named_by_reference: BTreeSet<Limit>,
-    set_by_the_run: &'run BTreeSet<Limit>,
-}
-
 #[must_use]
 pub fn limits_left_to_the_run(
     reference: &Report,
     reference_every_match: Option<&Report>,
     debar: &Report,
-    limits_the_run_sets: &BTreeSet<Limit>,
+    run_limits: &RunLimits,
 ) -> BTreeSet<Limit> {
+    sort_debar_limits(reference, reference_every_match, debar, run_limits).left_to_the_run
+}
+
+#[derive(Default)]
+struct SortedLimits {
+    only_in_debar: BTreeSet<Limit>,
+    left_to_the_run: BTreeSet<Limit>,
+}
+
+enum Bound {
+    DebarOnly,
+    SharedWithTheReference,
+}
+
+impl Bound {
+    const fn of(limit: Limit) -> Self {
+        match limit {
+            Limit::HeldBytes | Limit::DecodedScriptSize => Self::DebarOnly,
+            Limit::ScanTime
+            | Limit::FileSize
+            | Limit::ScanSize
+            | Limit::Files
+            | Limit::Recursion
+            | Limit::VbaModuleSize
+            | Limit::EmailLineFolds
+            | Limit::EmailHeaderBytes
+            | Limit::EmailHeaders
+            | Limit::EmailMimeArguments
+            | Limit::EmailMimeParts => Self::SharedWithTheReference,
+        }
+    }
+}
+
+fn sort_debar_limits(
+    reference: &Report,
+    reference_every_match: Option<&Report>,
+    debar: &Report,
+    run_limits: &RunLimits,
+) -> SortedLimits {
     let named_by_reference = limits_named_by(reference, reference_every_match);
-    limits_named_by_debar(debar)
-        .filter(|limit| limits_the_run_sets.contains(limit) && !named_by_reference.contains(limit))
-        .collect()
+    let one_shared_alert_spent = alerted_on(reference, reference_every_match, &SHARED_LIMIT_ALERTS)
+        .next()
+        .is_some();
+    let mut sorted = SortedLimits::default();
+    for limit in debar.limits_reached().into_iter().flatten().copied() {
+        if named_by_reference.contains(&limit) {
+            continue;
+        }
+        let unconfirmable = match Bound::of(limit) {
+            Bound::DebarOnly => false,
+            Bound::SharedWithTheReference => {
+                !run_limits.alerts_on_limits
+                    || run_limits.set_by_the_run.contains(&limit)
+                    || one_shared_alert_spent
+            }
+        };
+        if unconfirmable {
+            sorted.left_to_the_run.insert(limit);
+        } else {
+            sorted.only_in_debar.insert(limit);
+        }
+    }
+    sorted
 }
 
-fn limits_named_by_debar(debar: &Report) -> impl Iterator<Item = Limit> + '_ {
-    debar.limits_reached().into_iter().flatten().copied()
-}
-
-const LIMIT_ALERTS: [(&str, Limit); 10] = [
+const SHARED_LIMIT_ALERTS: [(&str, Limit); 5] = [
     ("Heuristics.Limits.Exceeded.MaxScanTime", Limit::ScanTime),
     ("Heuristics.Limits.Exceeded.MaxScanSize", Limit::ScanSize),
     ("Heuristics.Limits.Exceeded.MaxFileSize", Limit::FileSize),
     ("Heuristics.Limits.Exceeded.MaxFiles", Limit::Files),
     ("Heuristics.Limits.Exceeded.MaxRecursion", Limit::Recursion),
+];
+
+const MAIL_LIMIT_ALERTS: [(&str, Limit); 5] = [
     (
         "Heuristics.Limits.Exceeded.EmailLineFoldCnt",
         Limit::EmailLineFolds,
@@ -245,18 +294,36 @@ const LIMIT_ALERTS: [(&str, Limit); 10] = [
     ),
 ];
 
+fn alerted_on<'alerts>(
+    reference: &Report,
+    reference_every_match: Option<&Report>,
+    alerts: &'alerts [(&str, Limit)],
+) -> impl Iterator<Item = Limit> + 'alerts {
+    let detections: BTreeSet<String> = std::iter::once(reference)
+        .chain(reference_every_match)
+        .flat_map(every_detection)
+        .collect();
+    alerts
+        .iter()
+        .filter(move |(alert, _)| detections.contains(*alert))
+        .map(|(_, limit)| *limit)
+}
+
 fn limits_named_by(reference: &Report, reference_every_match: Option<&Report>) -> BTreeSet<Limit> {
-    let mut named = BTreeSet::new();
-    for report in std::iter::once(reference).chain(reference_every_match) {
-        named.extend(report.limits_reached().into_iter().flatten().copied());
-        let detections = every_detection(report);
-        named.extend(
-            LIMIT_ALERTS
-                .iter()
-                .filter(|(alert, _)| detections.contains(*alert))
-                .map(|(_, limit)| *limit),
-        );
-    }
+    let mut named: BTreeSet<Limit> = std::iter::once(reference)
+        .chain(reference_every_match)
+        .flat_map(|report| report.limits_reached().into_iter().flatten().copied())
+        .collect();
+    named.extend(alerted_on(
+        reference,
+        reference_every_match,
+        &SHARED_LIMIT_ALERTS,
+    ));
+    named.extend(alerted_on(
+        reference,
+        reference_every_match,
+        &MAIL_LIMIT_ALERTS,
+    ));
     named
 }
 

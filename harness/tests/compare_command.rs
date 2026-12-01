@@ -37,25 +37,43 @@ impl Drop for Scratch {
     }
 }
 
-#[test]
-fn the_compare_command_judges_every_limit_debar_names_as_no_run_set_one() {
-    let scratch = Scratch::new("limits");
-    let reference = scratch.report("reference.jsonl", "[]");
-    let debar = scratch.report("debar.jsonl", r#"["files"]"#);
-
-    let outcome = Command::new(env!("CARGO_BIN_EXE_harness"))
+fn compare(scratch: &Scratch) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_harness"))
         .arg("compare")
         .arg("--reference")
-        .arg(&reference)
+        .arg(scratch.0.join("reference.jsonl"))
         .arg("--debar")
-        .arg(&debar)
+        .arg(scratch.0.join("debar.jsonl"))
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+#[test]
+fn the_compare_command_judges_a_debar_only_bound_as_a_difference() {
+    let scratch = Scratch::new("debar-only");
+    scratch.report("reference.jsonl", "[]");
+    scratch.report("debar.jsonl", r#"["held-bytes"]"#);
+
+    let outcome = compare(&scratch);
 
     assert_eq!(outcome.status.code(), Some(1), "{outcome:?}");
     assert!(
         String::from_utf8_lossy(&outcome.stdout)
-            .contains(r#""kind":"limit_only_in_debar","limit":"files""#),
+            .contains(r#""kind":"limit_only_in_debar","limit":"held-bytes""#),
         "{outcome:?}"
     );
+}
+
+#[test]
+fn the_compare_command_judges_as_a_run_without_limit_alerts_and_leaves_a_shared_limit_to_it() {
+    let scratch = Scratch::new("shared");
+    scratch.report("reference.jsonl", "[]");
+    scratch.report("debar.jsonl", r#"["files"]"#);
+
+    let outcome = compare(&scratch);
+
+    assert_eq!(outcome.status.code(), Some(0), "{outcome:?}");
+    let printed = String::from_utf8_lossy(&outcome.stdout);
+    assert!(printed.contains("  files: "), "{outcome:?}");
+    assert!(!printed.contains("limit_only_in_debar"), "{outcome:?}");
 }
