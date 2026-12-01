@@ -73,6 +73,7 @@ const BYTECODE_NAME_PLACEHOLDER: &str = "{}";
 const LIMIT_REACHED_PREFIX: &str = "Heuristics.Limits.Exceeded.";
 const OPENED_SUFFIX: &str = ".opened";
 const REFUSED_MEMBERS_SUFFIX: &str = ".failed";
+const STOPPED_SUFFIX: &str = ".stopped";
 const EXTRACTION_FINISHED: &str = "extraction.finished";
 
 pub const TRUST_PROBE_SIGNATURE: &str = "Harness.Trust-Probe";
@@ -147,6 +148,10 @@ pub enum Unconfirmed {
         verified_links: Vec<ExtractedLink>,
     },
     NotAmongExtractedMembers {
+        container: Sha256,
+        object: Sha256,
+    },
+    ExtractionStopped {
         container: Sha256,
         object: Sha256,
     },
@@ -490,6 +495,7 @@ struct LoneProofs {
     shown_in_input: BTreeMap<Sha256, PathBuf>,
     extracted: BTreeMap<Sha256, BTreeMap<Extractor, BTreeSet<Sha256>>>,
     opened: BTreeMap<Sha256, BTreeSet<Extractor>>,
+    stopped: BTreeSet<Sha256>,
     probed: BTreeMap<Sha256, Report>,
     context_bound: BTreeSet<String>,
     alone: BTreeMap<Sha256, Report>,
@@ -506,6 +512,7 @@ impl LoneProofs {
             shown_in_input: BTreeMap::new(),
             extracted: BTreeMap::new(),
             opened: BTreeMap::new(),
+            stopped: BTreeSet::new(),
             probed: BTreeMap::new(),
             context_bound: BTreeSet::new(),
             alone: BTreeMap::new(),
@@ -606,6 +613,9 @@ impl LoneProofs {
                     if opened_by(&directory, extractor)? {
                         opened.insert(extractor);
                     }
+                    if stopped_by_a_limit(&directory, extractor)? {
+                        self.stopped.insert(container);
+                    }
                     let members = contents_under(&directory.join(extractor.name()))?;
                     by_extractor.insert(extractor, members.keys().copied().collect());
                     for (member, file) in members {
@@ -693,6 +703,11 @@ impl LoneProofs {
                         container: *container,
                         object: *object,
                     }
+                } else if self.stopped.contains(container) {
+                    Unconfirmed::ExtractionStopped {
+                        container: *container,
+                        object: *object,
+                    }
                 } else {
                     Unconfirmed::NotIndependentlyExtracted {
                         container: *container,
@@ -750,13 +765,12 @@ impl LoneProofs {
     }
 
     fn is_bound_to_context(&self, signature: &str) -> bool {
-        self.context_bound.iter().any(|bound| {
-            signature.starts_with(
-                bound
-                    .strip_suffix(BYTECODE_NAME_PLACEHOLDER)
-                    .unwrap_or(bound),
-            )
-        })
+        self.context_bound.iter().any(
+            |bound| match bound.strip_suffix(BYTECODE_NAME_PLACEHOLDER) {
+                Some(bytecode_prefix) => signature.starts_with(bytecode_prefix),
+                None => signature == bound,
+            },
+        )
     }
 
     fn proof(&self, unreached: &LoneRequest<'_>) -> Proof {
@@ -916,6 +930,10 @@ fn opened_by(extracted: &Path, extractor: Extractor) -> Result<bool, ProofError>
         }
     }
     Ok(false)
+}
+
+fn stopped_by_a_limit(extracted: &Path, extractor: Extractor) -> Result<bool, ProofError> {
+    marker_present(&extracted.join(format!("{}{STOPPED_SUFFIX}", extractor.name())))
 }
 
 fn extraction_finished(extracted: &Path) -> Result<bool, ProofError> {
@@ -1257,6 +1275,9 @@ impl fmt::Display for Unconfirmed {
                 short_hash(container),
                 short_hash(object)
             ),
+            Self::ExtractionStopped { container, object } => {
+                write_extraction_stopped(formatter, *container, *object)
+            }
             Self::NotReportedForTheFile { object } => write!(
                 formatter,
                 "the reference reported another detection for this input in its first-match run, so Debar's name passes only when the reference's run over the whole input with every match reports it on the object {}, and that run never reaches it",
@@ -1328,6 +1349,19 @@ impl fmt::Display for ProofError {
 }
 
 impl std::error::Error for ProofError {}
+
+fn write_extraction_stopped(
+    formatter: &mut fmt::Formatter<'_>,
+    container: Sha256,
+    object: Sha256,
+) -> fmt::Result {
+    write!(
+        formatter,
+        "an independent extractor was stopped by its time limit or a signal while listing {}, so whether it holds the object {} is unknown, and a check a limit stopped proves nothing",
+        short_hash(&container),
+        short_hash(&object)
+    )
+}
 
 fn write_not_independently_extracted(
     formatter: &mut fmt::Formatter<'_>,

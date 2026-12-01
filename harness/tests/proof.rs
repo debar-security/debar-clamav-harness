@@ -97,6 +97,7 @@ struct ReferenceStandIn {
     opened: BTreeSet<(Sha256, Extractor)>,
     refused_every_member: BTreeSet<Sha256>,
     uncredited_attachments: BTreeSet<Sha256>,
+    stopped: BTreeSet<(Sha256, Extractor)>,
     unfinished_extractions: BTreeSet<Sha256>,
     unreadable_extractions: BTreeSet<Sha256>,
     trusted: BTreeSet<Sha256>,
@@ -115,6 +116,7 @@ impl Default for ReferenceStandIn {
             opened: BTreeSet::new(),
             refused_every_member: BTreeSet::new(),
             uncredited_attachments: BTreeSet::new(),
+            stopped: BTreeSet::new(),
             unfinished_extractions: BTreeSet::new(),
             unreadable_extractions: BTreeSet::new(),
             trusted: BTreeSet::new(),
@@ -169,6 +171,11 @@ impl ReferenceStandIn {
         self.opened
             .insert((content_of(content), Extractor::PdfAttachments));
         self.uncredited_attachments.insert(content_of(content));
+        self
+    }
+
+    fn stopped_by_a_limit_while_listing(mut self, content: &[u8], extractor: Extractor) -> Self {
+        self.stopped.insert((content_of(content), extractor));
         self
     }
 
@@ -393,6 +400,12 @@ impl ProofReference for ReferenceStandIn {
                         b"1\tunsafe-name\t../zip.opened\n",
                     )
                     .unwrap();
+                }
+                for (stopped, extractor) in &self.stopped {
+                    if *stopped == content {
+                        fs::write(members.join(format!("{}.stopped", extractor.name())), b"")
+                            .unwrap();
+                    }
                 }
                 if self.uncredited_attachments.contains(&content) {
                     fs::write(
@@ -971,6 +984,31 @@ fn a_lone_proof_fails_when_the_reference_lists_no_signature_bound_to_its_contain
 }
 
 #[test]
+fn a_listed_context_bound_name_binds_only_that_exact_name_not_every_name_it_begins() {
+    let scratch = Scratch::new("context-bound-exact");
+    let request = scratch.request(ZIP64, &[ENTRY], "Img.TopLevelOnly-2");
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default()
+        .bound_to_context("Img.TopLevelOnly")
+        .scanning(
+            ENTRY,
+            sees(
+                Verdict::StrongIndicator,
+                &[(ENTRY, None, &["Img.TopLevelOnly-2"])],
+            ),
+        )
+        .extracting(ZIP64, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert!(
+        matches!(proof, Proof::Confirmed(_)),
+        "{proof:?} should be confirmed on the object scanned alone"
+    );
+    assert!(reference.scanned().contains(&content_of(ENTRY)));
+}
+
+#[test]
 fn a_name_a_bytecode_signature_reports_beyond_its_bound_trigger_is_bound_to_its_container_too() {
     let scratch = Scratch::new("bytecode-bound");
     let request = scratch.request(ZIP64, &[ENTRY], "BC.Pdf.Exploit-1.Dropper");
@@ -1543,6 +1581,34 @@ fn a_decision_never_passes_a_detection_under_a_pdf_qpdf_opened_without_crediting
     assert!(no_detection_passes(
         &judged_with_an_admission_and_a_decision(&request, proof)
     ));
+}
+
+#[test]
+fn a_decision_never_passes_a_member_of_a_container_an_extractor_was_stopped_on_by_a_limit() {
+    for extractor in [Extractor::Zip, Extractor::PdfAttachments] {
+        let scratch = Scratch::new(&format!("stopped-{}", extractor.name()));
+        let request = scratch.request(ARCHIVE, &[VERIFIED_ENTRY, MEMBER], "Html.Big");
+        let reference = ReferenceStandIn::default()
+            .scanning(
+                ARCHIVE,
+                sees(Verdict::NothingFound, &[(ARCHIVE, None, &[])]),
+            )
+            .extracting_with(Extractor::Zip64Entries, ARCHIVE, &[VERIFIED_ENTRY])
+            .stopped_by_a_limit_while_listing(VERIFIED_ENTRY, extractor);
+
+        let proof = proof_of(&scratch, &request, &reference);
+
+        assert_eq!(
+            proof,
+            Proof::NotConfirmed(Unconfirmed::ExtractionStopped {
+                container: content_of(VERIFIED_ENTRY),
+                object: content_of(MEMBER),
+            })
+        );
+        assert!(no_detection_passes(
+            &judged_with_an_admission_and_a_decision(&request, proof)
+        ));
+    }
 }
 
 #[test]

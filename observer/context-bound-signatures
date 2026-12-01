@@ -7,15 +7,18 @@ for database in /var/lib/clamav/*.cvd /var/lib/clamav/*.cld; do
     [ -e "$database" ] || continue
     sigtool --unpack "$database" > /dev/null
 done
+bound_to_context() {
+    awk -F';' -v reported_beyond="$1" '$2 ~ /(^|,)(Container|Intermediates):/ { print $1 reported_beyond }'
+}
 {
     for logical in ./*.ldb ./*.ldu; do
         [ -e "$logical" ] || continue
-        cat "$logical"
+        bound_to_context "" < "$logical"
     done
     for bytecode in ./*.cbc; do
         [ -e "$bytecode" ] || continue
-        sed -n 2p "$bytecode"
+        sed -n 2p "$bytecode" | bound_to_context "{}"
     done
-} | awk -F';' '$2 ~ /(^|,)(Container|Intermediates):/ { print $1 }' | sort -u
+} | sort -u
 cd /
 rm -rf "$unpacked"

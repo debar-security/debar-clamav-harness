@@ -104,7 +104,7 @@ jobs:
           docker run --rm --network none --entrypoint /usr/local/bin/context-bound-signatures \
             "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" > "$RUNNER_TEMP/context-bound.txt"
           test -s "$RUNNER_TEMP/context-bound.txt"
-          grep --quiet '^BC\.' "$RUNNER_TEMP/context-bound.txt"
+          grep --quiet '^BC\..*{}$' "$RUNNER_TEMP/context-bound.txt"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Extract a ZIP64 entry and a file attached inside a PDF independently, each verified as its cause, as a proof does
@@ -242,7 +242,7 @@ jobs:
           test -z "$(find "$RUNNER_TEMP/hostile" -mindepth 1 -maxdepth 1 ! -name '[0-9]')"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
-      - name: Count every PDF qpdf opens as opened, credit an attachment only in a PDF that starts at its first byte, and refuse keys holding control characters
+      - name: Count every PDF qpdf opens as opened, credit an attachment only in a PDF that starts at its first byte and decodes without a warning, and refuse keys holding control characters
         run: |
           mkdir -p "$RUNNER_TEMP/pdf-input" "$RUNNER_TEMP/pdf-extracted"
           chmod 777 "$RUNNER_TEMP/pdf-input" "$RUNNER_TEMP/pdf-extracted"
@@ -269,7 +269,28 @@ jobs:
           broken = re.sub(rb"startxref\n([0-9]+)", lambda found: b"startxref\n" + b"1" * len(found.group(1)), attached)
           assert broken != attached
           open(directory + "/broken-xref.pdf", "wb").write(broken)
-          open(directory + "/leading-junk.pdf", "wb").write(b"J" + attached)' "$RUNNER_TEMP/pdf-input"
+          open(directory + "/leading-junk.pdf", "wb").write(b"J" + attached)
+          random = __import__("random").Random(7)
+          open(directory + "/large.txt", "w").write("".join(random.choice("abcdefghij \n") for _ in range(15252)))' "$RUNNER_TEMP/pdf-input"
+          docker run --rm --network none --volume "$RUNNER_TEMP/pdf-input:/work" --workdir /work \
+            --entrypoint qpdf "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" --add-attachment large.txt -- page.pdf large-attached.pdf
+          python3 -I -c 'import re, sys
+          directory = sys.argv[1]
+          attached = open(directory + "/large-attached.pdf", "rb").read()
+          length = re.search(rb"/Length ([0-9]+)(.*?)stream\n", attached, re.S)
+          declared, start = int(length.group(1)), length.end()
+          assert b"FlateDecode" in length.group(2)
+          half = declared // 2
+          cut = attached[:length.start()] + b"/Length %d" % half + length.group(2) + b"stream\n" + attached[start:start + half] + attached[start + declared:]
+          open(directory + "/cut-stream.pdf", "wb").write(cut)' "$RUNNER_TEMP/pdf-input"
+          docker run --rm --network none --volume "$RUNNER_TEMP/pdf-input:/work" --workdir /work \
+            --entrypoint qpdf "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" --warning-exit-0 --stream-data=preserve -- cut-stream.pdf truncated-stream.pdf
+          docker run --rm --network none --volume "$RUNNER_TEMP/pdf-input:/work:ro" --workdir /work \
+            --entrypoint qpdf "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" --list-attachments -- truncated-stream.pdf
+          decoded=0
+          docker run --rm --network none --volume "$RUNNER_TEMP/pdf-input:/work:ro" --workdir /work \
+            --entrypoint qpdf "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" --show-attachment=large.txt -- truncated-stream.pdf > /dev/null || decoded=$?
+          test "$decoded" -eq 3
           if docker run --rm --network none --volume "$RUNNER_TEMP/pdf-input:/work:ro" --workdir /work \
             --entrypoint qpdf "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" --list-attachments -- broken-xref.pdf; then exit 1; fi
           docker run --rm --network none \
@@ -277,20 +298,46 @@ jobs:
             --volume "$RUNNER_TEMP/pdf-extracted:/extracted" \
             --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
             /input/attached.pdf /extracted/attached /input/broken-xref.pdf /extracted/broken-xref \
-            /input/leading-junk.pdf /extracted/leading-junk /input/control-key.pdf /extracted/control-key
+            /input/leading-junk.pdf /extracted/leading-junk /input/control-key.pdf /extracted/control-key \
+            /input/truncated-stream.pdf /extracted/truncated-stream
           entry="$(sha256sum < "$RUNNER_TEMP/pdf-input/entry.html" | cut -d ' ' -f 1)"
           for found in attached broken-xref; do
             test "$(find "$RUNNER_TEMP/pdf-extracted/$found/pdf-attachments" -type f -exec sha256sum {} + | cut -d ' ' -f 1)" = "$entry"
           done
-          for opened in attached broken-xref leading-junk control-key; do
+          for opened in attached broken-xref leading-junk control-key truncated-stream; do
             test -f "$RUNNER_TEMP/pdf-extracted/$opened/pdf-attachments.opened"
             test -f "$RUNNER_TEMP/pdf-extracted/$opened/extraction.finished"
           done
-          for refused in leading-junk control-key; do
+          for refused in leading-junk control-key truncated-stream; do
             test -z "$(find "$RUNNER_TEMP/pdf-extracted/$refused/pdf-attachments" -type f)"
           done
           grep --quiet "pdf-does-not-start-at-its-first-byte.*entry.html" "$RUNNER_TEMP/pdf-extracted/leading-junk/pdf-attachments.failed"
           grep --quiet "control-character-in-key" "$RUNNER_TEMP/pdf-extracted/control-key/pdf-attachments.failed"
+          grep --quiet "not-extracted.*large.txt" "$RUNNER_TEMP/pdf-extracted/truncated-stream/pdf-attachments.failed"
+          test -z "$(find "$RUNNER_TEMP/pdf-extracted" -name '*.stopped')"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Record an extractor its time limit stopped while listing, so a stopped check is never taken for an unopened container
+        run: |
+          mkdir -p "$RUNNER_TEMP/stopped-input" "$RUNNER_TEMP/stopped"
+          chmod 777 "$RUNNER_TEMP/stopped-input" "$RUNNER_TEMP/stopped"
+          python3 -I -c 'import os, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1] + "/many-entries.zip", "w") as archive:
+              for number in range(100000):
+                  archive.writestr("entry-%06d" % number, b"")
+          open(sys.argv[1] + "/large.pdf", "wb").write(b"%PDF-1.7\n" + os.urandom(16 << 20))' "$RUNNER_TEMP/stopped-input"
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/stopped-input:/input:ro" \
+            --volume "$RUNNER_TEMP/stopped:/extracted" \
+            --env INDEPENDENT_EXTRACT_SECONDS_PER_OBJECT=0.005 \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            /input/many-entries.zip /extracted/many-entries /input/large.pdf /extracted/large
+          test -f "$RUNNER_TEMP/stopped/many-entries/zip.stopped"
+          test -f "$RUNNER_TEMP/stopped/large/pdf-attachments.stopped"
+          for stopped in many-entries large; do
+            test -f "$RUNNER_TEMP/stopped/$stopped/extraction.finished"
+            test -z "$(find "$RUNNER_TEMP/stopped/$stopped" -name '*.opened')"
+          done
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Log in to the GitHub container registry
