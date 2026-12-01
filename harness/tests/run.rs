@@ -10,7 +10,7 @@ use harness::matching::Matching;
 use harness::no_follow;
 use harness::observer::{
     RunUntilStalled, observe_until_settled, observer_container_arguments, observer_error_log,
-    run_until_stalled,
+    run_chunks_until_one_fails, run_until_stalled,
 };
 use harness::run::compare_reports;
 use harness::scan_options::{ScanOptions, ScanOptionsError};
@@ -319,7 +319,11 @@ fn an_observer_that_stops_reporting_for_longer_than_the_limit_per_input_is_stopp
         command,
         || fs::read_dir(&reports).unwrap().count(),
         Duration::from_secs(2),
-        |child| child.kill().unwrap(),
+        Duration::from_secs(5),
+        |child| {
+            child.kill().unwrap();
+            true
+        },
     )
     .unwrap();
 
@@ -341,7 +345,11 @@ fn an_observer_that_keeps_reporting_within_the_limit_per_input_runs_past_it_in_t
         command,
         || fs::read_dir(&reports).unwrap().count(),
         Duration::from_secs(2),
-        |child| child.kill().unwrap(),
+        Duration::from_secs(5),
+        |child| {
+            child.kill().unwrap();
+            true
+        },
     )
     .unwrap();
 
@@ -582,4 +590,80 @@ fn the_observer_error_log_lies_outside_the_directory_the_observer_can_write() {
 
     assert!(!log.starts_with(reports), "{}", log.display());
     assert_eq!(log.parent(), reports.parent());
+}
+
+#[test]
+fn an_observer_whose_stop_fails_is_not_waited_for_without_a_bound() {
+    for stop_confirmed in [false, true] {
+        let mut command = std::process::Command::new("sh");
+        command.arg("-c").arg("exec sleep 30");
+        let started = std::time::Instant::now();
+
+        let outcome = run_until_stalled(
+            command,
+            || 0,
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            |_| stop_confirmed,
+        )
+        .unwrap();
+
+        assert!(
+            matches!(outcome, RunUntilStalled::NotStopped),
+            "{stop_confirmed}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+}
+
+#[test]
+fn after_a_chunk_of_inputs_is_interrupted_no_later_chunk_runs_until_it_is_recovered() {
+    let mut chunks = Vec::new();
+
+    let every_chunk_observed = run_chunks_until_one_fails(&[0, 1, 2, 3, 4, 5], 2, |chunk| {
+        chunks.push(chunk.to_vec());
+        Ok::<bool, ()>(chunk != [2, 3])
+    })
+    .unwrap();
+
+    assert!(!every_chunk_observed);
+    assert_eq!(chunks, [vec![0, 1], vec![2, 3]]);
+}
+
+#[test]
+fn a_results_file_inside_a_directory_the_work_directory_setup_deletes_is_refused() {
+    let scratch = Scratch::new("results-in-work");
+    scratch.file("inputs/a.txt", b"a");
+    let work = scratch.0.join("work");
+
+    for (results, refused) in [
+        (work.join("debar/results.jsonl"), true),
+        (work.join("reference/results.jsonl"), true),
+        (work.join("results.jsonl"), false),
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_harness"))
+            .arg("coverage")
+            .arg("--input")
+            .arg(scratch.0.join("inputs"))
+            .arg("--debar-command")
+            .arg("true")
+            .arg("--observer-image")
+            .arg("no-such-image-the-test-never-runs")
+            .arg("--work-directory")
+            .arg(&work)
+            .arg("--results")
+            .arg(&results)
+            .env("PATH", "/nonexistent")
+            .output()
+            .unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+
+        assert_eq!(
+            errors.contains("the work directory's setup deletes"),
+            refused,
+            "{}: {errors}",
+            results.display()
+        );
+        assert!(!output.status.success());
+    }
 }

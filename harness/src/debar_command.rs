@@ -34,6 +34,10 @@ pub enum DebarCommandError {
         input: PathBuf,
         time_limit: Duration,
     },
+    NotStopped {
+        input: PathBuf,
+        error: io::Error,
+    },
 }
 
 impl DebarCommand {
@@ -71,23 +75,31 @@ impl DebarCommand {
             .env(MATCHING_VARIABLE, matching.word())
             .env(SCAN_OPTIONS_VARIABLE, scan_options.as_text())
             .stdout(io::stderr());
+        let not_started = |error| DebarCommandError::NotStarted { error };
         let status = match self.time_limit {
-            None => command.status(),
+            None => command.status().map_err(not_started)?,
             Some(time_limit) => {
-                let child = command.process_group(OWN_PROCESS_GROUP).spawn();
-                match child.and_then(|child| finish_within(child, time_limit)) {
-                    Ok(Some(status)) => Ok(status),
-                    Ok(None) => {
+                let child = command
+                    .process_group(OWN_PROCESS_GROUP)
+                    .spawn()
+                    .map_err(not_started)?;
+                let finished = finish_within(child, time_limit).map_err(|error| {
+                    DebarCommandError::NotStopped {
+                        input: input.to_owned(),
+                        error,
+                    }
+                })?;
+                match finished {
+                    Some(status) => status,
+                    None => {
                         return Err(DebarCommandError::TimedOut {
                             input: input.to_owned(),
                             time_limit,
                         });
                     }
-                    Err(error) => Err(error),
                 }
             }
-        }
-        .map_err(|error| DebarCommandError::NotStarted { error })?;
+        };
         if status.success() {
             Ok(())
         } else {
@@ -103,12 +115,13 @@ fn finish_within(mut child: Child, time_limit: Duration) -> io::Result<Option<Ex
     if let Some(status) = wait_for(&mut child, time_limit)? {
         return Ok(Some(status));
     }
-    signal_process_group(&child, "TERM")?;
-    if wait_for(&mut child, GRACE_BEFORE_KILL)?.is_none() {
-        signal_process_group(&child, "KILL")?;
-        child.wait()?;
-    } else {
-        signal_process_group(&child, "KILL")?;
+    signal_process_group(&mut child, "TERM")?;
+    let exited_on_term = wait_for(&mut child, GRACE_BEFORE_KILL)?.is_some();
+    signal_process_group(&mut child, "KILL")?;
+    if !exited_on_term && wait_for(&mut child, GRACE_BEFORE_KILL)?.is_none() {
+        return Err(io::Error::other(
+            "the timed-out Debar command did not exit after KILL",
+        ));
     }
     Ok(None)
 }
@@ -126,15 +139,22 @@ fn wait_for(child: &mut Child, time_limit: Duration) -> io::Result<Option<ExitSt
     }
 }
 
-fn signal_process_group(child: &Child, signal: &str) -> io::Result<()> {
-    Command::new("sh")
+fn signal_process_group(child: &mut Child, signal: &str) -> io::Result<()> {
+    let delivered = Command::new("sh")
         .arg("-c")
-        .arg(r#"kill -s "$0" -- "-$1" 2>/dev/null || true"#)
+        .arg(r#"kill -s "$0" -- "-$1""#)
         .arg(signal)
         .arg(child.id().to_string())
         .stdin(Stdio::null())
-        .status()
-        .map(|_| ())
+        .stderr(Stdio::piped())
+        .output()?;
+    if delivered.status.success() || child.try_wait()?.is_some() {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "cannot send {signal} to the timed-out Debar command's processes: {}",
+        String::from_utf8_lossy(&delivered.stderr).trim()
+    )))
 }
 
 impl fmt::Display for DebarCommandError {
@@ -146,6 +166,11 @@ impl fmt::Display for DebarCommandError {
             Self::Failed { input, status } => write!(
                 formatter,
                 "the Debar command failed on {} with {status}",
+                input.display()
+            ),
+            Self::NotStopped { input, error } => write!(
+                formatter,
+                "the Debar command on {} timed out and could not be confirmed stopped: {error}",
                 input.display()
             ),
             Self::TimedOut { input, time_limit } => write!(

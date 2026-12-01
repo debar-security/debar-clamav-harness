@@ -27,6 +27,7 @@ const OBSERVER_TEMPORARY_SPACE: &str = "/tmp:size=4g";
 const OBSERVER_MEMORY: &str = "8g";
 const OBSERVER_PROCESSES: &str = "256";
 const STALL_CHECK_INTERVAL: Duration = Duration::from_millis(200);
+const TIME_LIMIT_TO_STOP: Duration = Duration::from_secs(60);
 const OBSERVER_ERROR_LOG_SUFFIX: &str = ".observer-errors.log";
 
 static CONTAINERS_STARTED: AtomicUsize = AtomicUsize::new(0);
@@ -40,6 +41,7 @@ pub struct Observer {
 pub enum RunUntilStalled {
     Finished(ExitStatus),
     Stalled,
+    NotStopped,
 }
 
 #[derive(Debug)]
@@ -57,6 +59,9 @@ pub enum ObserverError {
         error: io::Error,
     },
     NothingObserved,
+    NotStopped {
+        container: String,
+    },
 }
 
 impl Observer {
@@ -172,8 +177,8 @@ impl Observer {
                 ))
             })
             .collect();
-        let mut outcome = BatchOutcome::EveryInputObserved;
-        for chunk in pairs.chunks(INPUTS_PER_CONTAINER) {
+        let mut interrupted = None;
+        run_chunks_until_one_fails(&pairs, INPUTS_PER_CONTAINER, |chunk| {
             let name = format!(
                 "harness-observer-{}-{}",
                 std::process::id(),
@@ -200,19 +205,23 @@ impl Observer {
                 .map(|(_, _, report)| report.as_path())
                 .collect();
             match self.run_container(&name, &arguments, reports, &chunk_reports) {
-                Ok(()) => {}
+                Ok(()) => Ok(true),
                 Err(ObserverError::DockerFailed { output, .. })
                     if output
                         .status
                         .code()
                         .is_none_or(|code| !DOCKER_COULD_NOT_RUN_THE_CONTAINER.contains(&code)) =>
                 {
-                    outcome = BatchOutcome::SomeInputsNotObserved(output);
+                    interrupted = Some(output);
+                    Ok(false)
                 }
-                Err(error) => return Err(error),
+                Err(error) => Err(error),
             }
-        }
-        Ok(outcome)
+        })?;
+        Ok(interrupted.map_or(
+            BatchOutcome::EveryInputObserved,
+            BatchOutcome::SomeInputsNotObserved,
+        ))
     }
 
     fn run_container(
@@ -247,14 +256,8 @@ impl Observer {
                     .count()
             },
             time_limit_per_input,
-            |_| {
-                let _ = Command::new("docker")
-                    .args(["kill", name])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-            },
+            TIME_LIMIT_TO_STOP,
+            |_| stop_container(name),
         )
         .map_err(not_started)?;
         let mut stderr = read_error_log(&error_log_path).unwrap_or_else(|unreadable| {
@@ -264,6 +267,12 @@ impl Observer {
         let status = match outcome {
             RunUntilStalled::Finished(status) if status.success() => return Ok(()),
             RunUntilStalled::Finished(status) => status,
+            RunUntilStalled::NotStopped => {
+                let _ = fs::remove_file(&error_log_path);
+                return Err(ObserverError::NotStopped {
+                    container: name.to_owned(),
+                });
+            }
             RunUntilStalled::Stalled => {
                 stderr.extend_from_slice(
                     format!(
@@ -299,11 +308,51 @@ fn read_error_log(path: &Path) -> io::Result<Vec<u8>> {
     Ok(errors)
 }
 
+pub fn run_chunks_until_one_fails<T, E>(
+    items: &[T],
+    chunk_size: usize,
+    mut run_chunk: impl FnMut(&[T]) -> Result<bool, E>,
+) -> Result<bool, E> {
+    for chunk in items.chunks(chunk_size) {
+        if !run_chunk(chunk)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn stop_container(name: &str) -> bool {
+    let killed = Command::new("docker")
+        .args(["kill", name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    killed || !container_is_running(name)
+}
+
+fn container_is_running(name: &str) -> bool {
+    Command::new("docker")
+        .args([
+            "container",
+            "inspect",
+            "--format",
+            "{{.State.Running}}",
+            name,
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|output| output.status.success() && output.stdout.starts_with(b"true"))
+}
+
 pub fn run_until_stalled(
     mut command: Command,
     progress: impl Fn() -> usize,
     time_limit_without_progress: Duration,
-    stop: impl FnOnce(&mut Child),
+    time_limit_to_stop: Duration,
+    stop: impl FnOnce(&mut Child) -> bool,
 ) -> io::Result<RunUntilStalled> {
     let mut child = command.spawn()?;
     let mut last_progress = progress();
@@ -317,9 +366,29 @@ pub fn run_until_stalled(
             last_progress = now_reported;
             last_progress_at = Instant::now();
         } else if last_progress_at.elapsed() > time_limit_without_progress {
-            stop(&mut child);
-            child.wait()?;
-            return Ok(RunUntilStalled::Stalled);
+            let stop_confirmed = stop(&mut child);
+            let stopped = wait_for(&mut child, time_limit_to_stop)?.is_some();
+            if stop_confirmed && stopped {
+                return Ok(RunUntilStalled::Stalled);
+            }
+            if !stopped {
+                child.kill()?;
+                child.wait()?;
+            }
+            return Ok(RunUntilStalled::NotStopped);
+        }
+        std::thread::sleep(STALL_CHECK_INTERVAL);
+    }
+}
+
+fn wait_for(child: &mut Child, time_limit: Duration) -> io::Result<Option<ExitStatus>> {
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if started.elapsed() >= time_limit {
+            return Ok(None);
         }
         std::thread::sleep(STALL_CHECK_INTERVAL);
     }
@@ -464,6 +533,10 @@ impl fmt::Display for ObserverError {
             Self::NothingObserved => {
                 formatter.write_str("the reference observer reported on none of the inputs")
             }
+            Self::NotStopped { container } => write!(
+                formatter,
+                "the stalled reference observer {container} could not be confirmed stopped; the run stops rather than scan beside it"
+            ),
         }
     }
 }

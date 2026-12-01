@@ -11,7 +11,10 @@ use harness::debar_command::DebarCommand;
 use harness::matching::Matching;
 use harness::observer::Observer;
 use harness::ratchet::KnownDifferences;
-use harness::run::{CoverageSettings, RunSettings, compare_reports, judge, measure_coverage, run};
+use harness::run::{
+    CoverageSettings, RunSettings, compare_reports, judge,
+    lies_where_the_work_directory_setup_deletes, measure_coverage, run,
+};
 use harness::scan_options::ScanOptions;
 
 const USAGE: &str = "usage:
@@ -116,6 +119,15 @@ fn perform(task: Task) -> Result<bool, String> {
                     .with_time_limit_per_input(COVERAGE_TIME_LIMIT_PER_SAMPLE),
                 work_directory: work_directory_or_default(work_directory),
             };
+            if let Some(path) = results.as_deref().filter(|path| {
+                lies_where_the_work_directory_setup_deletes(&settings.work_directory, path)
+            }) {
+                return Err(format!(
+                    "--results {} lies where the work directory's setup deletes; name a file outside {}'s databases, reference, reference-every-match and debar",
+                    path.display(),
+                    settings.work_directory.display()
+                ));
+            }
             let mut results = results
                 .as_deref()
                 .map(ResultsFile::create)

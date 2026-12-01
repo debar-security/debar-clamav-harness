@@ -202,8 +202,11 @@ pub fn measure_coverage(
             Err(timed_out @ DebarCommandError::TimedOut { .. }) => {
                 DebarScan::Failed(timed_out.to_string())
             }
-            Err(not_started @ DebarCommandError::NotStarted { .. }) => {
-                return Err(RunError::DebarCommand(not_started));
+            Err(
+                fatal @ (DebarCommandError::NotStarted { .. }
+                | DebarCommandError::NotStopped { .. }),
+            ) => {
+                return Err(RunError::DebarCommand(fatal));
             }
         };
         let reference = reference_report
@@ -317,13 +320,29 @@ fn read_report(path: &Path) -> Result<Report, RunError> {
     Report::read(BufReader::new(file)).map_err(failed)
 }
 
+const DIRECTORIES_THE_SETUP_DELETES: [&str; 4] =
+    ["databases", "reference", "reference-every-match", "debar"];
+
+#[must_use]
+pub fn lies_where_the_work_directory_setup_deletes(work_directory: &Path, path: &Path) -> bool {
+    let absolute = |path: &Path| {
+        std::env::current_dir().map_or_else(|_| path.to_owned(), |current| current.join(path))
+    };
+    let (work_directory, path) = (absolute(work_directory), absolute(path));
+    DIRECTORIES_THE_SETUP_DELETES
+        .iter()
+        .any(|directory| path.starts_with(work_directory.join(directory)))
+}
+
 impl WorkDirectory {
     fn prepare(root: &Path) -> Result<Self, RunError> {
+        let [databases, reference, reference_every_match, debar] =
+            DIRECTORIES_THE_SETUP_DELETES.map(|directory| root.join(directory));
         let work = Self {
-            databases: root.join("databases"),
-            reference: root.join("reference"),
-            reference_every_match: root.join("reference-every-match"),
-            debar: root.join("debar"),
+            databases,
+            reference,
+            reference_every_match,
+            debar,
         };
         for directory in [
             &work.databases,
