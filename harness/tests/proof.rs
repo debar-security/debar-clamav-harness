@@ -1009,57 +1009,6 @@ fn a_listed_context_bound_name_binds_only_that_exact_name_not_every_name_it_begi
 }
 
 #[test]
-fn a_listed_placeholder_alone_binds_every_name_to_its_container() {
-    let scratch = Scratch::new("context-bound-every-name");
-    let request = scratch.request(ZIP64, &[ENTRY], "Html.Big");
-    scratch.export(ENTRY);
-    let reference = ReferenceStandIn::default()
-        .bound_to_context("{}")
-        .scanning(
-            ENTRY,
-            sees(Verdict::StrongIndicator, &[(ENTRY, None, &["Html.Big"])]),
-        )
-        .extracting(ZIP64, &[ENTRY]);
-
-    let proof = proof_of(&scratch, &request, &reference);
-
-    assert_eq!(
-        proof,
-        Proof::NotConfirmed(Unconfirmed::NeedsItsContext {
-            object: content_of(ENTRY),
-            signature: "Html.Big".to_owned(),
-        })
-    );
-}
-
-#[test]
-fn a_name_a_bytecode_signature_reports_beyond_its_bound_trigger_is_bound_to_its_container_too() {
-    let scratch = Scratch::new("bytecode-bound");
-    let request = scratch.request(ZIP64, &[ENTRY], "BC.Pdf.Exploit-1.Dropper");
-    scratch.export(ENTRY);
-    let reference = ReferenceStandIn::default()
-        .bound_to_context("BC.Pdf.Exploit-1.{}")
-        .scanning(
-            ENTRY,
-            sees(
-                Verdict::StrongIndicator,
-                &[(ENTRY, None, &["BC.Pdf.Exploit-1.Dropper"])],
-            ),
-        )
-        .extracting(ZIP64, &[ENTRY]);
-
-    let proof = proof_of(&scratch, &request, &reference);
-
-    assert_eq!(
-        proof,
-        Proof::NotConfirmed(Unconfirmed::NeedsItsContext {
-            object: content_of(ENTRY),
-            signature: "BC.Pdf.Exploit-1.Dropper".to_owned(),
-        })
-    );
-}
-
-#[test]
 fn a_lone_proof_names_the_extractor_that_found_each_link() {
     let scratch = Scratch::new("extractor-named");
     let request = scratch.request(ATTACHING_PDF, &[ENTRY], "Html.Big");
@@ -1712,6 +1661,50 @@ fn a_decision_passes_only_a_member_of_a_container_no_extractor_could_open_and_no
     );
     assert!(reference.scanned().contains(&content_of(VERIFIED_ENTRY)));
     assert!(!judged_with_an_admission_and_a_decision(&request, proof).fails());
+}
+
+#[test]
+fn an_unreviewed_context_bound_program_refuses_every_lone_proof_and_every_decision() {
+    let scratch = Scratch::new("unreviewed-program");
+    let request = scratch.request(ARCHIVE, &[VERIFIED_ENTRY, MEMBER], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .bound_to_context("{}")
+        .scanning(
+            ARCHIVE,
+            sees(Verdict::NothingFound, &[(ARCHIVE, None, &[])]),
+        )
+        .extracting_with(Extractor::Zip64Entries, ARCHIVE, &[VERIFIED_ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::ContextBoundSignaturesUnreviewed)
+    );
+    assert!(no_detection_passes(
+        &judged_with_an_admission_and_a_decision(&request, proof)
+    ));
+}
+
+#[test]
+fn an_unreviewed_context_bound_program_refuses_a_lone_proof_the_object_alone_would_make() {
+    let scratch = Scratch::new("unreviewed-program-alone");
+    let request = scratch.request(ZIP64, &[ENTRY], "Html.Big");
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default()
+        .bound_to_context("{}")
+        .scanning(
+            ENTRY,
+            sees(Verdict::StrongIndicator, &[(ENTRY, None, &["Html.Big"])]),
+        )
+        .extracting(ZIP64, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::ContextBoundSignaturesUnreviewed)
+    );
 }
 
 #[test]

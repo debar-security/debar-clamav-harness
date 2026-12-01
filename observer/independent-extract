@@ -28,14 +28,36 @@ stopped_by_a_limit() {
     [ "$1" -eq 124 ] || [ "$1" -gt 128 ]
 }
 
+holds_bytes() {
+    LC_ALL=C grep --quiet --text --fixed-strings --file="$2" -- "$1"
+    case $? in
+        0) return 0 ;;
+        1) return 1 ;;
+        *) exit 1 ;;
+    esac
+}
+
+holds_a_zip_signature() {
+    printf 'PK\003\004\nPK\001\002\nPK\005\006\nPK\006\006\nPK\006\007\n' > "$2/zip-signatures" || exit 1
+    holds_bytes "$1" "$2/zip-signatures"
+}
+
+holds_a_pdf_header_where_qpdf_looks() {
+    head -c 1028 -- "$1" > "$2/pdf-header-window" || exit 1
+    printf '%%PDF\n' > "$2/pdf-header" || exit 1
+    holds_bytes "$2/pdf-header-window" "$2/pdf-header"
+}
+
 not_a_zip_archive() {
     [ "$1" -eq 2 ] || return 1
+    holds_a_zip_signature "$4" "$5" && return 1
     { cat -- "$2"; printf '%s\n' "$3"; } | grep --quiet --fixed-strings --line-regexp -- 'Open ERROR: Cannot open the file as [zip] archive' || return 1
     { cat -- "$2"; printf '%s\n' "$3"; } | grep --quiet --fixed-strings --line-regexp -- 'Is not archive'
 }
 
 not_a_pdf() {
-    [ "$1" -eq 2 ] && grep --quiet --fixed-strings -- ": can't find PDF header" "$2"
+    [ "$1" -eq 2 ] || return 1
+    ! holds_a_pdf_header_where_qpdf_looks "$2" "$3"
 }
 
 bound_each_file_written() {
@@ -151,7 +173,7 @@ extract_zip() {
         return 0
     fi
     if ! zip_was_listed "$listing"; then
-        not_a_zip_archive "$listing_status" "$private/listing-errors" "$listing" || : > "$2/zip.stopped" || exit 1
+        not_a_zip_archive "$listing_status" "$private/listing-errors" "$listing" "$1" "$private" || : > "$2/zip.stopped" || exit 1
         rm -rf -- "$private"
         return 0
     fi
@@ -226,7 +248,7 @@ extract_pdf_attachments() {
         qpdf --warning-exit-0 --json --json-key=attachments -- "$1" < /dev/null 2> "$private/listing-errors")"
     listing_status=$?
     if [ "$listing_status" -ne 0 ]; then
-        if stopped_by_a_limit "$listing_status" || ! not_a_pdf "$listing_status" "$private/listing-errors"; then
+        if stopped_by_a_limit "$listing_status" || ! not_a_pdf "$listing_status" "$1" "$private"; then
             : > "$2/pdf-attachments.stopped" || exit 1
         fi
         rm -rf -- "$private"

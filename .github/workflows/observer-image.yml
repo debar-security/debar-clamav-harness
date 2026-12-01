@@ -122,6 +122,13 @@ jobs:
           docker run --rm --network none --volume "$RUNNER_TEMP/unreviewed:/unreviewed:ro" --entrypoint /usr/local/bin/context-bound-signatures \
             "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" /unreviewed > "$RUNNER_TEMP/context-bound-unreviewed.txt"
           test "$(cat "$RUNNER_TEMP/context-bound-unreviewed.txt")" = "$(printf 'Harness.Bound-Logical-1\n{}')"
+          mkdir -p "$RUNNER_TEMP/no-review"
+          listed=0
+          docker run --rm --network none --volume "$RUNNER_TEMP/no-review:/usr/local/share/clamav-observer:ro" \
+            --entrypoint /usr/local/bin/context-bound-signatures "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            > "$RUNNER_TEMP/context-bound-no-review.txt" || listed=$?
+          test "$listed" -ne 0
+          test ! -s "$RUNNER_TEMP/context-bound-no-review.txt"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Extract a ZIP64 entry and a file attached inside a PDF independently, each verified as its cause, as a proof does
@@ -365,6 +372,22 @@ jobs:
           chmod 777 "$RUNNER_TEMP/format-input" "$RUNNER_TEMP/format"
           printf 'plain text, neither an archive nor a PDF\n' > "$RUNNER_TEMP/format-input/text.txt"
           printf '%%PDF-1.7\nnothing a PDF reader can recover\n' > "$RUNNER_TEMP/format-input/header-only.pdf"
+          python3 -I -c 'import sys
+          directory = sys.argv[1]
+          key = b"/#3A#20can\x27t#20find#20PDF#20header"
+          body = b"%PDF-1.7\n1 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"
+          table = len(body)
+          body += b"xref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<< /Size 2 " + key + b" 1 " + key + b" 2 >>\nstartxref\n%d\n%%%%EOF\n" % table
+          open(directory + "/forged-message.pdf", "wb").write(body)
+          header_only = open(directory + "/header-only.pdf", "rb").read()
+          open(directory + "/header-at-the-window-edge.pdf", "wb").write(b"J" * 1023 + header_only)
+          open(directory + "/header-beyond-the-window.pdf", "wb").write(b"J" * 1028 + header_only)' "$RUNNER_TEMP/format-input"
+          forged=0
+          docker run --rm --network none --volume "$RUNNER_TEMP/format-input:/work:ro" --workdir /work \
+            --entrypoint qpdf "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" --warning-exit-0 --json --json-key=attachments -- forged-message.pdf \
+            > /dev/null 2> "$RUNNER_TEMP/forged-message-warnings" || forged=$?
+          test "$forged" -eq 2
+          grep --quiet --fixed-strings ": can't find PDF header; last occurrence overrides earlier ones" "$RUNNER_TEMP/forged-message-warnings"
           python3 -I -c 'import sys, zipfile
           directory = sys.argv[1]
           with zipfile.ZipFile(directory + "/whole.zip", "w") as archive:
@@ -379,14 +402,21 @@ jobs:
             --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
             /input/text.txt /extracted/text /input/header-only.pdf /extracted/header-only \
             /input/whole.zip /extracted/whole /input/cut-before-its-header.zip /extracted/cut-before-its-header \
-            /input/one-volume-of-several.zip /extracted/one-volume-of-several
-          for directory in text header-only whole cut-before-its-header one-volume-of-several; do
+            /input/one-volume-of-several.zip /extracted/one-volume-of-several \
+            /input/forged-message.pdf /extracted/forged-message \
+            /input/header-at-the-window-edge.pdf /extracted/header-at-the-window-edge \
+            /input/header-beyond-the-window.pdf /extracted/header-beyond-the-window
+          for directory in text header-only whole cut-before-its-header one-volume-of-several forged-message \
+            header-at-the-window-edge header-beyond-the-window; do
             test -f "$RUNNER_TEMP/format/$directory/extraction.finished"
           done
-          for unopenable in text cut-before-its-header; do
+          for unopenable in text header-beyond-the-window; do
             test -z "$(find "$RUNNER_TEMP/format/$unopenable" -name '*.opened' -o -name '*.stopped' -o -name '*.failed')"
           done
-          test "$(cd "$RUNNER_TEMP/format/header-only" && ls -- *.opened *.stopped *.failed 2> /dev/null)" = "pdf-attachments.stopped"
+          for stopped in header-only forged-message header-at-the-window-edge; do
+            test "$(cd "$RUNNER_TEMP/format/$stopped" && ls -- *.opened *.stopped *.failed 2> /dev/null)" = "pdf-attachments.stopped"
+          done
+          test "$(cd "$RUNNER_TEMP/format/cut-before-its-header" && ls -- *.opened *.stopped *.failed 2> /dev/null)" = "zip.stopped"
           test "$(cd "$RUNNER_TEMP/format/whole" && ls -- *.opened *.stopped 2> /dev/null | tr '\n' ' ')" = "zip.opened zip64-entries.opened "
           test "$(cd "$RUNNER_TEMP/format/one-volume-of-several" && ls -- *.opened *.stopped *.failed 2> /dev/null)" = "zip.stopped"
         env:

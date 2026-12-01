@@ -3,38 +3,52 @@ set -eu
 
 databases="$(realpath -e -- "${1:-/var/lib/clamav}")"
 reviewed_bytecode_names=/usr/local/share/clamav-observer/reviewed-bytecode-names
-binds_every_name='{}'
+unreviewed_program='{}'
 
-unpacked="$(mktemp -d)"
+fail() {
+    echo "context-bound-signatures: $1" >&2
+    exit 1
+}
+
+[ -r "$reviewed_bytecode_names" ] || fail "cannot read $reviewed_bytecode_names"
+
+unpacked="$(mktemp -d)" || fail "cannot make a temporary directory"
+bound="$(mktemp)" || fail "cannot make a temporary file"
 for database in "$databases"/*.cvd "$databases"/*.cld; do
     [ -e "$database" ] || continue
-    (cd "$unpacked" && sigtool --unpack "$database" > /dev/null)
+    (cd "$unpacked" && sigtool --unpack "$database" > /dev/null) || fail "cannot unpack $database"
 done
 for loose in "$databases"/*.ldb "$databases"/*.ldu "$databases"/*.cbc; do
     [ -e "$loose" ] || continue
-    cp -- "$loose" "$unpacked/"
+    cp -- "$loose" "$unpacked/" || fail "cannot copy $loose"
 done
-cd "$unpacked"
 
-is_bound_to_context() {
-    awk -F';' '$2 ~ /(^|,)(Container|Intermediates):/ { found = 1 } END { exit !found }'
-}
+for logical in "$unpacked"/*.ldb "$unpacked"/*.ldu; do
+    [ -e "$logical" ] || continue
+    awk -F';' '$2 ~ /(^|,)(Container|Intermediates):/ { print $1 }' "$logical" >> "$bound" \
+        || fail "cannot read $logical"
+done
 
-names_a_reviewed_program_reports() {
-    awk -F'\t' -v program="$1" '$1 == program { print $2; found = 1 } END { exit !found }' "$reviewed_bytecode_names"
-}
+for bytecode in "$unpacked"/*.cbc; do
+    [ -e "$bytecode" ] || continue
+    trigger="$(sed -n 2p "$bytecode")" || fail "cannot read $bytecode"
+    case "$(printf '%s\n' "$trigger" | awk -F';' '{ print ($2 ~ /(^|,)(Container|Intermediates):/) ? "bound" : "unbound" }')" in
+        bound) ;;
+        unbound) continue ;;
+        *) fail "cannot read the trigger of $bytecode" ;;
+    esac
+    program="$(sha256sum < "$bytecode")" || fail "cannot hash $bytecode"
+    program="${program%% *}"
+    reviewed="$(awk -F'\t' -v program="$program" '$1 == program { print $2 }' "$reviewed_bytecode_names")" \
+        || fail "cannot read $reviewed_bytecode_names"
+    if [ -n "$reviewed" ]; then
+        printf '%s\n' "$reviewed" >> "$bound" || fail "cannot record $bytecode"
+    else
+        printf '%s\n' "$unreviewed_program" >> "$bound" || fail "cannot record $bytecode"
+    fi
+done
 
-{
-    for logical in ./*.ldb ./*.ldu; do
-        [ -e "$logical" ] || continue
-        awk -F';' '$2 ~ /(^|,)(Container|Intermediates):/ { print $1 }' "$logical"
-    done
-    for bytecode in ./*.cbc; do
-        [ -e "$bytecode" ] || continue
-        sed -n 2p "$bytecode" | is_bound_to_context || continue
-        program="$(sha256sum < "$bytecode" | cut -d ' ' -f 1)"
-        names_a_reviewed_program_reports "$program" || echo "$binds_every_name"
-    done
-} | sort -u
-cd /
-rm -rf "$unpacked"
+sorted="$(mktemp)" || fail "cannot make a temporary file"
+LC_ALL=C sort -u -- "$bound" > "$sorted" || fail "cannot sort the list"
+cat -- "$sorted" || fail "cannot print the list"
+rm -rf -- "$unpacked" "$bound" "$sorted"

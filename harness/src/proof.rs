@@ -69,7 +69,8 @@ impl Extractor {
     }
 }
 
-const BYTECODE_NAME_PLACEHOLDER: &str = "{}";
+const UNREVIEWED_PROGRAM: &str = "{}";
+const UNREVIEWED_PROGRAM_TEXT: &str = "the observer image holds a bytecode program bound to its container that no person has reviewed, so any name could be one it reports in its container's context, and nothing is proved on an object the reference never reaches until it is reviewed";
 const LIMIT_REACHED_PREFIX: &str = "Heuristics.Limits.Exceeded.";
 const OPENED_SUFFIX: &str = ".opened";
 const REFUSED_MEMBERS_SUFFIX: &str = ".failed";
@@ -181,6 +182,7 @@ pub enum Unconfirmed {
         reported: BTreeSet<String>,
     },
     ContextBoundSignaturesUnknown,
+    ContextBoundSignaturesUnreviewed,
 }
 
 #[derive(Debug, Default)]
@@ -765,12 +767,7 @@ impl LoneProofs {
     }
 
     fn is_bound_to_context(&self, signature: &str) -> bool {
-        self.context_bound.iter().any(
-            |bound| match bound.strip_suffix(BYTECODE_NAME_PLACEHOLDER) {
-                Some(bytecode_prefix) => signature.starts_with(bytecode_prefix),
-                None => signature == bound,
-            },
-        )
+        self.context_bound.contains(signature)
     }
 
     fn proof(&self, unreached: &LoneRequest<'_>) -> Proof {
@@ -797,6 +794,9 @@ impl LoneProofs {
         self.untrusted(ancestors)?;
         if self.context_bound.is_empty() {
             return Err(Unconfirmed::ContextBoundSignaturesUnknown);
+        }
+        if self.context_bound.contains(UNREVIEWED_PROGRAM) {
+            return Err(Unconfirmed::ContextBoundSignaturesUnreviewed);
         }
         let bound_to_context = self.is_bound_to_context(&detection.signature);
         let confirmed_in = self.scanned_alone(&chain, shown, detection, bound_to_context)?;
@@ -1307,6 +1307,7 @@ impl fmt::Display for Unconfirmed {
             Self::ContextBoundSignaturesUnknown => formatter.write_str(
                 "the observer image listed no signature bound to its container, so which signatures need their context is not known and nothing is proved alone",
             ),
+            Self::ContextBoundSignaturesUnreviewed => formatter.write_str(UNREVIEWED_PROGRAM_TEXT),
             Self::NotReportedInContext {
                 object,
                 scanned_in,
