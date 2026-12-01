@@ -171,23 +171,24 @@ jobs:
           grep --quiet "encrypted" "$RUNNER_TEMP/extracted/encrypted/zip.failed"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
-      - name: Keep only verified members when an extractor's file-size bound stops it
+      - name: Keep only verified members when an extractor's file-size bound, in KiB, stops it
         run: |
           mkdir -p "$RUNNER_TEMP/bounded-input" "$RUNNER_TEMP/bounded"
           chmod 777 "$RUNNER_TEMP/bounded-input" "$RUNNER_TEMP/bounded"
           python3 -I -c 'import os, sys, zipfile
           with zipfile.ZipFile(sys.argv[1], "w") as archive:
               archive.writestr("small.html", "<html>small</html>")
-              archive.writestr("large.bin", os.urandom(65536))' "$RUNNER_TEMP/bounded-input/bounded.zip"
+              archive.writestr("at-the-bound.bin", os.urandom(16384))
+              archive.writestr("large.bin", os.urandom(16385))' "$RUNNER_TEMP/bounded-input/bounded.zip"
           docker run --rm --network none \
             --volume "$RUNNER_TEMP/bounded-input:/input:ro" \
             --volume "$RUNNER_TEMP/bounded:/extracted" \
             --env INDEPENDENT_EXTRACT_LARGEST_FILE_KIB=16 \
             --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
             /input/bounded.zip /extracted/bounded
-          small="$(printf '<html>small</html>' | sha256sum | cut -d ' ' -f 1)"
-          test "$(find "$RUNNER_TEMP/bounded/bounded/zip" -type f -exec sha256sum {} + | cut -d ' ' -f 1)" = "$small"
+          test "$(find "$RUNNER_TEMP/bounded/bounded/zip" -type f | wc -l)" -eq 2
           grep --quiet "large.bin" "$RUNNER_TEMP/bounded/bounded/zip.failed"
+          if grep --quiet -e "small.html" -e "at-the-bound.bin" "$RUNNER_TEMP/bounded/bounded/zip.failed"; then exit 1; fi
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Refuse entry names that reach outside the extraction, collide, or remove its markers, so no entry is credited from elsewhere
@@ -239,6 +240,57 @@ jobs:
             test -f "$RUNNER_TEMP/hostile/$directory/extraction.finished"
           done
           test -z "$(find "$RUNNER_TEMP/hostile" -mindepth 1 -maxdepth 1 ! -name '[0-9]')"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Count every PDF qpdf opens as opened, credit an attachment only in a PDF that starts at its first byte, and refuse keys holding control characters
+        run: |
+          mkdir -p "$RUNNER_TEMP/pdf-input" "$RUNNER_TEMP/pdf-extracted"
+          chmod 777 "$RUNNER_TEMP/pdf-input" "$RUNNER_TEMP/pdf-extracted"
+          printf '<html>an entry</html>' > "$RUNNER_TEMP/pdf-input/entry.html"
+          python3 -I -c 'import sys
+          objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>"]
+          body = b"%PDF-1.7\n"
+          offsets = []
+          for number, content in enumerate(objects, 1):
+              offsets.append(len(body))
+              body += b"%d 0 obj\n%s\nendobj\n" % (number, content)
+          table = len(body)
+          body += b"xref\n0 4\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+          body += b"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % table
+          open(sys.argv[1] + "/page.pdf", "wb").write(body)' "$RUNNER_TEMP/pdf-input"
+          docker run --rm --network none --volume "$RUNNER_TEMP/pdf-input:/work" --workdir /work \
+            --entrypoint qpdf "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" --add-attachment entry.html -- page.pdf attached.pdf
+          docker run --rm --network none --volume "$RUNNER_TEMP/pdf-input:/work" --workdir /work \
+            --entrypoint sh "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" -c \
+            'qpdf --add-attachment entry.html --key="$(printf "entry.html -> 6,0\nentry.html")" -- page.pdf control-key.pdf'
+          python3 -I -c 'import re, sys
+          directory = sys.argv[1]
+          attached = open(directory + "/attached.pdf", "rb").read()
+          broken = re.sub(rb"startxref\n([0-9]+)", lambda found: b"startxref\n" + b"1" * len(found.group(1)), attached)
+          assert broken != attached
+          open(directory + "/broken-xref.pdf", "wb").write(broken)
+          open(directory + "/leading-junk.pdf", "wb").write(b"J" + attached)' "$RUNNER_TEMP/pdf-input"
+          if docker run --rm --network none --volume "$RUNNER_TEMP/pdf-input:/work:ro" --workdir /work \
+            --entrypoint qpdf "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" --list-attachments -- broken-xref.pdf; then exit 1; fi
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/pdf-input:/input:ro" \
+            --volume "$RUNNER_TEMP/pdf-extracted:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            /input/attached.pdf /extracted/attached /input/broken-xref.pdf /extracted/broken-xref \
+            /input/leading-junk.pdf /extracted/leading-junk /input/control-key.pdf /extracted/control-key
+          entry="$(sha256sum < "$RUNNER_TEMP/pdf-input/entry.html" | cut -d ' ' -f 1)"
+          for found in attached broken-xref; do
+            test "$(find "$RUNNER_TEMP/pdf-extracted/$found/pdf-attachments" -type f -exec sha256sum {} + | cut -d ' ' -f 1)" = "$entry"
+          done
+          for opened in attached broken-xref leading-junk control-key; do
+            test -f "$RUNNER_TEMP/pdf-extracted/$opened/pdf-attachments.opened"
+            test -f "$RUNNER_TEMP/pdf-extracted/$opened/extraction.finished"
+          done
+          for refused in leading-junk control-key; do
+            test -z "$(find "$RUNNER_TEMP/pdf-extracted/$refused/pdf-attachments" -type f)"
+          done
+          grep --quiet "pdf-does-not-start-at-its-first-byte.*entry.html" "$RUNNER_TEMP/pdf-extracted/leading-junk/pdf-attachments.failed"
+          grep --quiet "control-character-in-key" "$RUNNER_TEMP/pdf-extracted/control-key/pdf-attachments.failed"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Log in to the GitHub container registry

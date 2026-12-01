@@ -96,6 +96,7 @@ struct ReferenceStandIn {
     extractions: BTreeMap<Sha256, Vec<(Extractor, &'static [u8])>>,
     opened: BTreeSet<(Sha256, Extractor)>,
     refused_every_member: BTreeSet<Sha256>,
+    uncredited_attachments: BTreeSet<Sha256>,
     unfinished_extractions: BTreeSet<Sha256>,
     unreadable_extractions: BTreeSet<Sha256>,
     trusted: BTreeSet<Sha256>,
@@ -113,6 +114,7 @@ impl Default for ReferenceStandIn {
             extractions: BTreeMap::new(),
             opened: BTreeSet::new(),
             refused_every_member: BTreeSet::new(),
+            uncredited_attachments: BTreeSet::new(),
             unfinished_extractions: BTreeSet::new(),
             unreadable_extractions: BTreeSet::new(),
             trusted: BTreeSet::new(),
@@ -160,6 +162,13 @@ impl ReferenceStandIn {
 
     fn listing_members_and_refusing_them_all(mut self, content: &[u8]) -> Self {
         self.refused_every_member.insert(content_of(content));
+        self
+    }
+
+    fn listing_attachments_and_crediting_none(mut self, content: &[u8]) -> Self {
+        self.opened
+            .insert((content_of(content), Extractor::PdfAttachments));
+        self.uncredited_attachments.insert(content_of(content));
         self
     }
 
@@ -382,6 +391,13 @@ impl ProofReference for ReferenceStandIn {
                     fs::write(
                         members.join("zip.failed"),
                         b"1\tunsafe-name\t../zip.opened\n",
+                    )
+                    .unwrap();
+                }
+                if self.uncredited_attachments.contains(&content) {
+                    fs::write(
+                        members.join("pdf-attachments.failed"),
+                        b"1\tpdf-does-not-start-at-its-first-byte\tentry.html\n",
                     )
                     .unwrap();
                 }
@@ -1488,6 +1504,32 @@ fn a_container_whose_extractor_refused_every_member_was_opened_and_is_evidence_a
         )
         .extracting_with(Extractor::Zip64Entries, ARCHIVE, &[VERIFIED_ENTRY])
         .listing_members_and_refusing_them_all(VERIFIED_ENTRY);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::NotAmongExtractedMembers {
+            container: content_of(VERIFIED_ENTRY),
+            object: content_of(MEMBER),
+        })
+    );
+    assert!(no_detection_passes(
+        &judged_with_an_admission_and_a_decision(&request, proof)
+    ));
+}
+
+#[test]
+fn a_decision_never_passes_a_detection_under_a_pdf_qpdf_opened_without_crediting_its_attachment() {
+    let scratch = Scratch::new("pdf-opened-attachment-uncredited");
+    let request = scratch.request(ARCHIVE, &[VERIFIED_ENTRY, MEMBER], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ARCHIVE,
+            sees(Verdict::NothingFound, &[(ARCHIVE, None, &[])]),
+        )
+        .extracting_with(Extractor::Zip64Entries, ARCHIVE, &[VERIFIED_ENTRY])
+        .listing_attachments_and_crediting_none(VERIFIED_ENTRY);
 
     let proof = proof_of(&scratch, &request, &reference);
 

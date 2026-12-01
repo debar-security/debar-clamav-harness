@@ -2,13 +2,24 @@
 set -u
 
 seconds_per_object=600
-largest_extracted_file_kib="${INDEPENDENT_EXTRACT_LARGEST_FILE_KIB:-4194304}"
+largest_extracted_file_kib="${INDEPENDENT_EXTRACT_LARGEST_FILE_KIB:-2097152}"
 unmatchable_password='-pindependent-extract:no-entry-is-ever-decrypted:7f3c9a1e5b2d4086'
 
 if [ $# -lt 2 ] || [ $(($# % 2)) -ne 0 ]; then
     echo "usage: independent-extract OBJECT DIRECTORY [OBJECT DIRECTORY]..." >&2
     exit 2
 fi
+
+case "$largest_extracted_file_kib" in
+    "" | *[!0-9]*)
+        echo "independent-extract: INDEPENDENT_EXTRACT_LARGEST_FILE_KIB must be a number of KiB" >&2
+        exit 2
+        ;;
+esac
+
+bound_each_file_written() {
+    ulimit -f $((largest_extracted_file_kib * 2))
+}
 
 zip_listing() {
     timeout --kill-after=10 "$seconds_per_object" \
@@ -121,7 +132,7 @@ extract_zip() {
     zip_starts_at_its_first_byte "$listing" "$1" && verifies_zip64_entries=yes
     (
         cd "$work" || exit 1
-        ulimit -f "$largest_extracted_file_kib"
+        bound_each_file_written
         timeout --kill-after=10 "$seconds_per_object" \
             7z x -tzip -y "$unmatchable_password" -bso0 -bse0 -bsp0 -o"$work" -- "$archive" < /dev/null
     )
@@ -153,20 +164,58 @@ extract_zip() {
     rm -rf -- "$private"
 }
 
+pdf_attachment_keys() {
+    printf '%s\n' "$1" | LC_ALL=C awk '
+        /^  "attachments": \{$/ { listing = 1; next }
+        !listing { next }
+        /^  [^ ]/ { exit }
+        /^    "/ && /": \{$/ {
+            number++
+            key = substr($0, 6, length($0) - 9)
+            if (key ~ /\\[bfnrt]/ || key ~ /\\u00[01][0-9A-Fa-f]/ || key ~ /\\u007[Ff]/) refusal = "control-character-in-key"
+            else if (key ~ /[\\]/ || key ~ /[^ -~]/) refusal = "unsafe-key"
+            else refusal = "-"
+            printf "%d\t%s\t%s\n", number, refusal, key
+        }
+    '
+}
+
+pdf_starts_at_its_first_byte() {
+    [ "$(head -c 5 -- "$1")" = "%PDF-" ]
+}
+
 extract_pdf_attachments() {
-    mkdir -p "$2/pdf-attachments"
-    [ "$(head -c 5 -- "$1")" = "%PDF-" ] || return 0
-    keys="$(timeout --kill-after=10 "$seconds_per_object" qpdf --list-attachments -- "$1" 2>/dev/null)" || return 0
-    : > "$2/pdf-attachments.opened"
-    number=0
-    printf '%s\n' "$keys" | sed -n 's/^\([^ ].*\) -> [0-9][0-9]*,[0-9][0-9]*$/\1/p' | while IFS= read -r key; do
-        number=$((number + 1))
-        (
-            ulimit -f "$largest_extracted_file_kib"
+    mkdir -p "$2/pdf-attachments" || exit 1
+    listing="$(timeout --kill-after=10 "$seconds_per_object" \
+        qpdf --warning-exit-0 --json --json-key=attachments -- "$1" < /dev/null 2> /dev/null)" || return 0
+    private="$(realpath -e -- "$(mktemp -d)")" || exit 1
+    mkdir "$private/pdf-attachments" || exit 1
+    : > "$private/pdf-attachments.failed" || exit 1
+    credits_attachments=no
+    pdf_starts_at_its_first_byte "$1" && credits_attachments=yes
+    pdf_attachment_keys "$listing" > "$private/pdf-attachment-keys" || exit 1
+    while IFS="$(printf '\t')" read -r number refusal key; do
+        if [ "$refusal" = "-" ] && [ "$credits_attachments" = no ]; then
+            refusal="pdf-does-not-start-at-its-first-byte"
+        fi
+        if [ "$refusal" != "-" ]; then
+            printf '%s\t%s\t%s\n' "$number" "$refusal" "$key" >> "$private/pdf-attachments.failed" || exit 1
+            continue
+        fi
+        if ! (
+            bound_each_file_written
             timeout --kill-after=10 "$seconds_per_object" \
-                qpdf --show-attachment="$key" -- "$1" > "$2/pdf-attachments/$number"
-        ) || rm -f "$2/pdf-attachments/$number"
-    done
+                qpdf --warning-exit-0 --show-attachment="$key" -- "$1" < /dev/null 2> /dev/null > "$private/pdf-attachments/$number"
+        ); then
+            rm -f -- "$private/pdf-attachments/$number" || exit 1
+            printf '%s\t%s\t%s\n' "$number" "not-extracted" "$key" >> "$private/pdf-attachments.failed" || exit 1
+        fi
+    done < "$private/pdf-attachment-keys"
+    rmdir -- "$2/pdf-attachments" || exit 1
+    mv -- "$private/pdf-attachments" "$2/pdf-attachments" || exit 1
+    mv -- "$private/pdf-attachments.failed" "$2/pdf-attachments.failed" || exit 1
+    : > "$2/pdf-attachments.opened" || exit 1
+    rm -rf -- "$private"
 }
 
 while [ $# -ge 2 ]; do
