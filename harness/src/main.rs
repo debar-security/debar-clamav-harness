@@ -28,7 +28,8 @@ reference reports for the input with all-match, of a class the reference reporte
 it. The default, every, scans with all-match only, and compares each object's detections as
 a set. harness compare judges a report made without all-match that way when
 --reference-every-match names the reference's report of the same input with all-match. It
-takes no scan options, so it judges every limit Debar's report names as one no run set. With --manifest, the builder's
+takes no scan options, so it judges every limit Debar's report names as one no run set: a
+difference unless the reference's reports name it or carry its matching limit alert. With --manifest, the builder's
 manifest of the inputs, it also counts how many inputs each scanner detected under the
 signature the input was built for. --scan-options gives both scanners the same settings, as
 one argument of space-separated words: --max-files N, --max-scan-size N, --max-file-size N

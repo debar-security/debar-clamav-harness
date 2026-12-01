@@ -70,7 +70,7 @@ harness compare --reference REPORT --debar REPORT [--known-differences FILE]
                 [--reference-every-match REPORT]
 ```
 
-Compares two reports already written. With `--reference-every-match`, the reference's report of the same input with all-match, the two reports are judged as made without all-match. It takes no scan options, so it judges as a run that sets no limit: every limit Debar's report names, and the reference's does not, is a difference.
+Compares two reports already written. With `--reference-every-match`, the reference's report of the same input with all-match, the two reports are judged as made without all-match. It takes no scan options, so it judges as a run that sets no limit: every limit Debar's report names is a difference unless the reference's reports name it or carry its matching alert, such as `Heuristics.Limits.Exceeded.MaxFiles` for `files`.
 
 Both commands print the new differences, the known ones and the known ones that no longer occur, each with the line that names it in the known differences. They exit 0 when every difference is known, 1 when a new difference was found, and 2 when the comparison could not be made.
 
