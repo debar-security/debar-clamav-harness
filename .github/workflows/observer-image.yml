@@ -84,6 +84,7 @@ jobs:
           docker run --rm --network none --entrypoint /usr/local/bin/context-bound-signatures \
             "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" > "$RUNNER_TEMP/context-bound.txt"
           test -s "$RUNNER_TEMP/context-bound.txt"
+          grep --quiet '^BC\.' "$RUNNER_TEMP/context-bound.txt"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Extract a ZIP64 entry and a file attached inside a PDF independently, as a proof does
@@ -107,6 +108,23 @@ jobs:
           for found in zip64 pdf; do
             find "$RUNNER_TEMP/extracted/$found" -type f -exec sha256sum {} + | grep --quiet "^$entry "
           done
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Keep nothing an extractor wrote when its file-size bound stops it
+        run: |
+          mkdir -p "$RUNNER_TEMP/bounded-input" "$RUNNER_TEMP/bounded"
+          chmod 777 "$RUNNER_TEMP/bounded-input" "$RUNNER_TEMP/bounded"
+          python3 -I -c 'import os, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1], "w") as archive:
+              archive.writestr("large.bin", os.urandom(65536))
+              archive.writestr("small.html", "<html>small</html>")' "$RUNNER_TEMP/bounded-input/bounded.zip"
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/bounded-input:/input:ro" \
+            --volume "$RUNNER_TEMP/bounded:/extracted" \
+            --env INDEPENDENT_EXTRACT_LARGEST_FILE_KIB=16 \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            /input/bounded.zip /extracted/bounded
+          test -z "$(find "$RUNNER_TEMP/bounded" -type f)"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Log in to the GitHub container registry

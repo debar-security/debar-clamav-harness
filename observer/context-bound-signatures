@@ -7,9 +7,15 @@ for database in /var/lib/clamav/*.cvd /var/lib/clamav/*.cld; do
     [ -e "$database" ] || continue
     sigtool --unpack "$database" > /dev/null
 done
-for logical in ./*.ldb ./*.ldu; do
-    [ -e "$logical" ] || continue
-    awk -F';' '$2 ~ /(^|,)(Container|Intermediates):/ { print $1 }' "$logical"
-done | sort -u
+{
+    for logical in ./*.ldb ./*.ldu; do
+        [ -e "$logical" ] || continue
+        cat "$logical"
+    done
+    for bytecode in ./*.cbc; do
+        [ -e "$bytecode" ] || continue
+        sed -n 2p "$bytecode"
+    done
+} | awk -F';' '$2 ~ /(^|,)(Container|Intermediates):/ { print $1 }' | sort -u
 cd /
 rm -rf "$unpacked"

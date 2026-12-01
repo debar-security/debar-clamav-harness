@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 
 use harness::comparison::compare_first_match;
 use harness::difference::{Difference, DifferenceKind, ObjectPath};
-use harness::proof::{AddedDetection, Confirmation, Proof, Proofs, Unconfirmed};
+use harness::proof::{
+    AddedDetection, Confirmation, ExtractedLink, Extractor, Proof, Proofs, Unconfirmed,
+};
 use harness::ratchet::{
     AdditionFailure, Additions, Decision, DifferenceListError, FailingAddition, KnownDifferences,
     PassingAddition, PassingGround, judge,
@@ -202,7 +204,7 @@ fn a_persons_decision_passes_one_unconfirmed_detection_under_an_admitted_kind_of
     let judgement = judge(
         &KnownDifferences::default(),
         &listed,
-        &Proofs::default(),
+        &unextracted_below(&[(1, 7), (2, 7)], "Html.Big"),
         &inputs(&[1, 2]),
         vec![
             zip64_entry(1, 7),
@@ -225,11 +227,11 @@ fn a_persons_decision_passes_one_unconfirmed_detection_under_an_admitted_kind_of
         [
             failing(
                 added_below(1, 7, "Html.Big"),
-                AdditionFailure::NotConfirmed(Unconfirmed::NoProofScan)
+                AdditionFailure::NotConfirmed(not_extracted(1, 7))
             ),
             failing(
                 added_below(2, 7, "Html.Big"),
-                AdditionFailure::NotConfirmed(Unconfirmed::NoProofScan)
+                AdditionFailure::NotConfirmed(not_extracted(2, 7))
             ),
         ]
     );
@@ -270,6 +272,7 @@ fn a_detection_proved_by_independent_extraction_passes_only_under_an_admitted_ki
         Proof::Confirmed(Confirmation::ExtractedAndScanned {
             object: sha(7),
             scanned_in: sha(7),
+            links: vec![link_to(7, Extractor::Zip)],
         }),
     )]
     .into_iter()
@@ -323,7 +326,191 @@ fn zip64_entry(input: u8, object: u8) -> Difference {
 }
 
 fn zip64_admission() -> String {
-    format!(r#"{{"kind":"object_only_in_debar","type":"CL_TYPE_HTML",{ZIP64_CAUSE}}}"#)
+    format!(
+        r#"{{"kind":"object_only_in_debar","type":"CL_TYPE_HTML",{ZIP64_CAUSE},"extractor":"zip"}}"#
+    )
+}
+
+fn link_to(object: u8, extractor: Extractor) -> ExtractedLink {
+    ExtractedLink {
+        debar_path: ObjectPath(vec![sha(object)]),
+        extractors: BTreeSet::from([extractor]),
+    }
+}
+
+fn not_extracted(input: u8, object: u8) -> Unconfirmed {
+    Unconfirmed::NotIndependentlyExtracted {
+        container: sha(input),
+        object: sha(object),
+    }
+}
+
+fn unextracted_below(detections: &[(u8, u8)], signature: &str) -> Proofs {
+    detections
+        .iter()
+        .map(|(input, object)| {
+            (
+                AddedDetection {
+                    input: sha(*input),
+                    debar_path: ObjectPath(vec![sha(*object)]),
+                    signature: signature.to_owned(),
+                },
+                Proof::NotConfirmed(not_extracted(*input, *object)),
+            )
+        })
+        .collect()
+}
+
+fn proved_below(input: u8, object: u8, signature: &str, proof: Proof) -> Proofs {
+    [(
+        AddedDetection {
+            input: sha(input),
+            debar_path: ObjectPath(vec![sha(object)]),
+            signature: signature.to_owned(),
+        },
+        proof,
+    )]
+    .into_iter()
+    .collect()
+}
+
+#[test]
+fn a_persons_decision_never_overrides_a_reference_that_ran_and_did_not_make_the_detection() {
+    let contradictions = [
+        Unconfirmed::NoProofScan,
+        Unconfirmed::InputTrusted { input: sha(1) },
+        Unconfirmed::NotReportedInWholeInput {
+            object: sha(7),
+            reported: BTreeSet::new(),
+        },
+        Unconfirmed::ExportedContentDiffers {
+            object: sha(7),
+            exported: sha(8),
+        },
+        Unconfirmed::AncestorTrusted { ancestor: sha(1) },
+        Unconfirmed::TrustNotShown { ancestor: sha(1) },
+        Unconfirmed::NeedsItsContext {
+            object: sha(7),
+            signature: "Html.Big".to_owned(),
+        },
+        Unconfirmed::NotReportedAlone {
+            object: sha(7),
+            reported: BTreeSet::new(),
+        },
+        Unconfirmed::NotReportedInContext {
+            object: sha(7),
+            scanned_in: sha(1),
+            reported: BTreeSet::new(),
+        },
+        Unconfirmed::ContextBoundSignaturesUnknown,
+    ];
+    let listed = additions(&format!(
+        "{}\n{}",
+        zip64_admission(),
+        decided_line(&added_below(1, 7, "Html.Big"))
+    ));
+
+    for contradiction in contradictions {
+        let judgement = judge(
+            &KnownDifferences::default(),
+            &listed,
+            &proved_below(1, 7, "Html.Big", Proof::NotConfirmed(contradiction.clone())),
+            &inputs(&[1]),
+            vec![zip64_entry(1, 7), added_below(1, 7, "Html.Big")],
+        );
+
+        assert_eq!(
+            judgement.additions.failing,
+            [failing(
+                added_below(1, 7, "Html.Big"),
+                AdditionFailure::NotConfirmed(contradiction)
+            )]
+        );
+        assert!(judgement.fails());
+    }
+}
+
+#[test]
+fn a_persons_decision_passes_a_detection_debar_did_not_export_under_an_admitted_kind() {
+    let listed = additions(&format!(
+        "{}\n{}",
+        zip64_admission(),
+        decided_line(&added_below(1, 7, "Html.Big"))
+    ));
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &listed,
+        &proved_below(
+            1,
+            7,
+            "Html.Big",
+            Proof::NotConfirmed(Unconfirmed::ObjectNotExported { object: sha(7) }),
+        ),
+        &inputs(&[1]),
+        vec![zip64_entry(1, 7), added_below(1, 7, "Html.Big")],
+    );
+
+    assert!(!judgement.fails());
+}
+
+#[test]
+fn a_lone_proof_passes_only_when_the_extractor_of_the_admitted_kind_found_the_object() {
+    let pdf_attachment_admission = r#"{"kind":"object_only_in_debar","type":"CL_TYPE_HTML","cause":"The reference does not extract a file attached inside a PDF","extractor":"pdf-attachments"}"#;
+    let without_extractor =
+        format!(r#"{{"kind":"object_only_in_debar","type":"CL_TYPE_HTML",{ZIP64_CAUSE}}}"#);
+    let found_by_zip = proved_below(
+        1,
+        7,
+        "Html.Big",
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: sha(7),
+            scanned_in: sha(7),
+            links: vec![link_to(7, Extractor::Zip)],
+        }),
+    );
+    let differences = vec![zip64_entry(1, 7), added_below(1, 7, "Html.Big")];
+
+    for admission in [pdf_attachment_admission, without_extractor.as_str()] {
+        let judgement = judge(
+            &KnownDifferences::default(),
+            &additions(admission),
+            &found_by_zip,
+            &inputs(&[1]),
+            differences.clone(),
+        );
+
+        assert_eq!(
+            judgement.additions.failing,
+            [failing(
+                added_below(1, 7, "Html.Big"),
+                AdditionFailure::NotExtractedByItsAdmittedExtractor {
+                    debar_path: ObjectPath(vec![sha(7)]),
+                    extractors: BTreeSet::from([Extractor::Zip]),
+                }
+            )]
+        );
+    }
+    let zip = judge(
+        &KnownDifferences::default(),
+        &additions(&zip64_admission()),
+        &found_by_zip,
+        &inputs(&[1]),
+        differences,
+    );
+    assert!(!zip.fails());
+}
+
+#[test]
+fn an_admitted_kind_names_an_extractor_the_observer_image_holds() {
+    let line = format!(
+        r#"{{"kind":"object_only_in_debar","type":"CL_TYPE_HTML",{ZIP64_CAUSE},"extractor":"unrar"}}"#
+    );
+
+    assert!(matches!(
+        Additions::read(line.as_bytes()),
+        Err(DifferenceListError::Malformed { line: 1, .. })
+    ));
 }
 
 fn first_match_report(names_by_object: &[(u8, Option<u64>, &[&str])]) -> Report {

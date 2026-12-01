@@ -155,6 +155,16 @@ fn failure_text(failure: &AdditionFailure) -> String {
         AdditionFailure::NotListed => {
             "no line of the additions admits this kind of object with its cause".to_owned()
         }
+        AdditionFailure::NotExtractedByItsAdmittedExtractor {
+            debar_path,
+            extractors,
+        } => {
+            let found_by: Vec<&str> = extractors.iter().map(|extractor| extractor.name()).collect();
+            format!(
+                "proved alone, but the object at {debar_path} was found by {}, and no admitted kind of object only Debar reached that names that extractor covers it",
+                found_by.join(" and ")
+            )
+        }
         AdditionFailure::NoPassingDetectionOfItsClass => {
             "no passing detection only Debar makes on this input is of the class this verdict reports".to_owned()
         }

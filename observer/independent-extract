@@ -2,7 +2,7 @@
 set -u
 
 seconds_per_object=600
-largest_extracted_file_kib=4194304
+largest_extracted_file_kib="${INDEPENDENT_EXTRACT_LARGEST_FILE_KIB:-4194304}"
 
 if [ $# -lt 2 ] || [ $(($# % 2)) -ne 0 ]; then
     echo "usage: independent-extract OBJECT DIRECTORY [OBJECT DIRECTORY]..." >&2
@@ -15,7 +15,7 @@ extract_zip() {
         ulimit -f "$largest_extracted_file_kib"
         timeout --kill-after=10 "$seconds_per_object" \
             7z x -tzip -y -p- -bso0 -bse0 -bsp0 -o"$2/zip" -- "$1"
-    ) || true
+    ) || rm -rf "$2/zip"
 }
 
 extract_pdf_attachments() {

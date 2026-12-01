@@ -6,7 +6,9 @@ use harness_report::Sha256;
 use serde_json::{Map, Value};
 
 use crate::difference::{DetectionClass, Difference, DifferenceKind, ObjectPath};
-use crate::proof::{AddedDetection, Confirmation, Proof, Proofs, Unconfirmed};
+use crate::proof::{
+    AddedDetection, Confirmation, ExtractedLink, Extractor, Proof, Proofs, Unconfirmed,
+};
 
 const INPUT_FIELD: &str = "input";
 const KIND_FIELD: &str = "kind";
@@ -14,6 +16,7 @@ const GAP_FIELD: &str = "gap";
 const CAUSE_FIELD: &str = "cause";
 const DECISION_FIELD: &str = "decision";
 const EVIDENCE_FIELD: &str = "evidence";
+const EXTRACTOR_FIELD: &str = "extractor";
 const OBJECT_ONLY_IN_DEBAR: &str = "object_only_in_debar";
 const DETECTIONS_ONLY_IN_DEBAR: [&str; 3] = [
     "detection_only_in_debar",
@@ -26,8 +29,20 @@ pub struct KnownDifferences(DifferenceList<Option<String>>);
 
 #[derive(Debug, Default)]
 pub struct Additions {
-    admitted_kinds: DifferenceList<String>,
+    admitted_kinds: DifferenceList<Admission>,
     decided_detections: DifferenceList<Decision>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Admission {
+    pub cause: String,
+    pub extractor: Option<Extractor>,
+}
+
+struct AdmittedObject {
+    input: Sha256,
+    debar_path: ObjectPath,
+    extractor: Option<Extractor>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,7 +83,7 @@ pub struct AdditionsJudgement {
     pub failing: Vec<FailingAddition>,
     pub passing: Vec<PassingAddition>,
     pub no_longer_occurring: Vec<Difference>,
-    pub rules_not_used: Vec<Rule<String>>,
+    pub rules_not_used: Vec<Rule<Admission>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -83,6 +98,10 @@ pub enum AdditionFailure {
     NotUnderAnAdmittedKind,
     NotListed,
     NoPassingDetectionOfItsClass,
+    NotExtractedByItsAdmittedExtractor {
+        debar_path: ObjectPath,
+        extractors: BTreeSet<Extractor>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -151,30 +170,27 @@ fn judge_additions(
         }
     }
     let objects = additions.admitted_kinds.sort(inputs_compared, objects);
-    let admitted: Vec<(Sha256, ObjectPath)> = objects
+    let admitted: Vec<AdmittedObject> = objects
         .covered
         .iter()
-        .filter_map(|(difference, _)| match &difference.kind {
-            DifferenceKind::ObjectOnlyInDebar { debar_path, .. } => {
-                Some((difference.input, debar_path.clone()))
-            }
+        .filter_map(|(difference, admission)| match &difference.kind {
+            DifferenceKind::ObjectOnlyInDebar { debar_path, .. } => Some(AdmittedObject {
+                input: difference.input,
+                debar_path: debar_path.clone(),
+                extractor: admission.extractor,
+            }),
             _ => None,
         })
         .collect();
-    let under_admitted_kind = |detection: &AddedDetection| {
-        admitted.iter().any(|(input, debar_path)| {
-            *input == detection.input && detection.debar_path.is_within(debar_path)
-        })
-    };
     judgement
         .passing
         .extend(
             objects
                 .covered
                 .into_iter()
-                .map(|(difference, cause)| PassingAddition {
+                .map(|(difference, admission)| PassingAddition {
                     difference,
-                    ground: PassingGround::Cause(cause),
+                    ground: PassingGround::Cause(admission.cause),
                 }),
         );
     judgement.failing.extend(
@@ -191,7 +207,7 @@ fn judge_additions(
         proofs,
         inputs_compared,
         detections,
-        &under_admitted_kind,
+        &admitted,
         &mut judgement,
     );
     for verdict in verdicts {
@@ -217,29 +233,22 @@ fn judge_detections(
     proofs: &Proofs,
     inputs_compared: &BTreeSet<Sha256>,
     detections: Vec<(Difference, AddedDetection)>,
-    under_admitted_kind: &dyn Fn(&AddedDetection) -> bool,
+    admitted: &[AdmittedObject],
     judgement: &mut AdditionsJudgement,
 ) -> Vec<Difference> {
     let mut unconfirmed = Vec::new();
     for (difference, detection) in detections {
         match proofs.of(&detection) {
-            Proof::Confirmed(confirmation @ Confirmation::InWholeInput { .. }) => {
-                judgement.passing.push(PassingAddition {
-                    difference,
-                    ground: PassingGround::ConfirmedByReference(confirmation),
-                });
-            }
-            Proof::Confirmed(confirmation @ Confirmation::ExtractedAndScanned { .. }) => {
-                if under_admitted_kind(&detection) {
-                    judgement.passing.push(PassingAddition {
+            Proof::Confirmed(confirmation) => {
+                match confirmation_failure(admitted, &detection, &confirmation) {
+                    None => judgement.passing.push(PassingAddition {
                         difference,
                         ground: PassingGround::ConfirmedByReference(confirmation),
-                    });
-                } else {
-                    judgement.failing.push(FailingAddition {
+                    }),
+                    Some(failure) => judgement.failing.push(FailingAddition {
                         difference,
-                        failure: AdditionFailure::NotUnderAnAdmittedKind,
-                    });
+                        failure,
+                    }),
                 }
             }
             Proof::NotConfirmed(reason) => unconfirmed.push((difference, detection, reason)),
@@ -259,7 +268,10 @@ fn judge_detections(
             .position(|(decided, _)| *decided == difference)
             .map(|position| decisions.remove(position).1);
         match decision {
-            Some(decision) if under_admitted_kind(&detection) => {
+            Some(decision)
+                if under_admitted_kind(admitted, &detection)
+                    && no_independent_check_reaches(&reason) =>
+            {
                 judgement.passing.push(PassingAddition {
                     difference,
                     ground: PassingGround::Decided(decision),
@@ -272,6 +284,70 @@ fn judge_detections(
         }
     }
     decided.no_longer_occurring
+}
+
+fn confirmation_failure(
+    admitted: &[AdmittedObject],
+    detection: &AddedDetection,
+    confirmation: &Confirmation,
+) -> Option<AdditionFailure> {
+    match confirmation {
+        Confirmation::InWholeInput { .. } => None,
+        Confirmation::ExtractedAndScanned { links, .. } => {
+            if under_admitted_kind(admitted, detection) {
+                extracted_by_admitted_extractors(admitted, detection.input, links).err()
+            } else {
+                Some(AdditionFailure::NotUnderAnAdmittedKind)
+            }
+        }
+    }
+}
+
+fn under_admitted_kind(admitted: &[AdmittedObject], detection: &AddedDetection) -> bool {
+    admitted.iter().any(|object| {
+        object.input == detection.input && detection.debar_path.is_within(&object.debar_path)
+    })
+}
+
+fn extracted_by_admitted_extractors(
+    admitted: &[AdmittedObject],
+    input: Sha256,
+    links: &[ExtractedLink],
+) -> Result<(), AdditionFailure> {
+    for link in links {
+        let found_by_admitted_extractor = admitted.iter().any(|object| {
+            object.input == input
+                && object.debar_path == link.debar_path
+                && object
+                    .extractor
+                    .is_some_and(|extractor| link.extractors.contains(&extractor))
+        });
+        if !found_by_admitted_extractor {
+            return Err(AdditionFailure::NotExtractedByItsAdmittedExtractor {
+                debar_path: link.debar_path.clone(),
+                extractors: link.extractors.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn no_independent_check_reaches(reason: &Unconfirmed) -> bool {
+    match reason {
+        Unconfirmed::NotIndependentlyExtracted { .. } | Unconfirmed::ObjectNotExported { .. } => {
+            true
+        }
+        Unconfirmed::NoProofScan
+        | Unconfirmed::InputTrusted { .. }
+        | Unconfirmed::NotReportedInWholeInput { .. }
+        | Unconfirmed::ExportedContentDiffers { .. }
+        | Unconfirmed::AncestorTrusted { .. }
+        | Unconfirmed::TrustNotShown { .. }
+        | Unconfirmed::NeedsItsContext { .. }
+        | Unconfirmed::NotReportedAlone { .. }
+        | Unconfirmed::NotReportedInContext { .. }
+        | Unconfirmed::ContextBoundSignaturesUnknown => false,
+    }
 }
 
 fn verdict_ground(verdict: &Difference, passing: &[PassingAddition]) -> Option<PassingGround> {
@@ -348,7 +424,10 @@ impl Additions {
                             "every admitted kind of object only Debar reached names its cause, as a sentence of text",
                         )
                     })?;
-                    additions.admitted_kinds.add(line, fields, cause)?;
+                    let extractor = admitted_extractor(line, &mut fields)?;
+                    additions
+                        .admitted_kinds
+                        .add(line, fields, Admission { cause, extractor })?;
                 }
                 Some(kind) if DETECTIONS_ONLY_IN_DEBAR.contains(&kind) => {
                     let decision = decision(line, &mut fields)?;
@@ -375,6 +454,25 @@ impl Additions {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.admitted_kinds.is_empty() && self.decided_detections.is_empty()
+    }
+}
+
+fn admitted_extractor(
+    line: usize,
+    fields: &mut Map<String, Value>,
+) -> Result<Option<Extractor>, DifferenceListError> {
+    match fields.remove(EXTRACTOR_FIELD) {
+        None => Ok(None),
+        Some(Value::String(name)) => Extractor::named(&name).map(Some).ok_or_else(|| {
+            malformed(
+                line,
+                "an admitted kind names the independent extractor that finds its objects, one of zip and pdf-attachments",
+            )
+        }),
+        Some(_) => Err(malformed(
+            line,
+            "the extractor an admitted kind names is a word of text",
+        )),
     }
 }
 
