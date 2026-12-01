@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use harness::difference::{Difference, DifferenceKind, ObjectPath};
 use harness::proof::Proofs;
 use harness::ratchet::{Additions, DifferenceListError, Judgement, KnownDifferences, judge};
-use harness_report::Sha256;
+use harness_report::{Limit, Sha256};
 
 fn sha(fill: u8) -> Sha256 {
     Sha256::from_digest([fill; 32])
@@ -208,4 +208,76 @@ fn a_gap_that_is_not_text_is_malformed() {
         KnownDifferences::read(r#"{"kind":"type_differs","gap":3}"#.as_bytes()),
         Err(DifferenceListError::Malformed { line: 1, .. })
     ));
+}
+
+fn limit_only_in_debar(input: u8, limit: Limit) -> Difference {
+    Difference {
+        input: sha(input),
+        kind: DifferenceKind::LimitOnlyInDebar { limit },
+    }
+}
+
+#[test]
+fn a_limit_only_debar_reached_is_judged_by_the_known_differences_not_as_an_addition() {
+    let unknown = judge_known(
+        &KnownDifferences::default(),
+        &inputs(&[1]),
+        vec![limit_only_in_debar(1, Limit::HeldBytes)],
+    );
+    assert_eq!(unknown.new, [limit_only_in_debar(1, Limit::HeldBytes)]);
+    assert_eq!(unknown.additions.failing.len(), 0);
+    assert!(unknown.fails());
+
+    let listed = judge_known(
+        &known(&[limit_only_in_debar(1, Limit::HeldBytes)]),
+        &inputs(&[1]),
+        vec![limit_only_in_debar(1, Limit::HeldBytes)],
+    );
+    assert_eq!(listed.new, Vec::<Difference>::new());
+    assert_eq!(listed.known, [limit_only_in_debar(1, Limit::HeldBytes)]);
+}
+
+#[test]
+fn a_known_difference_rule_can_name_a_limit() {
+    let rule = KnownDifferences::read(
+        r#"{"kind":"limit_only_in_debar","limit":"email-headers","gap":"Mail headers are capped differently"}"#
+            .as_bytes(),
+    )
+    .unwrap();
+    let judgement = judge_known(
+        &rule,
+        &inputs(&[1, 2]),
+        vec![
+            limit_only_in_debar(1, Limit::EmailHeaders),
+            limit_only_in_debar(2, Limit::Files),
+        ],
+    );
+    assert_eq!(
+        judgement.known,
+        [limit_only_in_debar(1, Limit::EmailHeaders)]
+    );
+    assert_eq!(judgement.new, [limit_only_in_debar(2, Limit::Files)]);
+}
+
+#[test]
+fn a_limit_rule_without_a_limit_is_refused() {
+    let read = KnownDifferences::read(r#"{"kind":"limit_only_in_debar"}"#.as_bytes());
+    assert!(matches!(
+        read,
+        Err(DifferenceListError::Malformed { line: 1, .. })
+    ));
+}
+
+#[test]
+fn a_limit_rule_naming_an_unknown_limit_is_refused() {
+    for line in [
+        r#"{"kind":"limit_only_in_debar","limit":"patience"}"#,
+        r#"{"kind":"limit_only_in_debar","limit":3}"#,
+    ] {
+        let read = KnownDifferences::read(line.as_bytes());
+        assert!(
+            matches!(read, Err(DifferenceListError::Malformed { line: 1, .. })),
+            "{line}"
+        );
+    }
 }

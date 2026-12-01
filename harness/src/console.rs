@@ -1,12 +1,13 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
-use harness_report::Sha256;
+use harness_report::{Limit, Sha256};
 
 use crate::clean::CleanJudgement;
-use crate::difference::{Difference, short_hash};
+use crate::difference::{Difference, DifferenceKind, short_hash};
+use crate::printable_name::printable;
 use crate::ratchet::{AdditionFailure, AdditionsJudgement, Judgement, PassingGround};
-use crate::run::{Judged, Outcome};
+use crate::run::{ComparedInput, Judged, Outcome};
 
 pub fn print_outcome(outcome: &Outcome, output: &mut impl Write) -> io::Result<()> {
     let names: BTreeMap<Sha256, &str> = outcome
@@ -40,6 +41,8 @@ fn print_clean(
         }
         writeln!(output)?;
     }
+    print_limits_only_debar_reached(outcome, output)?;
+    print_limits_not_judged(outcome, output)?;
     writeln!(
         output,
         "{} clean inputs compared: {} false positives.",
@@ -77,6 +80,7 @@ fn print_differences(
         }
         writeln!(output)?;
     }
+    print_limits_not_judged(outcome, output)?;
     print_additions(output, names, &judgement.additions)?;
     if let Some(built) = &outcome.built_inputs {
         writeln!(
@@ -191,7 +195,7 @@ fn ground_text(ground: &PassingGround) -> String {
 fn input_name(names: &BTreeMap<Sha256, &str>, input: &Sha256) -> String {
     names
         .get(input)
-        .map_or_else(|| short_hash(input), |name| (*name).to_owned())
+        .map_or_else(|| short_hash(input), |name| printable(name))
 }
 
 fn print_section(
@@ -206,6 +210,78 @@ fn print_section(
     writeln!(output, "{heading}")?;
     for difference in differences {
         print_difference(output, names, difference)?;
+    }
+    writeln!(output)
+}
+
+fn print_limits_only_debar_reached(outcome: &Outcome, output: &mut impl Write) -> io::Result<()> {
+    let inputs_by_limit = inputs_by_limit(outcome, |input| {
+        input
+            .differences
+            .iter()
+            .filter_map(|difference| match difference.kind {
+                DifferenceKind::LimitOnlyInDebar { limit } => Some(limit),
+                _ => None,
+            })
+            .collect()
+    });
+    print_inputs_by_limit(
+        output,
+        "Limits only Debar reached, not judged in a clean-file run:",
+        &inputs_by_limit,
+    )
+}
+
+fn print_limits_not_judged(outcome: &Outcome, output: &mut impl Write) -> io::Result<()> {
+    let unsaying = outcome
+        .compared
+        .iter()
+        .filter(|input| !input.debar_said_which_limits_it_reached)
+        .count();
+    if unsaying > 0 {
+        writeln!(
+            output,
+            "{unsaying} of {} Debar reports did not say which limits their scans reached, so they were not judged on limits.",
+            outcome.compared.len()
+        )?;
+        writeln!(output)?;
+    }
+    let inputs_by_limit = inputs_by_limit(outcome, |input| input.limits_left_to_the_run.clone());
+    print_inputs_by_limit(
+        output,
+        "Limits Debar reached that this run leaves unjudged: the run sets them, or does not alert on limits, or the reference spent its one shared limit alert on the input.",
+        &inputs_by_limit,
+    )
+}
+
+fn inputs_by_limit(
+    outcome: &Outcome,
+    limits_of: impl Fn(&ComparedInput) -> BTreeSet<Limit>,
+) -> BTreeMap<Limit, BTreeSet<&str>> {
+    let mut inputs_by_limit: BTreeMap<Limit, BTreeSet<&str>> = BTreeMap::new();
+    for input in &outcome.compared {
+        for limit in limits_of(input) {
+            inputs_by_limit
+                .entry(limit)
+                .or_default()
+                .insert(input.name.as_str());
+        }
+    }
+    inputs_by_limit
+}
+
+fn print_inputs_by_limit(
+    output: &mut impl Write,
+    heading: &str,
+    inputs_by_limit: &BTreeMap<Limit, BTreeSet<&str>>,
+) -> io::Result<()> {
+    if inputs_by_limit.is_empty() {
+        return Ok(());
+    }
+    writeln!(output, "{heading}")?;
+    for (limit, inputs) in inputs_by_limit {
+        let names: Vec<String> = inputs.iter().map(|name| printable(name)).collect();
+        writeln!(output, "  {limit}: {}", names.join(", "))?;
     }
     writeln!(output)
 }

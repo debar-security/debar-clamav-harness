@@ -1,8 +1,12 @@
 #![allow(clippy::unwrap_used)]
 
-use harness::comparison::{DifferentInputs, compare, compare_first_match};
+use std::collections::BTreeSet;
+
+use harness::comparison::{
+    DifferentInputs, RunLimits, compare, compare_first_match, limits_left_to_the_run,
+};
 use harness::difference::{Difference, DifferenceKind, ObjectPath};
-use harness_report::{DatabaseVersion, Object, ObjectId, Report, Scanner, Sha256, Verdict};
+use harness_report::{DatabaseVersion, Limit, Object, ObjectId, Report, Scanner, Sha256, Verdict};
 
 fn sha(fill: u8) -> Sha256 {
     Sha256::from_digest([fill; 32])
@@ -47,7 +51,7 @@ fn zip_with(children: Vec<Object>) -> Report {
 }
 
 fn kinds(reference: &Report, debar: &Report) -> Vec<DifferenceKind> {
-    compare(reference, debar)
+    compare(reference, debar, &alerting_run())
         .unwrap()
         .into_iter()
         .map(|difference| {
@@ -336,7 +340,7 @@ fn first_match_kinds(
     reference_every_match: &Report,
     debar: &Report,
 ) -> Vec<DifferenceKind> {
-    compare_first_match(reference, reference_every_match, debar)
+    compare_first_match(reference, reference_every_match, debar, &alerting_run())
         .unwrap()
         .into_iter()
         .map(|difference| difference.kind)
@@ -471,7 +475,7 @@ fn without_every_match_reports_of_another_input_cannot_be_the_allowed_names() {
         vec![object(0, None, 0, "CL_TYPE_ZIP", 9)],
     );
     assert_eq!(
-        compare_first_match(&reference, &other, &reference),
+        compare_first_match(&reference, &other, &reference, &alerting_run()),
         Err(DifferentInputs {
             reference: sha(1),
             debar: sha(9),
@@ -543,7 +547,7 @@ fn reports_of_different_inputs_cannot_be_compared() {
         vec![object(0, None, 0, "CL_TYPE_ZIP", 9)],
     );
     assert_eq!(
-        compare(&reference, &debar),
+        compare(&reference, &debar, &alerting_run()),
         Err(DifferentInputs {
             reference: sha(1),
             debar: sha(9),
@@ -636,5 +640,441 @@ fn without_every_match_each_debar_object_carrying_a_name_the_reference_never_rep
                 signature: "Evil.FalsePositive".to_owned(),
             },
         ]
+    );
+}
+
+fn alerting_run() -> RunLimits {
+    RunLimits {
+        set_by_the_run: BTreeSet::new(),
+        alerts_on_limits: true,
+    }
+}
+
+fn reaching(report: Report, limits: &[Limit]) -> Report {
+    report.with_limits_reached(limits.iter().copied().collect())
+}
+
+#[test]
+fn a_limit_only_debar_reached_is_a_difference_even_when_both_found_nothing() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::ScanTime]);
+    assert_eq!(
+        kinds(&reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::ScanTime
+        }]
+    );
+}
+
+#[test]
+fn a_limit_both_reports_name_is_no_difference() {
+    let reference = reaching(zip_with(vec![]), &[Limit::Recursion]);
+    let debar = reaching(zip_with(vec![]), &[Limit::Recursion, Limit::Files]);
+    assert_eq!(
+        kinds(&reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::Files
+        }]
+    );
+}
+
+#[test]
+fn a_debar_report_naming_no_limit_agrees_with_a_reference_report_that_does_not_say() {
+    assert_eq!(
+        kinds(&zip_with(vec![]), &reaching(zip_with(vec![]), &[])),
+        []
+    );
+}
+
+#[test]
+fn a_debar_report_that_does_not_say_which_limits_it_reached_is_not_judged_on_them() {
+    let reference = reaching(zip_with(vec![]), &[Limit::ScanTime]);
+    assert_eq!(kinds(&reference, &zip_with(vec![])), []);
+}
+
+#[test]
+fn a_limit_the_run_sets_is_not_judged_because_the_reference_reaches_it_without_saying() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::FileSize, Limit::ScanTime]);
+    let run = RunLimits {
+        set_by_the_run: BTreeSet::from([Limit::FileSize]),
+        alerts_on_limits: true,
+    };
+    let differences: Vec<DifferenceKind> = compare(&reference, &debar, &run)
+        .unwrap()
+        .into_iter()
+        .map(|difference| difference.kind)
+        .collect();
+    assert_eq!(
+        differences,
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::ScanTime
+        }]
+    );
+}
+
+#[test]
+fn without_every_match_a_limit_only_debar_reached_is_a_difference() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::ScanTime]);
+    assert_eq!(
+        first_match_kinds(&reference, &reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::ScanTime
+        }]
+    );
+}
+
+#[test]
+fn a_limit_only_debar_reached_is_written_naming_the_limit() {
+    let difference = Difference {
+        input: sha(1),
+        kind: DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::ScanTime,
+        },
+    };
+    let json = serde_json::to_string(&difference).unwrap();
+    assert_eq!(
+        json,
+        format!(
+            r#"{{"input":"{}","kind":"limit_only_in_debar","limit":"scan-time"}}"#,
+            sha(1)
+        )
+    );
+    assert_eq!(
+        serde_json::from_str::<Difference>(&json).unwrap(),
+        difference
+    );
+}
+
+#[test]
+fn a_vba_module_size_limit_is_a_difference_like_any_other() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::VbaModuleSize]);
+    assert_eq!(
+        kinds(&reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::VbaModuleSize
+        }]
+    );
+}
+
+#[test]
+fn a_limit_the_reference_alerted_on_is_no_difference() {
+    for (alert, limit) in [
+        ("Heuristics.Limits.Exceeded.MaxScanTime", Limit::ScanTime),
+        ("Heuristics.Limits.Exceeded.MaxScanSize", Limit::ScanSize),
+        ("Heuristics.Limits.Exceeded.MaxFileSize", Limit::FileSize),
+        ("Heuristics.Limits.Exceeded.MaxFiles", Limit::Files),
+        ("Heuristics.Limits.Exceeded.MaxRecursion", Limit::Recursion),
+    ] {
+        let alerted = zip_with(vec![detected(
+            object(1, Some(0), 1, "CL_TYPE_TEXT_ASCII", 2),
+            &[alert],
+        )]);
+        let debar = reaching(alerted.clone(), &[limit]);
+        assert_eq!(kinds(&alerted, &debar), [], "{alert}");
+    }
+}
+
+#[test]
+fn once_the_reference_raised_one_shared_limit_alert_another_shared_limit_is_left_to_the_run() {
+    let alerted = zip_with(vec![detected(
+        object(1, Some(0), 1, "CL_TYPE_TEXT_ASCII", 2),
+        &["Heuristics.Limits.Exceeded.MaxFiles"],
+    )]);
+    let debar = reaching(alerted.clone(), &[Limit::Files, Limit::ScanTime]);
+    assert_eq!(kinds(&alerted, &debar), []);
+    assert_eq!(
+        limits_left_to_the_run(&alerted, None, &debar, &alerting_run()),
+        BTreeSet::from([Limit::ScanTime])
+    );
+}
+
+#[test]
+fn once_the_reference_raised_one_shared_limit_alert_a_debar_only_bound_is_still_a_difference() {
+    let alerted = zip_with(vec![detected(
+        object(1, Some(0), 1, "CL_TYPE_TEXT_ASCII", 2),
+        &["Heuristics.Limits.Exceeded.MaxFiles"],
+    )]);
+    let debar = reaching(alerted.clone(), &[Limit::Files, Limit::HeldBytes]);
+    assert_eq!(
+        kinds(&alerted, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::HeldBytes
+        }]
+    );
+}
+
+#[test]
+fn a_mail_limit_alert_clears_no_scan_limit() {
+    let alerted = zip_with(vec![detected(
+        object(1, Some(0), 1, "CL_TYPE_MAIL", 2),
+        &["Heuristics.Limits.Exceeded.EmailHeaders"],
+    )]);
+    let debar = reaching(alerted.clone(), &[Limit::Files]);
+    assert_eq!(
+        kinds(&alerted, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::Files
+        }]
+    );
+}
+
+#[test]
+fn without_every_match_an_alert_the_reference_reported_with_every_match_clears_the_limit() {
+    let stopped = zip_with(vec![]);
+    let alerted = report(
+        Verdict::PotentiallyUnwanted,
+        vec![detected(
+            object(0, None, 0, "CL_TYPE_ZIP", 1),
+            &["Heuristics.Limits.Exceeded.MaxScanSize"],
+        )],
+    );
+    let debar = reaching(zip_with(vec![]), &[Limit::ScanSize]);
+    assert_eq!(first_match_kinds(&stopped, &alerted, &debar), []);
+}
+
+#[test]
+fn a_limit_left_to_the_run_is_one_debar_named_that_the_run_sets_and_the_reference_did_not_name() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::Files, Limit::ScanTime]);
+    let run = RunLimits {
+        set_by_the_run: BTreeSet::from([Limit::Files]),
+        alerts_on_limits: true,
+    };
+    assert_eq!(
+        limits_left_to_the_run(&reference, None, &debar, &run),
+        BTreeSet::from([Limit::Files])
+    );
+}
+
+#[test]
+fn without_limit_alerts_a_shared_limit_debar_named_is_printed_not_failed() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::EmailHeaders]);
+    let default_run = RunLimits::default();
+    assert_eq!(
+        compare(&reference, &debar, &default_run).unwrap(),
+        Vec::<Difference>::new()
+    );
+    assert_eq!(
+        limits_left_to_the_run(&reference, None, &debar, &default_run),
+        BTreeSet::from([Limit::EmailHeaders])
+    );
+}
+
+#[test]
+fn with_limit_alerts_a_shared_limit_debar_named_without_its_alert_is_a_difference() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::EmailHeaders]);
+    assert_eq!(
+        kinds(&reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::EmailHeaders
+        }]
+    );
+    assert_eq!(
+        limits_left_to_the_run(&reference, None, &debar, &alerting_run()),
+        BTreeSet::new()
+    );
+}
+
+#[test]
+fn without_limit_alerts_a_debar_only_bound_is_still_a_difference() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(
+        zip_with(vec![]),
+        &[Limit::HeldBytes, Limit::DecodedScriptSize],
+    );
+    let default_run = RunLimits::default();
+    let differences: Vec<DifferenceKind> = compare(&reference, &debar, &default_run)
+        .unwrap()
+        .into_iter()
+        .map(|difference| difference.kind)
+        .collect();
+    assert_eq!(
+        differences,
+        [
+            DifferenceKind::LimitOnlyInDebar {
+                limit: Limit::DecodedScriptSize
+            },
+            DifferenceKind::LimitOnlyInDebar {
+                limit: Limit::HeldBytes
+            },
+        ]
+    );
+    assert_eq!(
+        limits_left_to_the_run(&reference, None, &debar, &default_run),
+        BTreeSet::new()
+    );
+}
+
+#[test]
+fn without_limit_alerts_the_vba_module_size_limit_the_reference_caps_silently_is_left_to_the_run() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::VbaModuleSize]);
+    let default_run = RunLimits::default();
+    assert_eq!(
+        compare(&reference, &debar, &default_run).unwrap(),
+        Vec::<Difference>::new()
+    );
+    assert_eq!(
+        limits_left_to_the_run(&reference, None, &debar, &default_run),
+        BTreeSet::from([Limit::VbaModuleSize])
+    );
+}
+
+#[test]
+fn a_decoded_script_size_limit_only_debar_reached_is_a_difference() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::DecodedScriptSize]);
+    assert_eq!(
+        kinds(&reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::DecodedScriptSize
+        }]
+    );
+    assert_eq!(
+        first_match_kinds(&reference, &reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::DecodedScriptSize
+        }]
+    );
+}
+
+#[test]
+fn a_held_bytes_limit_only_debar_reached_is_a_difference() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::HeldBytes]);
+    assert_eq!(
+        kinds(&reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::HeldBytes
+        }]
+    );
+    assert_eq!(
+        first_match_kinds(&reference, &reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::HeldBytes
+        }]
+    );
+}
+
+#[test]
+fn no_alert_of_the_reference_excuses_a_decoded_script_size_or_held_bytes_limit() {
+    let every_alert = zip_with(vec![detected(
+        object(1, Some(0), 1, "CL_TYPE_HTML", 2),
+        &[
+            "Heuristics.Limits.Exceeded.MaxScanTime",
+            "Heuristics.Limits.Exceeded.MaxScanSize",
+            "Heuristics.Limits.Exceeded.MaxFileSize",
+            "Heuristics.Limits.Exceeded.MaxFiles",
+            "Heuristics.Limits.Exceeded.MaxRecursion",
+        ],
+    )]);
+    let debar = reaching(
+        every_alert.clone(),
+        &[Limit::DecodedScriptSize, Limit::HeldBytes],
+    );
+    assert_eq!(
+        kinds(&every_alert, &debar),
+        [
+            DifferenceKind::LimitOnlyInDebar {
+                limit: Limit::DecodedScriptSize
+            },
+            DifferenceKind::LimitOnlyInDebar {
+                limit: Limit::HeldBytes
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_mail_limit_the_reference_alerted_on_is_no_difference() {
+    for (alert, limit) in [
+        (
+            "Heuristics.Limits.Exceeded.EmailLineFoldCnt",
+            Limit::EmailLineFolds,
+        ),
+        (
+            "Heuristics.Limits.Exceeded.EmailHeaderBytes",
+            Limit::EmailHeaderBytes,
+        ),
+        (
+            "Heuristics.Limits.Exceeded.EmailHeaders",
+            Limit::EmailHeaders,
+        ),
+        (
+            "Heuristics.Limits.Exceeded.EmailMIMEArguments",
+            Limit::EmailMimeArguments,
+        ),
+        (
+            "Heuristics.Limits.Exceeded.EmailMIMEPartsPerMessage",
+            Limit::EmailMimeParts,
+        ),
+    ] {
+        let alerted = zip_with(vec![detected(
+            object(1, Some(0), 1, "CL_TYPE_MAIL", 2),
+            &[alert],
+        )]);
+        let debar = reaching(alerted.clone(), &[limit]);
+        assert_eq!(kinds(&alerted, &debar), [], "{alert}");
+    }
+}
+
+#[test]
+fn a_mail_limit_without_its_alert_is_a_difference() {
+    for limit in [
+        Limit::EmailLineFolds,
+        Limit::EmailHeaderBytes,
+        Limit::EmailHeaders,
+        Limit::EmailMimeArguments,
+        Limit::EmailMimeParts,
+    ] {
+        let reference = zip_with(vec![]);
+        let debar = reaching(zip_with(vec![]), &[limit]);
+        assert_eq!(
+            kinds(&reference, &debar),
+            [DifferenceKind::LimitOnlyInDebar { limit }],
+            "{limit}"
+        );
+        assert_eq!(
+            first_match_kinds(&reference, &reference, &debar),
+            [DifferenceKind::LimitOnlyInDebar { limit }],
+            "{limit}"
+        );
+    }
+}
+
+#[test]
+fn a_mail_alert_clears_only_its_own_mail_limit() {
+    let alerted = zip_with(vec![detected(
+        object(1, Some(0), 1, "CL_TYPE_MAIL", 2),
+        &["Heuristics.Limits.Exceeded.EmailHeaders"],
+    )]);
+    let debar = reaching(
+        alerted.clone(),
+        &[Limit::EmailHeaders, Limit::EmailHeaderBytes],
+    );
+    assert_eq!(
+        kinds(&alerted, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::EmailHeaderBytes
+        }]
+    );
+}
+
+#[test]
+fn without_every_match_a_limit_only_debar_reached_is_a_difference_even_when_the_reference_found_nothing()
+ {
+    let reference = zip_with(vec![]);
+    let every_match = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::HeldBytes]);
+    assert_eq!(
+        first_match_kinds(&reference, &every_match, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::HeldBytes
+        }]
     );
 }

@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -67,6 +68,7 @@ fn writes_a_valid_report_of_the_top_level_object_alone_with_nothing_found() {
     assert_eq!(top_level.sha256.to_string(), HELLO_SHA256);
     assert_eq!(top_level.file_type, None);
     assert_eq!(top_level.detections, Vec::<String>::new());
+    assert_eq!(report.limits_reached(), Some(&BTreeSet::new()));
 }
 
 #[test]

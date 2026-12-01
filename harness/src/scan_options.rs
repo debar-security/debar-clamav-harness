@@ -1,13 +1,18 @@
+use std::collections::BTreeSet;
 use std::fmt;
+
+use harness_report::Limit;
+
+use crate::comparison::RunLimits;
 
 pub const SCAN_OPTIONS_VARIABLE: &str = "HARNESS_SCAN_OPTIONS";
 
-const OPTIONS_WITH_A_NUMBER: [&str; 4] = [
-    "--max-files",
-    "--max-scan-size",
-    "--max-file-size",
-    "--max-recursion",
-];
+const OPTIONS_WITH_A_NUMBER: [&str; 4] = [MAX_FILES, MAX_SCAN_SIZE, MAX_FILE_SIZE, MAX_RECURSION];
+const MAX_FILES: &str = "--max-files";
+const MAX_SCAN_SIZE: &str = "--max-scan-size";
+const MAX_FILE_SIZE: &str = "--max-file-size";
+const MAX_RECURSION: &str = "--max-recursion";
+const SWITCHED_OFF_OR_LEFT_AT_ITS_DEFAULT: u64 = 0;
 const LIMIT_OFF: &str = "0";
 const LARGEST_SIZE: &str = "9223372036854775807";
 const LARGEST_COUNT: &str = "4294967295";
@@ -17,10 +22,10 @@ const PROOF_WALL_CLOCK_SECONDS: &str = "900";
 const PROOF_PCRE_MATCH_LIMIT: &str = "100000000";
 const PROOF_PCRE_RECURSION_LIMIT: &str = "1000000";
 const LIMITS_RAISED_FOR_PROOF: [(&str, &str); 16] = [
-    ("--max-files", LIMIT_OFF),
-    ("--max-scan-size", LIMIT_OFF),
-    ("--max-file-size", LIMIT_OFF),
-    ("--max-recursion", DEEPEST_RECURSION_THE_REFERENCE_ACCEPTS),
+    (MAX_FILES, LIMIT_OFF),
+    (MAX_SCAN_SIZE, LIMIT_OFF),
+    (MAX_FILE_SIZE, LIMIT_OFF),
+    (MAX_RECURSION, DEEPEST_RECURSION_THE_REFERENCE_ACCEPTS),
     ("--max-scan-time", PROOF_SCAN_TIME_MILLISECONDS),
     ("--max-embedded-pe", LARGEST_SIZE),
     ("--max-html-normalize", LARGEST_SIZE),
@@ -48,6 +53,7 @@ pub struct ScanOptions {
 pub enum ScanOptionsError {
     Unknown { option: String },
     NeedsANumber { option: String },
+    GivenTwice { option: String },
     RawOnlyRaisesNoAlerts,
 }
 
@@ -65,6 +71,11 @@ impl ScanOptions {
                     .ok_or_else(|| ScanOptionsError::NeedsANumber {
                         option: option.to_owned(),
                     })?;
+                if words.iter().any(|word| word == option) {
+                    return Err(ScanOptionsError::GivenTwice {
+                        option: option.to_owned(),
+                    });
+                }
                 words.push(option.to_owned());
                 words.push(number.to_owned());
             } else {
@@ -84,6 +95,35 @@ impl ScanOptions {
     #[must_use]
     pub fn words(&self) -> &[String] {
         &self.words
+    }
+
+    #[must_use]
+    pub fn limits_set(&self) -> BTreeSet<Limit> {
+        self.words
+            .windows(2)
+            .filter_map(|pair| {
+                let [option, number] = pair else {
+                    return None;
+                };
+                let limit = match option.as_str() {
+                    MAX_FILES => Limit::Files,
+                    MAX_SCAN_SIZE => Limit::ScanSize,
+                    MAX_FILE_SIZE => Limit::FileSize,
+                    MAX_RECURSION => Limit::Recursion,
+                    _ => return None,
+                };
+                let unset = number.parse::<u64>() == Ok(SWITCHED_OFF_OR_LEFT_AT_ITS_DEFAULT);
+                (!unset).then_some(limit)
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn run_limits(&self) -> RunLimits {
+        RunLimits {
+            set_by_the_run: self.limits_set(),
+            alerts_on_limits: self.words.iter().any(|word| word == ALERT_EXCEEDS_MAX),
+        }
     }
 
     #[must_use]
@@ -118,6 +158,10 @@ impl fmt::Display for ScanOptionsError {
             Self::NeedsANumber { option } => {
                 write!(formatter, "the scan option {option} needs a number")
             }
+            Self::GivenTwice { option } => write!(
+                formatter,
+                "the scan option {option} is given twice: give each limit once, so both scanners run with the one value"
+            ),
             Self::RawOnlyRaisesNoAlerts => write!(
                 formatter,
                 "{RAW_ONLY} cannot be given with {ALERT_EXCEEDS_MAX}: a raw-only scan raises no heuristic alert"

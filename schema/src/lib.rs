@@ -2,7 +2,7 @@ mod error;
 mod record;
 mod sha256;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{BufRead, Write};
 
@@ -37,6 +37,76 @@ impl fmt::Display for Verdict {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Limit {
+    ScanTime,
+    FileSize,
+    ScanSize,
+    Files,
+    Recursion,
+    VbaModuleSize,
+    DecodedScriptSize,
+    HeldBytes,
+    EmailLineFolds,
+    EmailHeaderBytes,
+    EmailHeaders,
+    EmailMimeArguments,
+    EmailMimeParts,
+}
+
+const EVERY_LIMIT: [Limit; 13] = [
+    Limit::ScanTime,
+    Limit::FileSize,
+    Limit::ScanSize,
+    Limit::Files,
+    Limit::Recursion,
+    Limit::VbaModuleSize,
+    Limit::DecodedScriptSize,
+    Limit::HeldBytes,
+    Limit::EmailLineFolds,
+    Limit::EmailHeaderBytes,
+    Limit::EmailHeaders,
+    Limit::EmailMimeArguments,
+    Limit::EmailMimeParts,
+];
+
+impl Limit {
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        EVERY_LIMIT.into_iter().find(|limit| limit.name() == name)
+    }
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ScanTime => "scan-time",
+            Self::FileSize => "file-size",
+            Self::ScanSize => "scan-size",
+            Self::Files => "files",
+            Self::Recursion => "recursion",
+            Self::VbaModuleSize => "vba-module-size",
+            Self::DecodedScriptSize => "decoded-script-size",
+            Self::HeldBytes => "held-bytes",
+            Self::EmailLineFolds => "email-line-folds",
+            Self::EmailHeaderBytes => "email-header-bytes",
+            Self::EmailHeaders => "email-headers",
+            Self::EmailMimeArguments => "email-mime-arguments",
+            Self::EmailMimeParts => "email-mime-parts",
+        }
+    }
+
+    pub(crate) fn every_name() -> impl Iterator<Item = &'static str> {
+        EVERY_LIMIT.into_iter().map(Self::name)
+    }
+}
+
+impl fmt::Display for Limit {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.name())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scanner {
@@ -67,6 +137,7 @@ pub struct Object {
 pub struct Report {
     scanner: Scanner,
     verdict: Verdict,
+    limits_reached: Option<BTreeSet<Limit>>,
     top_level: Object,
     descendants: Vec<Object>,
 }
@@ -84,6 +155,7 @@ impl Report {
         Ok(Self {
             scanner,
             verdict,
+            limits_reached: None,
             top_level,
             descendants,
         })
@@ -91,19 +163,35 @@ impl Report {
 
     pub fn read(input: impl BufRead) -> Result<Self, ReportError> {
         let records = record::read_lines(input)?;
-        let (scanner, verdict) = record::top_level_facts(&records)?;
-        Self::from_parts(
-            scanner,
-            verdict,
+        let facts = record::top_level_facts(&records)?;
+        let report = Self::from_parts(
+            facts.scanner,
+            facts.verdict,
             records
                 .into_iter()
                 .map(record::Record::into_object)
                 .collect(),
-        )
+        )?;
+        Ok(match facts.limits_reached {
+            Some(limits) => report.with_limits_reached(limits),
+            None => report,
+        })
+    }
+
+    #[must_use]
+    pub fn with_limits_reached(mut self, limits: BTreeSet<Limit>) -> Self {
+        self.limits_reached = Some(limits);
+        self
     }
 
     pub fn write(&self, output: impl Write) -> Result<(), ReportError> {
-        record::write_lines(output, &self.scanner, self.verdict, self.objects())
+        record::write_lines(
+            output,
+            &self.scanner,
+            self.verdict,
+            self.limits_reached.as_ref(),
+            self.objects(),
+        )
     }
 
     #[must_use]
@@ -114,6 +202,11 @@ impl Report {
     #[must_use]
     pub fn verdict(&self) -> Verdict {
         self.verdict
+    }
+
+    #[must_use]
+    pub fn limits_reached(&self) -> Option<&BTreeSet<Limit>> {
+        self.limits_reached.as_ref()
     }
 
     #[must_use]

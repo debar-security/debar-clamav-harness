@@ -59,7 +59,7 @@ fn executable(names: &[&str]) -> Report {
 }
 
 fn reported(report: Report) -> DebarScan {
-    DebarScan::Reported(report)
+    DebarScan::Reported(Box::new(report))
 }
 
 fn measure_sample(reference: &Report, debar: &DebarScan) -> SampleCoverage {
@@ -434,4 +434,48 @@ fn each_sample_is_on_disk_as_a_json_line_as_soon_as_it_is_recorded() {
     assert_eq!(written.lines().count(), 1, "{written}");
     assert!(written.contains("Win.Trojan.Agent-1"), "{written}");
     assert_eq!(written_after_two.lines().count(), 2, "{written_after_two}");
+}
+
+#[test]
+fn a_limit_debar_reached_is_recorded_and_printed_but_does_not_change_the_coverage() {
+    let reference = executable(&["Win.Trojan.Agent"]);
+    let debar =
+        executable(&["Win.Trojan.Agent"]).with_limits_reached(std::collections::BTreeSet::from([
+            harness_report::Limit::ScanTime,
+            harness_report::Limit::HeldBytes,
+        ]));
+
+    let sample = harness::coverage::measure_sample(
+        "sample.exe",
+        Some(&reference),
+        &DebarScan::Reported(Box::new(debar)),
+    );
+
+    assert_eq!(
+        sample.debar_limits,
+        Some(std::collections::BTreeSet::from([
+            harness_report::Limit::ScanTime,
+            harness_report::Limit::HeldBytes,
+        ]))
+    );
+    assert!(sample.debar_reports_every_reference_name());
+    assert_eq!(sample.missing, None);
+    let table = tabulate(&[sample]);
+    assert_eq!(table.all.debar_reports_every_reference_name, 1);
+    let printed = table.to_string();
+    assert!(
+        printed.contains("Debar reached a limit on 1 sample: scan-time on 1, held-bytes on 1."),
+        "{printed}"
+    );
+}
+
+#[test]
+fn a_debar_report_that_does_not_say_which_limits_it_reached_records_none() {
+    let sample = harness::coverage::measure_sample(
+        "sample.exe",
+        Some(&executable(&[])),
+        &DebarScan::Reported(Box::new(executable(&[]))),
+    );
+    assert_eq!(sample.debar_limits, None);
+    assert!(!tabulate(&[sample]).to_string().contains("limit"));
 }

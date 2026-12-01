@@ -4,10 +4,12 @@ use std::fs;
 use std::io::{self, BufReader};
 use std::path::{Component, Path, PathBuf};
 
-use harness_report::{Report, ReportError, Sha256};
+use harness_report::{Limit, Report, ReportError, Sha256};
 
 use crate::clean::{CleanJudgement, judge_clean};
-use crate::comparison::{DifferentInputs, compare_in_full, every_detection};
+use crate::comparison::{
+    DifferentInputs, compare_in_full, every_detection, limits_left_to_the_run,
+};
 use crate::coverage::{DebarScan, SampleCoverage, measure_sample};
 use crate::debar_command::{DebarCommand, DebarCommandError};
 use crate::difference::Difference;
@@ -15,6 +17,7 @@ use crate::inputs::{Inputs, InputsError};
 use crate::matching::Matching;
 use crate::no_follow;
 use crate::observer::{Observer, ObserverError, observer_error_log};
+use crate::printable_name::printable;
 use crate::proof::{
     ProofError, ProofReference, ProofRequest, Proofs, Unconfirmed, proof_requests, prove,
     unprovable,
@@ -56,6 +59,8 @@ pub struct ComparedInput {
     pub differences: Vec<Difference>,
     pub reference_detections: BTreeSet<String>,
     pub debar_detections: BTreeSet<String>,
+    pub debar_said_which_limits_it_reached: bool,
+    pub limits_left_to_the_run: BTreeSet<Limit>,
 }
 
 pub struct Outcome {
@@ -112,10 +117,11 @@ struct WorkDirectory {
 }
 
 pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
-    let built_for = match &settings.manifest {
-        Some(path) => Some(read_manifest(path)?),
-        None => None,
-    };
+    let built_for = settings
+        .manifest
+        .as_deref()
+        .map(read_manifest)
+        .transpose()?;
     let inputs = Inputs::find(&settings.input).map_err(RunError::Inputs)?;
     let work = WorkDirectory::prepare(&settings.work_directory)?;
     settings
@@ -181,6 +187,7 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
             reference_report,
             reference_every_match.map(PathBuf::as_path),
             &debar_report,
+            &settings.scan_options,
         )?;
         let requested = proof_requests(&input, &input_file, &exported_objects);
         if requested.is_empty() || settings.judging == Judging::CleanInputs {
@@ -193,22 +200,7 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
         }
         compared.push(input);
     }
-    let mut outcome = match settings.judging {
-        Judging::Differences => {
-            let proofs = prove_with_reference(settings, &work, &requests)?;
-            judge(
-                &settings.known_differences,
-                &settings.additions,
-                &proofs,
-                compared,
-            )
-        }
-        Judging::CleanInputs => Outcome {
-            judged: Judged::CleanInputs(judge_clean(&compared)),
-            compared,
-            built_inputs: None,
-        },
-    };
+    let mut outcome = judge_the_run(settings, &work, &requests, compared)?;
     outcome.built_inputs =
         built_for.map(|built_for| summarise_built_inputs(&built_for, &outcome.compared));
     Ok(outcome)
@@ -252,13 +244,14 @@ pub fn measure_coverage(
         );
         let debar = match scanned {
             Ok(()) => match read_report(&debar_report) {
-                Ok(report) => DebarScan::Reported(report),
+                Ok(report) => DebarScan::Reported(Box::new(report)),
                 Err(unreadable) => DebarScan::Failed(unreadable.to_string()),
             },
             Err(DebarCommandError::Failed { status, .. }) => DebarScan::Failed(status.to_string()),
-            Err(timed_out @ DebarCommandError::TimedOut { .. }) => {
-                DebarScan::Failed(timed_out.to_string())
-            }
+            Err(DebarCommandError::TimedOut { time_limit, .. }) => DebarScan::Failed(format!(
+                "the Debar command did not finish within {} s",
+                time_limit.as_secs()
+            )),
             Err(
                 fatal @ (DebarCommandError::NotStarted { .. }
                 | DebarCommandError::NotStopped { .. }
@@ -343,6 +336,30 @@ impl ProofReference for ReferenceWithLimitsRaised<'_> {
     }
 }
 
+fn judge_the_run(
+    settings: &RunSettings,
+    work: &WorkDirectory,
+    requests: &[ProofRequest],
+    compared: Vec<ComparedInput>,
+) -> Result<Outcome, RunError> {
+    Ok(match settings.judging {
+        Judging::Differences => {
+            let proofs = prove_with_reference(settings, work, requests)?;
+            judge(
+                &settings.known_differences,
+                &settings.additions,
+                &proofs,
+                compared,
+            )
+        }
+        Judging::CleanInputs => Outcome {
+            judged: Judged::CleanInputs(judge_clean(&compared)),
+            compared,
+            built_inputs: None,
+        },
+    })
+}
+
 pub fn read_manifest(path: &Path) -> Result<BTreeMap<String, String>, RunError> {
     let text = fs::read_to_string(path).map_err(|error| RunError::Manifest {
         path: path.to_owned(),
@@ -401,23 +418,35 @@ pub fn compare_reports(
     reference: &Path,
     reference_every_match: Option<&Path>,
     debar: &Path,
+    scan_options: &ScanOptions,
 ) -> Result<ComparedInput, RunError> {
     let reference = read_report(reference)?;
-    let debar = read_report(debar)?;
     let reference_every_match = reference_every_match.map(read_report).transpose()?;
-    let differences =
-        compare_in_full(&reference, reference_every_match.as_ref(), &debar).map_err(|error| {
-            RunError::DifferentInputs {
-                name: name.clone(),
-                error,
-            }
-        })?;
+    let debar = read_report(debar)?;
+    let run_limits = scan_options.run_limits();
+    let differences = compare_in_full(
+        &reference,
+        reference_every_match.as_ref(),
+        &debar,
+        &run_limits,
+    )
+    .map_err(|error| RunError::DifferentInputs {
+        name: name.clone(),
+        error,
+    })?;
     Ok(ComparedInput {
         name,
         input: reference.top_level().sha256,
         differences,
         reference_detections: every_detection(&reference),
         debar_detections: every_detection(&debar),
+        debar_said_which_limits_it_reached: debar.limits_reached().is_some(),
+        limits_left_to_the_run: limits_left_to_the_run(
+            &reference,
+            reference_every_match.as_ref(),
+            &debar,
+            &run_limits,
+        ),
     })
 }
 
@@ -550,7 +579,9 @@ impl fmt::Display for RunError {
                     path.display()
                 )
             }
-            Self::DifferentInputs { name, error } => write!(formatter, "{name}: {error}"),
+            Self::DifferentInputs { name, error } => {
+                write!(formatter, "{}: {error}", printable(name))
+            }
             Self::Results(error) => formatter.write_str(error),
             Self::Proof(error) => error.fmt(formatter),
         }

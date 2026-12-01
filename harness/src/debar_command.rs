@@ -6,6 +6,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::matching::{MATCHING_VARIABLE, Matching};
+use crate::printable_name::printable_path;
 use crate::scan_options::{SCAN_OPTIONS_VARIABLE, ScanOptions};
 
 pub const INPUT_VARIABLE: &str = "HARNESS_INPUT";
@@ -182,22 +183,22 @@ impl fmt::Display for DebarCommandError {
             Self::Failed { input, status } => write!(
                 formatter,
                 "the Debar command failed on {} with {status}",
-                input.display()
+                printable_path(input)
             ),
             Self::NotStopped { input, error } => write!(
                 formatter,
                 "the Debar command on {} timed out and could not be confirmed stopped: {error}",
-                input.display()
+                printable_path(input)
             ),
             Self::ContainersNotCleared { input } => write!(
                 formatter,
                 "the Debar command could not clear the run's containers before scanning {}; the run stops rather than scan beside one that may still be running",
-                input.display()
+                printable_path(input)
             ),
             Self::TimedOut { input, time_limit } => write!(
                 formatter,
                 "the Debar command did not finish {} within {} s",
-                input.display(),
+                printable_path(input),
                 time_limit.as_secs()
             ),
         }

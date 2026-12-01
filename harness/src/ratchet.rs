@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::io::BufRead;
 
-use harness_report::{Sha256, Verdict};
+use harness_report::{Limit, Sha256, Verdict};
 use serde_json::{Map, Value};
 
 use crate::difference::{DetectionClass, Difference, DifferenceKind, ObjectPath};
@@ -414,6 +414,7 @@ impl KnownDifferences {
                     ));
                 }
             };
+            refuse_a_limit_rule_naming_no_known_limit(line, &fields)?;
             list.add(line, fields, gap)?;
         }
         Ok(Self(list))
@@ -581,6 +582,28 @@ fn names_a_stronger_verdict_from_debar(fields: &LineFields) -> bool {
                 && DifferenceKind::VerdictDiffers { reference, debar }.is_addition()
         }
         (None, _) | (_, None) => false,
+    }
+}
+
+const LIMIT_ONLY_IN_DEBAR_KIND: &str = "limit_only_in_debar";
+const LIMIT_FIELD: &str = "limit";
+
+fn refuse_a_limit_rule_naming_no_known_limit(
+    line: usize,
+    fields: &LineFields,
+) -> Result<(), DifferenceListError> {
+    let is_limit_rule = fields.get(KIND_FIELD).and_then(Value::as_str)
+        == Some(LIMIT_ONLY_IN_DEBAR_KIND)
+        && !fields.contains_key(INPUT_FIELD);
+    if !is_limit_rule {
+        return Ok(());
+    }
+    match fields.get(LIMIT_FIELD).and_then(Value::as_str) {
+        Some(name) if Limit::named(name).is_some() => Ok(()),
+        Some(_) | None => Err(malformed(
+            line,
+            "a limit_only_in_debar rule names the one known limit it covers in its limit field",
+        )),
     }
 }
 

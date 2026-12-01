@@ -1,6 +1,6 @@
 use std::fmt;
 
-use harness_report::{DatabaseVersion, Sha256, Verdict};
+use harness_report::{DatabaseVersion, Limit, Sha256, Verdict};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +24,9 @@ pub enum DifferenceKind {
     VerdictDiffers {
         reference: Verdict,
         debar: Verdict,
+    },
+    LimitOnlyInDebar {
+        limit: Limit,
     },
     ObjectOnlyInReference {
         path: ObjectPath,
@@ -93,6 +96,7 @@ impl DifferenceKind {
                 }
             }
             Self::DatabasesDiffer { .. }
+            | Self::LimitOnlyInDebar { .. }
             | Self::ObjectOnlyInReference { .. }
             | Self::TypeDiffers { .. }
             | Self::DepthDiffers { .. }
@@ -222,6 +226,9 @@ impl fmt::Display for DifferenceKind {
                 formatter,
                 "verdict differs: reference {reference}, Debar {debar}"
             ),
+            Self::LimitOnlyInDebar { limit } => {
+                write!(formatter, "limit reached only by Debar: {limit}")
+            }
             Self::ObjectOnlyInReference {
                 path,
                 file_type,

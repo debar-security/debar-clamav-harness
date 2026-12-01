@@ -31,6 +31,8 @@ fn compared(
             .collect(),
         reference_detections: names(reference),
         debar_detections: names(debar),
+        debar_said_which_limits_it_reached: true,
+        limits_left_to_the_run: BTreeSet::new(),
     }
 }
 

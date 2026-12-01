@@ -1,19 +1,23 @@
 #![allow(clippy::unwrap_used)]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use harness::comparison::DifferentInputs;
 use harness::debar_command::{DebarCommand, DebarCommandError};
-use harness::inputs::Inputs;
+use harness::difference::DifferenceKind;
+use harness::inputs::{Inputs, InputsError};
 use harness::matching::Matching;
 use harness::no_follow;
 use harness::observer::{
     RunUntilStalled, database_copy_arguments, observe_until_settled, observer_container_arguments,
     observer_error_log, output_within, run_chunks_until_one_fails, run_until_stalled,
 };
-use harness::run::compare_reports;
+use harness::run::{RunError, compare_reports};
 use harness::scan_options::{ScanOptions, ScanOptionsError};
+use harness_report::{Limit, Sha256};
 
 struct Scratch(PathBuf);
 
@@ -571,7 +575,13 @@ fn a_report_reached_through_a_symbolic_link_is_refused() {
     let linked = scratch.0.join("linked.jsonl");
     std::os::unix::fs::symlink(&real, &linked).unwrap();
 
-    let compared = compare_reports("linked".to_owned(), &linked, None, &real);
+    let compared = compare_reports(
+        "linked".to_owned(),
+        &linked,
+        None,
+        &real,
+        &ScanOptions::default(),
+    );
 
     assert!(
         matches!(&compared, Err(error) if error.to_string().contains("symbolic link")),
@@ -1024,4 +1034,236 @@ fn an_observer_whose_client_failed_while_its_container_still_runs_stops_the_run(
         "{errors}"
     );
     assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+#[test]
+fn the_limits_a_run_sets_are_those_its_scan_options_give_a_number() {
+    let scan_options = ScanOptions::parse(
+        "--max-files 3 --max-scan-size 1500000 --max-file-size 2000000 --max-recursion 2 --alert-exceeds-max",
+    )
+    .unwrap();
+    assert_eq!(
+        scan_options.limits_set(),
+        BTreeSet::from([
+            Limit::Files,
+            Limit::ScanSize,
+            Limit::FileSize,
+            Limit::Recursion
+        ])
+    );
+    assert_eq!(ScanOptions::default().limits_set(), BTreeSet::new());
+}
+
+#[test]
+fn a_limit_switched_off_or_left_at_its_default_by_zero_is_not_set() {
+    let scan_options =
+        ScanOptions::parse("--max-files 0 --max-scan-size 0 --max-file-size 0 --max-recursion 0")
+            .unwrap();
+    assert_eq!(scan_options.limits_set(), BTreeSet::new());
+}
+
+#[test]
+fn a_limit_option_given_twice_is_refused() {
+    assert_eq!(
+        ScanOptions::parse("--max-files 3 --raw-only --max-files 0"),
+        Err(ScanOptionsError::GivenTwice {
+            option: "--max-files".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_run_compares_each_input_against_the_limits_its_own_scan_options_set() {
+    let scratch = Scratch::new("compare-limits");
+    let reference = scratch.file("reference.jsonl", top_level_line(None).as_bytes());
+    let debar = scratch.file(
+        "debar.jsonl",
+        top_level_line(Some(r#"["files","scan-time"]"#)).as_bytes(),
+    );
+
+    let compared = compare_reports(
+        "input".to_owned(),
+        &reference,
+        None,
+        &debar,
+        &ScanOptions::parse("--max-files 3 --alert-exceeds-max").unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        compared
+            .differences
+            .into_iter()
+            .map(|difference| difference.kind)
+            .collect::<Vec<_>>(),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::ScanTime
+        }]
+    );
+    assert_eq!(
+        compared.limits_left_to_the_run,
+        BTreeSet::from([Limit::Files])
+    );
+    assert!(compared.debar_said_which_limits_it_reached);
+}
+
+#[test]
+fn a_debar_report_without_limits_is_counted_as_not_saying() {
+    let scratch = Scratch::new("compare-unsaying");
+    let reference = scratch.file("reference.jsonl", top_level_line(None).as_bytes());
+    let debar = scratch.file("debar.jsonl", top_level_line(None).as_bytes());
+
+    let compared = compare_reports(
+        "input".to_owned(),
+        &reference,
+        None,
+        &debar,
+        &ScanOptions::default(),
+    )
+    .unwrap();
+
+    assert!(!compared.debar_said_which_limits_it_reached);
+    assert_eq!(compared.differences, []);
+}
+
+fn top_level_line(limits: Option<&str>) -> String {
+    let limits = limits.map_or_else(String::new, |limits| format!(r#""limits":{limits},"#));
+    format!(
+        r#"{{"schema":1,"id":0,"parent":null,"depth":0,"type":null,"size":1,"sha256":"{}","detections":[],{limits}"verdict":"nothing_found","scanner":{{"name":"test","version":"0","databases":[]}}}}"#,
+        "ab".repeat(32)
+    )
+}
+
+#[test]
+fn a_run_cannot_move_debars_vba_module_size_limit_off_the_references_cap() {
+    assert_eq!(
+        ScanOptions::parse("--max-vba-module-size 8192"),
+        Err(ScanOptionsError::Unknown {
+            option: "--max-vba-module-size".to_owned()
+        })
+    );
+}
+
+#[test]
+fn no_scan_option_sets_the_decoded_script_size_or_held_bytes_limit() {
+    for option in ["--max-decoded-script-size", "--max-held-bytes"] {
+        assert_eq!(
+            ScanOptions::parse(&format!("{option} 1")),
+            Err(ScanOptionsError::Unknown {
+                option: option.to_owned()
+            })
+        );
+    }
+    let every_option = ScanOptions::parse(
+        "--max-files 1 --max-scan-size 1 --max-file-size 1 --max-recursion 1 --alert-exceeds-max",
+    )
+    .unwrap();
+    let set = every_option.limits_set();
+    assert!(!set.contains(&Limit::DecodedScriptSize));
+    assert!(!set.contains(&Limit::HeldBytes));
+}
+
+#[test]
+fn reports_of_different_inputs_name_the_input_escaped() {
+    let error = RunError::DifferentInputs {
+        name: "evil\u{1b}[2J\nname".to_owned(),
+        error: DifferentInputs {
+            reference: Sha256::from_digest([1; 32]),
+            debar: Sha256::from_digest([2; 32]),
+        },
+    };
+    let message = error.to_string();
+    assert!(message.starts_with(r"evil\u{1b}[2J\nname: "), "{message}");
+    assert!(!message.contains('\u{1b}'), "{message}");
+}
+
+#[test]
+fn a_failing_debar_command_names_its_input_escaped() {
+    use std::os::unix::process::ExitStatusExt as _;
+    let error = DebarCommandError::Failed {
+        input: PathBuf::from("inputs/evil\u{1b}]0;title\u{7}.bin"),
+        status: std::process::ExitStatus::from_raw(256),
+    };
+    let message = error.to_string();
+    assert!(
+        message.contains(r"inputs/evil\u{1b}]0;title\u{7}.bin"),
+        "{message}"
+    );
+    assert!(!message.contains('\u{1b}'), "{message}");
+}
+
+#[test]
+fn an_unreadable_input_is_named_escaped() {
+    let error = InputsError::Unreadable {
+        path: PathBuf::from("inputs/evil\rname"),
+        error: std::io::Error::other("denied"),
+    };
+    let message = error.to_string();
+    assert!(message.contains(r"inputs/evil\rname"), "{message}");
+    assert!(!message.contains('\r'), "{message}");
+}
+
+#[test]
+fn no_scan_option_sets_a_mail_limit() {
+    let every_option = ScanOptions::parse(
+        "--max-files 1 --max-scan-size 1 --max-file-size 1 --max-recursion 1 --alert-exceeds-max",
+    )
+    .unwrap();
+    let set = every_option.limits_set();
+    for limit in [
+        Limit::EmailLineFolds,
+        Limit::EmailHeaderBytes,
+        Limit::EmailHeaders,
+        Limit::EmailMimeArguments,
+        Limit::EmailMimeParts,
+    ] {
+        assert!(!set.contains(&limit), "{limit}");
+    }
+}
+
+#[test]
+fn a_run_without_limit_alerts_leaves_debars_shared_limits_to_the_run_and_judges_its_own_bounds() {
+    let scratch = Scratch::new("compare-default-limits");
+    let reference = scratch.file("reference.jsonl", top_level_line(None).as_bytes());
+    let debar = scratch.file(
+        "debar.jsonl",
+        top_level_line(Some(r#"["email-headers","scan-time","held-bytes"]"#)).as_bytes(),
+    );
+
+    let compared = compare_reports(
+        "input".to_owned(),
+        &reference,
+        None,
+        &debar,
+        &ScanOptions::default(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        compared
+            .differences
+            .into_iter()
+            .map(|difference| difference.kind)
+            .collect::<Vec<_>>(),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::HeldBytes
+        }]
+    );
+    assert_eq!(
+        compared.limits_left_to_the_run,
+        BTreeSet::from([Limit::EmailHeaders, Limit::ScanTime])
+    );
+}
+
+#[test]
+fn a_run_alerts_on_limits_only_when_its_scan_options_say_so() {
+    assert!(
+        ScanOptions::parse("--max-files 3 --alert-exceeds-max")
+            .unwrap()
+            .run_limits()
+            .alerts_on_limits
+    );
+    let quiet = ScanOptions::parse("--max-files 3").unwrap().run_limits();
+    assert!(!quiet.alerts_on_limits);
+    assert_eq!(quiet.set_by_the_run, BTreeSet::from([Limit::Files]));
 }

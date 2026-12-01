@@ -4,10 +4,10 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use harness_report::{ObjectId, Report, Sha256};
+use harness_report::{Limit, ObjectId, Report, Sha256};
 use serde::Serialize;
 
-use crate::comparison::{compare, every_detection};
+use crate::comparison::{RunLimits, compare, every_detection};
 use crate::difference::{Difference, DifferenceKind, ObjectPath};
 
 const UNTYPED_KIND: &str = "untyped";
@@ -16,7 +16,7 @@ const HEURISTIC_PREFIXES: [&str; 2] = ["Heuristics.", "BC.Heuristics."];
 const MISSING_REASONS_SHOWN: usize = 10;
 
 pub enum DebarScan {
-    Reported(Report),
+    Reported(Box<Report>),
     Failed(String),
 }
 
@@ -29,6 +29,7 @@ pub struct SampleCoverage {
     pub reference: BTreeSet<String>,
     pub debar: Option<BTreeSet<String>>,
     pub debar_failure: Option<String>,
+    pub debar_limits: Option<BTreeSet<Limit>>,
     pub debar_only: Vec<String>,
     pub debar_where_reference_failed: Vec<String>,
     pub databases_differ: bool,
@@ -92,6 +93,8 @@ pub struct MissCounts {
 pub struct CoverageTable {
     pub kinds: BTreeMap<String, KindCoverage>,
     pub all: KindCoverage,
+    pub samples_by_limit: BTreeMap<Limit, usize>,
+    pub samples_reaching_a_limit: usize,
     pub missing_reasons: BTreeMap<MissingReason, MissCounts>,
 }
 
@@ -135,6 +138,7 @@ fn reference_failed(name: &str, debar: &DebarScan) -> SampleCoverage {
         ),
         DebarScan::Failed(failure) => (None, None, Some(failure.clone())),
     };
+    let debar_limits = limits_debar_named(debar);
     SampleCoverage {
         name: name.to_owned(),
         input,
@@ -144,6 +148,7 @@ fn reference_failed(name: &str, debar: &DebarScan) -> SampleCoverage {
         debar_where_reference_failed: debar_names.iter().flatten().cloned().collect(),
         debar: debar_names,
         debar_failure,
+        debar_limits,
         debar_only: Vec::new(),
         databases_differ: false,
         missing: None,
@@ -166,6 +171,7 @@ fn measure_against(name: &str, reference: &Report, debar: &DebarScan) -> SampleC
         reference: reference_names,
         debar: None,
         debar_failure: None,
+        debar_limits: limits_debar_named(debar),
         debar_only: Vec::new(),
         debar_where_reference_failed: Vec::new(),
         databases_differ: false,
@@ -177,7 +183,7 @@ fn measure_against(name: &str, reference: &Report, debar: &DebarScan) -> SampleC
             sample.debar_failure = Some(failure.clone());
             Vec::new()
         }
-        DebarScan::Reported(debar) => match compare(reference, debar) {
+        DebarScan::Reported(debar) => match compare(reference, debar, &RunLimits::default()) {
             Err(other_content) => {
                 sample.debar_failure = Some(format!("Debar's report: {other_content}"));
                 Vec::new()
@@ -205,6 +211,13 @@ fn measure_against(name: &str, reference: &Report, debar: &DebarScan) -> SampleC
         }
     }
     sample
+}
+
+fn limits_debar_named(debar: &DebarScan) -> Option<BTreeSet<Limit>> {
+    match debar {
+        DebarScan::Reported(report) => report.limits_reached().cloned(),
+        DebarScan::Failed(_) => None,
+    }
 }
 
 fn why_missed(
@@ -317,6 +330,14 @@ pub fn tabulate(samples: &[SampleCoverage]) -> CoverageTable {
             .or_default()
             .count(sample);
         table.all.count(sample);
+        let limits = sample.debar_limits.iter().flatten();
+        if limits.clone().next().is_some() {
+            table.samples_reaching_a_limit = table.samples_reaching_a_limit.saturating_add(1);
+        }
+        for limit in limits {
+            let samples = table.samples_by_limit.entry(*limit).or_default();
+            *samples = samples.saturating_add(1);
+        }
         if let Some(reason) = &sample.missing {
             let counts = table.missing_reasons.entry(reason.clone()).or_default();
             counts.every_name_missed = counts.every_name_missed.saturating_add(1);
@@ -451,6 +472,25 @@ impl fmt::Display for CoverageTable {
         }
         write_row(formatter, "All", &self.all)?;
         writeln!(formatter)?;
+        if !self.samples_by_limit.is_empty() {
+            let counts: Vec<String> = self
+                .samples_by_limit
+                .iter()
+                .map(|(limit, samples)| format!("{limit} on {samples}"))
+                .collect();
+            writeln!(
+                formatter,
+                "Debar reached a limit on {} sample{}: {}. Coverage counts detections and does not judge limits.",
+                self.samples_reaching_a_limit,
+                if self.samples_reaching_a_limit == 1 {
+                    ""
+                } else {
+                    "s"
+                },
+                counts.join(", ")
+            )?;
+            writeln!(formatter)?;
+        }
         if self.missing_reasons.is_empty() {
             return Ok(());
         }

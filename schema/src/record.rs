@@ -1,8 +1,9 @@
+use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Object, ObjectId, ReportError, SCHEMA_VERSION, Scanner, Sha256, Verdict};
+use crate::{Limit, Object, ObjectId, ReportError, SCHEMA_VERSION, Scanner, Sha256, Verdict};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,8 +20,23 @@ pub(crate) struct Record {
     detections: Vec<String>,
     #[serde(default)]
     verdict: Option<Verdict>,
+    #[serde(default, deserialize_with = "present_list")]
+    limits: Option<Vec<String>>,
     #[serde(default)]
     scanner: Option<Scanner>,
+}
+
+fn present_list<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::deserialize(deserializer).map(Some)
+}
+
+pub(crate) struct TopLevelFacts {
+    pub(crate) scanner: Scanner,
+    pub(crate) verdict: Verdict,
+    pub(crate) limits_reached: Option<BTreeSet<Limit>>,
 }
 
 #[derive(Serialize)]
@@ -36,6 +52,8 @@ struct WrittenRecord<'report> {
     detections: &'report [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     verdict: Option<Verdict>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limits: Option<&'report BTreeSet<Limit>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     scanner: Option<&'report Scanner>,
 }
@@ -77,7 +95,7 @@ fn parse_record(line: usize, text: &str) -> Result<Record, ReportError> {
     }
 }
 
-pub(crate) fn top_level_facts(records: &[Record]) -> Result<(Scanner, Verdict), ReportError> {
+pub(crate) fn top_level_facts(records: &[Record]) -> Result<TopLevelFacts, ReportError> {
     let Some((top_level, descendants)) = records.split_first() else {
         return Err(ReportError::NoTopLevelObject);
     };
@@ -88,20 +106,44 @@ pub(crate) fn top_level_facts(records: &[Record]) -> Result<(Scanner, Verdict), 
         if descendant.parent.is_none() {
             return Err(ReportError::SecondTopLevelObject { line });
         }
-        if descendant.verdict.is_some() || descendant.scanner.is_some() {
-            return Err(ReportError::VerdictOnChild { line });
+        if descendant.verdict.is_some()
+            || descendant.limits.is_some()
+            || descendant.scanner.is_some()
+        {
+            return Err(ReportError::TopLevelFactOnChild { line });
         }
     }
-    match (&top_level.scanner, top_level.verdict) {
-        (Some(scanner), Some(verdict)) => Ok((scanner.clone(), verdict)),
-        _ => Err(ReportError::TopLevelWithoutVerdict),
+    let (Some(scanner), Some(verdict)) = (&top_level.scanner, top_level.verdict) else {
+        return Err(ReportError::TopLevelWithoutVerdict);
+    };
+    Ok(TopLevelFacts {
+        scanner: scanner.clone(),
+        verdict,
+        limits_reached: top_level
+            .limits
+            .as_deref()
+            .map(limits_named_once)
+            .transpose()?,
+    })
+}
+
+fn limits_named_once(names: &[String]) -> Result<BTreeSet<Limit>, ReportError> {
+    let mut limits = BTreeSet::new();
+    for name in names {
+        let limit =
+            Limit::named(name).ok_or_else(|| ReportError::UnknownLimit { name: name.clone() })?;
+        if !limits.insert(limit) {
+            return Err(ReportError::LimitNamedTwice { limit });
+        }
     }
+    Ok(limits)
 }
 
 pub(crate) fn write_lines<'report>(
     mut output: impl Write,
-    scanner: &Scanner,
+    scanner: &'report Scanner,
     verdict: Verdict,
+    limits_reached: Option<&'report BTreeSet<Limit>>,
     objects: impl Iterator<Item = &'report Object>,
 ) -> Result<(), ReportError> {
     for (index, object) in objects.enumerate() {
@@ -116,6 +158,7 @@ pub(crate) fn write_lines<'report>(
             sha256: object.sha256,
             detections: &object.detections,
             verdict: is_top_level.then_some(verdict),
+            limits: limits_reached.filter(|_| is_top_level),
             scanner: is_top_level.then_some(scanner),
         };
         serde_json::to_writer(&mut output, &record).map_err(std::io::Error::from)?;

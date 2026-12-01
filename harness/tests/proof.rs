@@ -873,6 +873,8 @@ fn every_kind_of_detection_only_debar_makes_asks_for_a_proof_on_debar_s_own_obje
             .collect(),
         reference_detections: BTreeSet::new(),
         debar_detections: BTreeSet::new(),
+        debar_said_which_limits_it_reached: true,
+        limits_left_to_the_run: BTreeSet::new(),
     };
 
     let requests = proof_requests(&compared, Path::new("input"), Path::new("objects"));
@@ -1822,6 +1824,8 @@ fn only_a_detection_the_reference_reported_another_name_beside_is_provable_only_
             .collect(),
         reference_detections: BTreeSet::new(),
         debar_detections: BTreeSet::new(),
+        debar_said_which_limits_it_reached: true,
+        limits_left_to_the_run: BTreeSet::new(),
     };
 
     let provable_in: Vec<ProvableIn> =

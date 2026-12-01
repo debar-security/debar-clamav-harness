@@ -1,4 +1,6 @@
-use harness_report::{ObjectId, Report, ReportError, Verdict};
+use std::collections::BTreeSet;
+
+use harness_report::{Limit, ObjectId, Report, ReportError, Verdict};
 
 const TOP_LEVEL_ZIP: &str = r#"{"schema":1,"id":0,"parent":null,"depth":0,"type":"CL_TYPE_ZIP","size":487,"sha256":"380e61e6ebec633a6e12702dc78eabe3d4635d97f8fb07b8d861077956ca65e2","detections":[],"verdict":"strong_indicator","scanner":{"name":"ClamAV","version":"1.5.4","databases":[{"name":"bytecode","version":339},{"name":"daily","version":28165},{"name":"main","version":63}]}}"#;
 const EICAR_ENTRY: &str = r#"{"schema":1,"id":1,"parent":0,"depth":1,"type":"CL_TYPE_TEXT_ASCII","size":68,"sha256":"275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f","detections":["Eicar-Test-Signature","Eicar-Signature"]}"#;
@@ -95,7 +97,7 @@ fn a_child_carrying_a_verdict_is_rejected() {
     );
     assert!(matches!(
         read(&[TOP_LEVEL_ZIP, &child_with_verdict]),
-        Err(ReportError::VerdictOnChild { line: 2 })
+        Err(ReportError::TopLevelFactOnChild { line: 2 })
     ));
 }
 
@@ -228,4 +230,190 @@ fn a_verdict_is_shown_by_the_name_the_schema_gives_it() {
             format!("\"{verdict}\"")
         );
     }
+}
+
+fn with_limits(top_level: &str, limits: &str) -> String {
+    top_level.replace(r#""verdict""#, &format!(r#""limits":{limits},"verdict""#))
+}
+
+#[test]
+fn a_report_names_every_limit_its_scan_reached() {
+    let stopped = with_limits(TOP_LEVEL_ZIP, r#"["scan-time","files"]"#);
+    let report = read(&[&stopped, EICAR_ENTRY]).unwrap();
+    assert_eq!(
+        report.limits_reached(),
+        Some(&BTreeSet::from([Limit::ScanTime, Limit::Files]))
+    );
+}
+
+#[test]
+fn a_report_naming_no_limit_reached_none() {
+    let finished = with_limits(TOP_LEVEL_ZIP, "[]");
+    assert_eq!(
+        read(&[&finished]).unwrap().limits_reached(),
+        Some(&BTreeSet::new())
+    );
+}
+
+#[test]
+fn a_report_without_limits_does_not_say_which_were_reached() {
+    assert_eq!(read(&[TOP_LEVEL_ZIP]).unwrap().limits_reached(), None);
+}
+
+#[test]
+fn each_limit_is_named_as_the_schema_names_it() {
+    let every_limit = with_limits(
+        TOP_LEVEL_ZIP,
+        r#"["scan-time","file-size","scan-size","files","recursion","vba-module-size","decoded-script-size","held-bytes","email-line-folds","email-header-bytes","email-headers","email-mime-arguments","email-mime-parts"]"#,
+    );
+    assert_eq!(
+        read(&[&every_limit]).unwrap().limits_reached(),
+        Some(&BTreeSet::from([
+            Limit::ScanTime,
+            Limit::FileSize,
+            Limit::ScanSize,
+            Limit::Files,
+            Limit::Recursion,
+            Limit::VbaModuleSize,
+            Limit::DecodedScriptSize,
+            Limit::HeldBytes,
+            Limit::EmailLineFolds,
+            Limit::EmailHeaderBytes,
+            Limit::EmailHeaders,
+            Limit::EmailMimeArguments,
+            Limit::EmailMimeParts,
+        ]))
+    );
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../report.schema.json")).unwrap();
+    let names: Vec<&str> = schema
+        .pointer("/$defs/limits/items/enum")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "scan-time",
+            "file-size",
+            "scan-size",
+            "files",
+            "recursion",
+            "vba-module-size",
+            "decoded-script-size",
+            "held-bytes",
+            "email-line-folds",
+            "email-header-bytes",
+            "email-headers",
+            "email-mime-arguments",
+            "email-mime-parts"
+        ]
+    );
+    for limit in [
+        Limit::ScanTime,
+        Limit::FileSize,
+        Limit::ScanSize,
+        Limit::Files,
+        Limit::Recursion,
+        Limit::VbaModuleSize,
+        Limit::DecodedScriptSize,
+        Limit::HeldBytes,
+        Limit::EmailLineFolds,
+        Limit::EmailHeaderBytes,
+        Limit::EmailHeaders,
+        Limit::EmailMimeArguments,
+        Limit::EmailMimeParts,
+    ] {
+        assert_eq!(
+            serde_json::to_string(&limit).unwrap(),
+            format!("\"{limit}\"")
+        );
+    }
+}
+
+#[test]
+fn a_limit_the_schema_does_not_name_is_rejected_by_its_name() {
+    let unknown = with_limits(TOP_LEVEL_ZIP, r#"["files","patience"]"#);
+    let error = read(&[&unknown]).unwrap_err();
+    assert!(
+        matches!(&error, ReportError::UnknownLimit { name } if name == "patience"),
+        "{error:?}"
+    );
+    let message = error.to_string();
+    assert!(message.contains("patience"), "{message}");
+    assert!(message.contains("held-bytes"), "{message}");
+}
+
+#[test]
+fn a_limit_that_is_not_a_name_is_malformed() {
+    let number = with_limits(TOP_LEVEL_ZIP, "[3]");
+    assert!(matches!(
+        read(&[&number]),
+        Err(ReportError::Malformed { line: 1, .. })
+    ));
+}
+
+#[test]
+fn a_limit_named_twice_is_rejected() {
+    let repeated = with_limits(TOP_LEVEL_ZIP, r#"["files","files"]"#);
+    assert!(matches!(
+        read(&[&repeated]),
+        Err(ReportError::LimitNamedTwice {
+            limit: Limit::Files
+        })
+    ));
+}
+
+#[test]
+fn a_child_naming_limits_is_rejected() {
+    let child_with_limits = EICAR_ENTRY.replace(r#""detections""#, r#""limits":[],"detections""#);
+    assert!(matches!(
+        read(&[TOP_LEVEL_ZIP, &child_with_limits]),
+        Err(ReportError::TopLevelFactOnChild { line: 2 })
+    ));
+}
+
+#[test]
+fn the_limits_a_report_names_are_written_and_read_back() {
+    let stopped = with_limits(TOP_LEVEL_ZIP, r#"["recursion","scan-time"]"#);
+    for report in [
+        read(&[&stopped, EICAR_ENTRY]).unwrap(),
+        read(&[&with_limits(TOP_LEVEL_ZIP, "[]")]).unwrap(),
+        read(&[TOP_LEVEL_ZIP]).unwrap(),
+    ] {
+        let mut written = Vec::new();
+        report.write(&mut written).unwrap();
+        assert_eq!(Report::read(written.as_slice()).unwrap(), report);
+    }
+}
+
+#[test]
+fn a_report_that_does_not_say_which_limits_were_reached_is_written_without_them() {
+    let mut written = Vec::new();
+    read(&[TOP_LEVEL_ZIP]).unwrap().write(&mut written).unwrap();
+    let top_level: serde_json::Value = serde_json::from_slice(&written).unwrap();
+    assert_eq!(top_level.get("limits"), None);
+}
+
+#[test]
+fn limits_are_set_on_a_report_built_from_its_parts() {
+    let report = read(&[TOP_LEVEL_ZIP])
+        .unwrap()
+        .with_limits_reached(BTreeSet::from([Limit::ScanSize]));
+    let mut written = Vec::new();
+    report.write(&mut written).unwrap();
+    let top_level: serde_json::Value = serde_json::from_slice(&written).unwrap();
+    assert_eq!(top_level["limits"], serde_json::json!(["scan-size"]));
+}
+
+#[test]
+fn a_null_limits_field_is_rejected() {
+    let null_limits = with_limits(TOP_LEVEL_ZIP, "null");
+    assert!(matches!(
+        read(&[&null_limits]),
+        Err(ReportError::Malformed { line: 1, .. })
+    ));
 }

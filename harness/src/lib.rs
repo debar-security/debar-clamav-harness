@@ -8,6 +8,7 @@ pub mod inputs;
 pub mod matching;
 pub mod no_follow;
 pub mod observer;
+mod printable_name;
 pub mod proof;
 pub mod ratchet;
 pub mod run;
