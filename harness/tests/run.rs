@@ -2,10 +2,17 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use harness::debar_command::{DebarCommand, DebarCommandError};
 use harness::inputs::Inputs;
 use harness::matching::Matching;
+use harness::no_follow;
+use harness::observer::{
+    RunUntilStalled, database_copy_arguments, observe_until_settled, observer_container_arguments,
+    observer_error_log, output_within, run_chunks_until_one_fails, run_until_stalled,
+};
+use harness::run::compare_reports;
 use harness::scan_options::{ScanOptions, ScanOptionsError};
 
 struct Scratch(PathBuf);
@@ -91,7 +98,7 @@ fn the_debar_command_is_told_its_input_report_and_databases_through_the_environm
             &report,
             Matching::EveryMatch,
             &ScanOptions::default(),
-            &scratch.0.join("objects"),
+            Path::new("/objects"),
         )
         .unwrap();
 
@@ -198,6 +205,609 @@ fn a_raw_only_scan_cannot_be_asked_to_alert_on_limits() {
         ScanOptions::parse("--alert-exceeds-max --raw-only"),
         Err(ScanOptionsError::RawOnlyRaisesNoAlerts)
     );
+}
+
+#[test]
+fn a_debar_command_that_outlives_its_time_limit_is_stopped_with_everything_it_started() {
+    let scratch = Scratch::new("time-limit");
+    let input = scratch.file("input.txt", b"input");
+    let report = scratch.0.join("report.txt");
+    let command = DebarCommand::with_time_limit(
+        r#"(sleep 3; touch "$HARNESS_REPORT") & wait"#.to_owned(),
+        Duration::from_secs(1),
+    );
+
+    let outcome = command.run(
+        &input,
+        Path::new("/databases"),
+        &report,
+        Matching::EveryMatch,
+        &ScanOptions::default(),
+        Path::new("/objects"),
+    );
+
+    assert!(matches!(outcome, Err(DebarCommandError::TimedOut { .. })));
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!report.exists());
+}
+
+#[test]
+fn a_debar_command_within_its_time_limit_runs_as_without_one() {
+    let scratch = Scratch::new("within-time-limit");
+    let input = scratch.file("input.txt", b"input");
+    let report = scratch.0.join("report.txt");
+    let command = DebarCommand::with_time_limit(
+        r#"printf done > "$HARNESS_REPORT""#.to_owned(),
+        Duration::from_secs(30),
+    );
+
+    command
+        .run(
+            &input,
+            Path::new("/databases"),
+            &report,
+            Matching::EveryMatch,
+            &ScanOptions::default(),
+            Path::new("/objects"),
+        )
+        .unwrap();
+
+    assert_eq!(fs::read_to_string(&report).unwrap(), "done");
+}
+
+#[test]
+fn an_input_the_observer_fails_on_is_unreported_and_every_other_input_is_still_observed() {
+    let failing = [3, 7];
+    let mut batches = Vec::new();
+
+    let reported = observe_until_settled(
+        10,
+        |batch: &[usize]| {
+            batches.push(batch.to_vec());
+            Ok::<(), ()>(())
+        },
+        |input| !failing.contains(&input),
+    )
+    .unwrap();
+
+    assert_eq!(
+        reported,
+        [true, true, true, false, true, true, true, false, true, true]
+    );
+    assert_eq!(batches, [vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9]]);
+}
+
+#[test]
+fn after_a_crash_the_inputs_unreported_before_the_last_report_are_failures_and_the_crash_is_the_first_unreported_after_it()
+ {
+    let failing = 1;
+    let crash_on = 3;
+    let mut written = std::collections::BTreeSet::new();
+    let mut batches = Vec::new();
+
+    let reported = {
+        let written_cell = std::cell::RefCell::new(&mut written);
+        observe_until_settled(
+            6,
+            |batch: &[usize]| {
+                batches.push(batch.to_vec());
+                for &input in batch {
+                    if input == crash_on {
+                        break;
+                    }
+                    if input != failing {
+                        written_cell.borrow_mut().insert(input);
+                    }
+                }
+                Ok::<(), ()>(())
+            },
+            |input| written_cell.borrow().contains(&input),
+        )
+        .unwrap()
+    };
+
+    assert_eq!(reported, [true, false, true, false, true, true]);
+    assert_eq!(batches, [vec![0, 1, 2, 3, 4, 5], vec![4, 5]]);
+}
+
+#[test]
+fn an_observer_that_stops_reporting_for_longer_than_the_limit_per_input_is_stopped() {
+    let scratch = Scratch::new("observer-stalls");
+    let reports = scratch.0.clone();
+    let mut command = std::process::Command::new("sh");
+    command
+        .arg("-c")
+        .arg(r#"touch "$0/0.jsonl"; exec sleep 30"#)
+        .arg(&reports);
+    let started = std::time::Instant::now();
+
+    let outcome = run_until_stalled(
+        command,
+        || Ok(fs::read_dir(&reports).unwrap().count()),
+        Duration::from_secs(2),
+        Duration::from_secs(5),
+        |child| {
+            child.kill().unwrap();
+            true
+        },
+    )
+    .unwrap();
+
+    assert!(matches!(outcome, RunUntilStalled::Stalled));
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn an_observer_that_keeps_reporting_within_the_limit_per_input_runs_past_it_in_total() {
+    let scratch = Scratch::new("observer-progresses");
+    let reports = scratch.0.clone();
+    let mut command = std::process::Command::new("sh");
+    command
+        .arg("-c")
+        .arg(r#"for input in 0 1 2 3; do sleep 1; touch "$0/$input.jsonl"; done"#)
+        .arg(&reports);
+
+    let outcome = run_until_stalled(
+        command,
+        || Ok(fs::read_dir(&reports).unwrap().count()),
+        Duration::from_secs(2),
+        Duration::from_secs(5),
+        |child| {
+            child.kill().unwrap();
+            true
+        },
+    )
+    .unwrap();
+
+    assert!(matches!(outcome, RunUntilStalled::Finished(status) if status.success()));
+    assert_eq!(fs::read_dir(&reports).unwrap().count(), 4);
+}
+
+#[test]
+fn a_debar_command_killed_within_its_time_limit_failed_and_did_not_time_out() {
+    let scratch = Scratch::new("killed-within-time-limit");
+    let input = scratch.file("input.txt", b"input");
+    let command = DebarCommand::with_time_limit("exit 137".to_owned(), Duration::from_secs(30));
+
+    let outcome = command.run(
+        &input,
+        Path::new("/databases"),
+        &scratch.0.join("report"),
+        Matching::EveryMatch,
+        &ScanOptions::default(),
+        Path::new("/objects"),
+    );
+
+    assert!(
+        matches!(outcome, Err(DebarCommandError::Failed { .. })),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn an_observer_crash_part_way_through_is_retried_after_the_input_it_crashed_on() {
+    let crash_on = 2;
+    let mut written = std::collections::BTreeSet::new();
+    let mut batches = Vec::new();
+
+    let reported = {
+        let written_cell = std::cell::RefCell::new(&mut written);
+        observe_until_settled(
+            5,
+            |batch: &[usize]| {
+                batches.push(batch.to_vec());
+                for &input in batch {
+                    if input == crash_on {
+                        break;
+                    }
+                    written_cell.borrow_mut().insert(input);
+                }
+                Ok::<(), ()>(())
+            },
+            |input| written_cell.borrow().contains(&input),
+        )
+        .unwrap()
+    };
+
+    assert_eq!(reported, [true, true, false, true, true]);
+    assert_eq!(batches, [vec![0, 1, 2, 3, 4], vec![3, 4]]);
+}
+
+#[test]
+fn an_observer_that_reports_on_no_input_at_all_is_retried_once_after_the_first_input_and_then_given_up()
+ {
+    let mut batches = Vec::new();
+
+    let reported = observe_until_settled(
+        4,
+        |batch: &[usize]| {
+            batches.push(batch.to_vec());
+            Ok::<(), ()>(())
+        },
+        |_| false,
+    )
+    .unwrap();
+
+    assert_eq!(reported, [false; 4]);
+    assert_eq!(batches, [vec![0, 1, 2, 3], vec![1, 2, 3]]);
+}
+
+#[test]
+fn an_observer_crash_on_the_first_input_is_retried_from_the_second() {
+    let crash_on = 0;
+    let mut written = std::collections::BTreeSet::new();
+    let mut batches = Vec::new();
+
+    let reported = {
+        let written_cell = std::cell::RefCell::new(&mut written);
+        observe_until_settled(
+            5,
+            |batch: &[usize]| {
+                batches.push(batch.to_vec());
+                for &input in batch {
+                    if input == crash_on {
+                        break;
+                    }
+                    written_cell.borrow_mut().insert(input);
+                }
+                Ok::<(), ()>(())
+            },
+            |input| written_cell.borrow().contains(&input),
+        )
+        .unwrap()
+    };
+
+    assert_eq!(reported, [false, true, true, true, true]);
+    assert_eq!(batches, [vec![0, 1, 2, 3, 4], vec![1, 2, 3, 4]]);
+}
+
+#[test]
+fn the_debar_command_output_never_reaches_the_harness_output() {
+    const CHILD: &str = "HARNESS_TEST_DEBAR_COMMAND_OUTPUT_CHILD";
+    const FORGED_ROW: &str = "| CL_TYPE_FORGED | 1 | 1 | 1 | 100.0% of 1 |";
+    if std::env::var_os(CHILD).is_some() {
+        let scratch = Scratch::new("output-child");
+        let input = scratch.file("input.txt", b"input");
+        for command in [
+            DebarCommand::new(format!("printf '%s\\n' '{FORGED_ROW}'")),
+            DebarCommand::with_time_limit(
+                format!("printf '%s\\n' '{FORGED_ROW}'"),
+                Duration::from_secs(30),
+            ),
+        ] {
+            command
+                .run(
+                    &input,
+                    Path::new("/databases"),
+                    &scratch.0.join("report"),
+                    Matching::EveryMatch,
+                    &ScanOptions::default(),
+                    Path::new("/objects"),
+                )
+                .unwrap();
+        }
+        return;
+    }
+
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "the_debar_command_output_never_reaches_the_harness_output",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+
+    assert!(child.status.success(), "{child:?}");
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(!stdout.contains(FORGED_ROW), "{stdout}");
+    assert_eq!(
+        String::from_utf8_lossy(&child.stderr)
+            .matches(FORGED_ROW)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn the_observer_container_is_named_labelled_and_locked_down_and_runs_as_the_reports_owner_reading_the_harness_databases_read_only()
+ {
+    let arguments = observer_container_arguments(
+        "observer-image",
+        "harness-observer-7",
+        &["debar-malware-coverage-run=/runs/7".to_owned()],
+        "1001:1001",
+        Path::new("/work/inputs"),
+        Path::new("/work/reports"),
+        Path::new("/work/databases"),
+    );
+
+    assert_eq!(
+        arguments,
+        [
+            "run",
+            "--rm",
+            "--name",
+            "harness-observer-7",
+            "--label",
+            "debar-clamav-harness",
+            "--label",
+            "debar-malware-coverage-run=/runs/7",
+            "--network",
+            "none",
+            "--read-only",
+            "--tmpfs",
+            "/tmp:size=4g",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--memory",
+            "8g",
+            "--memory-swap",
+            "8g",
+            "--pids-limit",
+            "256",
+            "--user",
+            "1001:1001",
+            "--volume",
+            "/work/inputs:/input:ro",
+            "--volume",
+            "/work/reports:/reports",
+            "--volume",
+            "/work/databases:/var/lib/clamav:ro",
+            "observer-image",
+        ]
+    );
+}
+
+#[test]
+fn a_report_reached_through_a_symbolic_link_is_refused() {
+    let scratch = Scratch::new("linked-report");
+    let report = b"{\"schema\":1}\n";
+    let real = scratch.file("real.jsonl", report);
+    let linked = scratch.0.join("linked.jsonl");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+
+    let compared = compare_reports("linked".to_owned(), &linked, None, &real);
+
+    assert!(
+        matches!(&compared, Err(error) if error.to_string().contains("symbolic link")),
+        "{:?}",
+        compared.err()
+    );
+}
+
+#[test]
+fn a_file_opened_or_created_through_a_symbolic_link_is_refused_and_its_target_is_untouched() {
+    let scratch = Scratch::new("linked-log");
+    let target = scratch.file("elsewhere.txt", b"not the harness's");
+    let linked = scratch.0.join("observer-errors.log");
+    std::os::unix::fs::symlink(&target, &linked).unwrap();
+
+    assert!(no_follow::create(&linked).is_err());
+    assert!(no_follow::open(&linked).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"not the harness's");
+    assert!(no_follow::create(&scratch.0.join("plain.log")).is_ok());
+}
+
+#[test]
+fn the_observer_error_log_lies_outside_the_directory_the_observer_can_write() {
+    let reports = Path::new("/work/run/reference");
+
+    let log = observer_error_log(reports);
+
+    assert!(!log.starts_with(reports), "{}", log.display());
+    assert_eq!(log.parent(), reports.parent());
+}
+
+#[test]
+fn an_observer_whose_stop_fails_is_not_waited_for_without_a_bound() {
+    for stop_confirmed in [false, true] {
+        let mut command = std::process::Command::new("sh");
+        command.arg("-c").arg("exec sleep 30");
+        let started = std::time::Instant::now();
+
+        let outcome = run_until_stalled(
+            command,
+            || Ok(0),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            |_| stop_confirmed,
+        )
+        .unwrap();
+
+        assert!(
+            matches!(outcome, RunUntilStalled::NotStopped),
+            "{stop_confirmed}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+}
+
+#[test]
+fn after_a_chunk_of_inputs_is_interrupted_no_later_chunk_runs_until_it_is_recovered() {
+    let mut chunks = Vec::new();
+
+    let every_chunk_observed = run_chunks_until_one_fails(&[0, 1, 2, 3, 4, 5], 2, |chunk| {
+        chunks.push(chunk.to_vec());
+        Ok::<bool, ()>(chunk != [2, 3])
+    })
+    .unwrap();
+
+    assert!(!every_chunk_observed);
+    assert_eq!(chunks, [vec![0, 1], vec![2, 3]]);
+}
+
+#[test]
+fn a_results_file_inside_a_directory_the_work_directory_setup_deletes_is_refused() {
+    let scratch = Scratch::new("results-in-work");
+    scratch.file("inputs/a.txt", b"a");
+    let work = scratch.0.join("work");
+    fs::create_dir_all(work.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(&work, scratch.0.join("link-to-work")).unwrap();
+
+    for (results, refused) in [
+        (work.join("debar/results.jsonl"), true),
+        (work.join("reference/results.jsonl"), true),
+        (work.join("reference.observer-errors.log"), true),
+        (work.join("reference-every-match.observer-errors.log"), true),
+        (work.join("elsewhere/../debar/results.jsonl"), true),
+        (scratch.0.join("link-to-work/proofs/results.jsonl"), true),
+        (work.join("debar/../results.jsonl"), false),
+        (work.join("results.jsonl"), false),
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_harness"))
+            .arg("coverage")
+            .arg("--input")
+            .arg(scratch.0.join("inputs"))
+            .arg("--debar-command")
+            .arg("true")
+            .arg("--observer-image")
+            .arg("no-such-image-the-test-never-runs")
+            .arg("--work-directory")
+            .arg(&work)
+            .arg("--results")
+            .arg(&results)
+            .env("PATH", "/nonexistent")
+            .output()
+            .unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+
+        assert_eq!(
+            errors.contains("the work directory's setup deletes"),
+            refused,
+            "{}: {errors}",
+            results.display()
+        );
+        assert!(!output.status.success());
+    }
+}
+
+#[test]
+fn an_observer_whose_watch_fails_is_stopped_before_the_failure_is_reported() {
+    let mut command = std::process::Command::new("sh");
+    command.arg("-c").arg("exec sleep 30");
+    let stopped = std::cell::Cell::new(false);
+    let started = std::time::Instant::now();
+
+    let outcome = run_until_stalled(
+        command,
+        || Err(std::io::Error::other("the reports directory went away")),
+        Duration::from_secs(60),
+        Duration::from_secs(1),
+        |child| {
+            stopped.set(true);
+            child.kill().unwrap();
+            true
+        },
+    );
+
+    assert!(outcome.is_err());
+    assert!(stopped.get());
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn the_container_the_databases_are_copied_from_carries_the_harness_label_and_the_run_s() {
+    assert_eq!(
+        database_copy_arguments(
+            "observer-image",
+            &["debar-malware-coverage-run=/runs/7".to_owned()]
+        ),
+        [
+            "create",
+            "--label",
+            "debar-clamav-harness",
+            "--label",
+            "debar-malware-coverage-run=/runs/7",
+            "--network",
+            "none",
+            "observer-image",
+        ]
+    );
+}
+
+#[test]
+fn every_container_a_coverage_run_starts_carries_the_label_it_is_given() {
+    let scratch = Scratch::new("container-label");
+    scratch.file("inputs/a.txt", b"a");
+    let calls = scratch.0.join("calls");
+    let fake_docker = scratch.file(
+        "bin/docker",
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n", calls.display()).as_bytes(),
+    );
+    let mut permissions = fs::metadata(&fake_docker).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+    fs::set_permissions(&fake_docker, permissions).unwrap();
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_harness"))
+        .arg("coverage")
+        .arg("--input")
+        .arg(scratch.0.join("inputs"))
+        .arg("--debar-command")
+        .arg("true")
+        .arg("--work-directory")
+        .arg(scratch.0.join("work"))
+        .arg("--container-label")
+        .arg("debar-malware-coverage-run=/runs/7")
+        .env("PATH", scratch.0.join("bin"))
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let calls = fs::read_to_string(&calls).unwrap();
+    assert!(
+        calls.starts_with(
+            "create --label debar-clamav-harness --label debar-malware-coverage-run=/runs/7 "
+        ),
+        "{calls}"
+    );
+}
+
+#[test]
+fn a_timed_out_debar_command_whose_cleanup_reports_failure_is_not_stopped_rather_than_timed_out() {
+    let scratch = Scratch::new("cleanup-failed");
+    let input = scratch.file("input.txt", b"input");
+    let command = DebarCommand::with_time_limit(
+        r"trap 'exit 86' TERM; sleep 30 & wait".to_owned(),
+        Duration::from_secs(1),
+    );
+
+    let outcome = command.run(
+        &input,
+        Path::new("/databases"),
+        &scratch.0.join("report"),
+        Matching::EveryMatch,
+        &ScanOptions::default(),
+        Path::new("/objects"),
+    );
+
+    assert!(
+        matches!(outcome, Err(DebarCommandError::NotStopped { .. })),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn a_docker_call_that_does_not_answer_in_time_is_stopped_and_counts_as_no_answer() {
+    let mut hanging = std::process::Command::new("sh");
+    hanging.arg("-c").arg("exec sleep 30");
+    let started = std::time::Instant::now();
+
+    let answer = output_within(hanging, Duration::from_secs(1)).unwrap();
+
+    assert!(answer.is_none());
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let mut answering = std::process::Command::new("sh");
+    answering.arg("-c").arg("echo gone >&2; exit 1");
+    let answer = output_within(answering, Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer.stderr, b"gone\n");
+    assert!(!answer.status.success());
 }
 
 #[test]
@@ -331,4 +941,87 @@ fn every_proof_scan_raises_each_limit_the_job_lowered_and_alerts_on_any_limit_it
     assert_eq!(value_of("--max-files"), Some("0"));
     assert_eq!(value_of("--max-recursion"), Some("100"));
     assert!(words.iter().any(|word| word == "--alert-exceeds-max"));
+}
+
+#[test]
+fn a_debar_command_that_cannot_clear_the_run_s_containers_stops_the_run_whenever_it_exits() {
+    let scratch = Scratch::new("containers-not-cleared");
+    let input = scratch.file("input.txt", b"input");
+    for command in [
+        DebarCommand::new("exit 86".to_owned()),
+        DebarCommand::with_time_limit("exit 86".to_owned(), Duration::from_secs(30)),
+    ] {
+        let started = std::time::Instant::now();
+
+        let outcome = command.run(
+            &input,
+            Path::new("/databases"),
+            &scratch.0.join("report"),
+            Matching::EveryMatch,
+            &ScanOptions::default(),
+            Path::new("/objects"),
+        );
+
+        assert!(
+            matches!(outcome, Err(DebarCommandError::ContainersNotCleared { .. })),
+            "{outcome:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+}
+
+#[test]
+fn a_failed_watch_followed_by_a_stop_that_cannot_be_confirmed_says_the_observer_may_still_be_alive()
+{
+    let mut command = std::process::Command::new("sh");
+    command.arg("-c").arg("exec sleep 30");
+
+    let outcome = run_until_stalled(
+        command,
+        || Err(std::io::Error::other("the reports directory went away")),
+        Duration::from_secs(60),
+        Duration::from_secs(1),
+        |_| false,
+    );
+
+    let error = outcome.err().unwrap().to_string();
+    assert!(error.contains("the reports directory went away"), "{error}");
+    assert!(error.contains("may still be alive"), "{error}");
+}
+
+#[test]
+fn an_observer_whose_client_failed_while_its_container_still_runs_stops_the_run() {
+    let scratch = Scratch::new("client-failed");
+    scratch.file("inputs/a.txt", b"a");
+    let fake_docker = scratch.file(
+        "bin/docker",
+        b"#!/bin/sh\ncase \"$1\" in\n  create) echo copy-container ;;\n  cp) mkdir -p \"$3\" ;;\n  rm) ;;\n  run) exit 2 ;;\n  kill) exit 1 ;;\n  container) echo true ;;\nesac\n",
+    );
+    let mut permissions = fs::metadata(&fake_docker).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+    fs::set_permissions(&fake_docker, permissions).unwrap();
+    let started = std::time::Instant::now();
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_harness"))
+        .arg("coverage")
+        .arg("--input")
+        .arg(scratch.0.join("inputs"))
+        .arg("--debar-command")
+        .arg("true")
+        .arg("--work-directory")
+        .arg(scratch.0.join("work"))
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", scratch.0.join("bin").display()),
+        )
+        .output()
+        .unwrap();
+
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        errors.contains("could not be confirmed stopped"),
+        "{errors}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(30));
 }

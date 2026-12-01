@@ -18,6 +18,7 @@
 #define SCANNER_NAME "ClamAV"
 #define SHA256_ALGORITHM "sha2-256"
 #define EXIT_OBSERVATION_FAILED 2
+#define PARTIAL_REPORT_SUFFIX ".partial"
 
 #define CLAMSCAN_DEFAULT_PARSERS                                                                \
     (CL_SCAN_PARSE_ARCHIVE | CL_SCAN_PARSE_ELF | CL_SCAN_PARSE_PDF | CL_SCAN_PARSE_SWF |       \
@@ -422,20 +423,30 @@ static bool write_report(const char *report_path, struct scan_observation *obser
                          const struct database_versions *databases)
 {
     const char *verdict_text = verdict_name(verdict);
-    FILE *report             = fopen(report_path, "w");
-    if (report == NULL || verdict_text == NULL) {
+    char *partial_path       = NULL;
+    if (verdict_text == NULL || asprintf(&partial_path, "%s%s", report_path, PARTIAL_REPORT_SUFFIX) < 0) {
         fprintf(stderr, "clamav-observer: cannot write %s: %s\n", report_path, strerror(errno));
-        if (report != NULL) {
-            fclose(report);
-        }
+        return false;
+    }
+    FILE *report = fopen(partial_path, "w");
+    if (report == NULL) {
+        fprintf(stderr, "clamav-observer: cannot write %s: %s\n", partial_path, strerror(errno));
+        free(partial_path);
         return false;
     }
     for (size_t index = 0; index < observation->reached_order.count; index++) {
         const struct observed_object *object = reached_object(observation, observation->reached_order.ids[index]);
         write_object(report, object, index == 0 ? verdict_text : NULL, databases);
     }
-    bool written = !ferror(report);
-    return fclose(report) == 0 && written;
+    bool written   = !ferror(report);
+    bool closed    = fclose(report) == 0;
+    bool published = written && closed && rename(partial_path, report_path) == 0;
+    if (!published) {
+        fprintf(stderr, "clamav-observer: cannot write %s: %s\n", report_path, strerror(errno));
+        unlink(partial_path);
+    }
+    free(partial_path);
+    return published;
 }
 
 static void release_observation(struct scan_observation *observation)

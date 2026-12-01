@@ -53,6 +53,24 @@ jobs:
           grep --quiet '"detections":\[[^]]*"Eicar-Signature"' "$RUNNER_TEMP/reports/eicar.jsonl"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Publish a report only once it is complete
+        run: |
+          [ "$(ls -A "$RUNNER_TEMP/reports")" = eicar.jsonl ]
+          mkdir -p "$RUNNER_TEMP/unwritable-reports/held.jsonl.partial"
+          chmod 777 "$RUNNER_TEMP/unwritable-reports"
+          if docker run --rm --network none \
+            --volume "$RUNNER_TEMP/input:/input:ro" \
+            --volume "$RUNNER_TEMP/unwritable-reports:/reports" \
+            "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" /input/eicar.com /reports/held.jsonl; then
+            echo "the observer reported success although it could not write the report" >&2
+            exit 1
+          fi
+          if [ -e "$RUNNER_TEMP/unwritable-reports/held.jsonl" ]; then
+            echo "a report appeared at its final name without being written in full first" >&2
+            exit 1
+          fi
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
       - name: Observe it with every limit raised, as a proof scan does
         run: |
           docker run --rm --network none \

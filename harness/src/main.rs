@@ -3,14 +3,19 @@ use std::fs::File;
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use harness::console::print_outcome;
+use harness::coverage::{ResultsFile, tabulate};
 use harness::debar_command::DebarCommand;
 use harness::matching::Matching;
 use harness::observer::Observer;
 use harness::proof::Proofs;
 use harness::ratchet::{Additions, KnownDifferences};
-use harness::run::{Judging, RunSettings, compare_reports, judge, run};
+use harness::run::{
+    CoverageSettings, Judging, RunSettings, compare_reports, judge,
+    lies_where_the_work_directory_setup_deletes, measure_coverage, run,
+};
 use harness::scan_options::ScanOptions;
 
 const USAGE: &str = "usage:
@@ -21,6 +26,9 @@ const USAGE: &str = "usage:
               [--work-directory DIRECTORY]
               [--manifest FILE] [--matching every|first] [--scan-options OPTIONS]
               [--judge differences|clean-inputs]
+  harness coverage --input DIRECTORY --debar-command COMMAND [--results FILE]
+                   [--observer-image IMAGE] [--work-directory DIRECTORY]
+                   [--container-label KEY=VALUE]
 
 harness run scans every file of the input with the reference observer and with COMMAND,
 which runs under sh -c with HARNESS_INPUT, HARNESS_REPORT, HARNESS_DATABASES and
@@ -73,6 +81,20 @@ Debar reports for an input that the reference does not report anywhere in it, an
 stronger verdict from Debar; nothing else is judged, and no proof, decision or known
 difference passes one.
 
+harness coverage scans every file of the input with both scanners, with all-match and the
+default settings, and prints, per the reference's type of each file, how many files the
+reference detects and of those how many Debar detects under a name the reference reports.
+A file COMMAND fails on, does not finish within five minutes of wall-clock time, or reports
+as other content, counts as one Debar failed to scan. A file the reference fails on, or on
+which the observer reports nothing for five minutes, counts as one the reference failed to
+scan, left out of the share; either way the measurement goes on.
+With --results it also writes one JSON line per file as soon as the file is measured: its
+kind, both scanners' names and, for a file on which Debar misses a name the reference
+reports, the inferred reason. It exits 1 when Debar loaded other databases than the
+reference on any file, since the table then does not compare like with like.
+--container-label adds KEY=VALUE to every container it starts, beside the harness's own label,
+so a run's containers can be found, removed and checked by it.
+
 Exit status: 0 when every difference is a known one and every addition passes, 1 when a new
 difference or a failing addition (or, on clean inputs, a false positive) was found, 2 when the
 comparison could not be made.";
@@ -80,6 +102,7 @@ comparison could not be made.";
 const EXIT_NEW_DIFFERENCES: u8 = 1;
 const EXIT_NOT_COMPARED: u8 = 2;
 const DEFAULT_WORK_DIRECTORY_NAME: &str = "debar-clamav-harness";
+const COVERAGE_TIME_LIMIT_PER_SAMPLE: Duration = Duration::from_secs(300);
 
 enum Task {
     Compare {
@@ -101,6 +124,14 @@ enum Task {
         scan_options: ScanOptions,
         judging: Judging,
     },
+    Coverage {
+        input: PathBuf,
+        debar_command: String,
+        observer_image: Option<String>,
+        work_directory: Option<PathBuf>,
+        results: Option<PathBuf>,
+        container_label: Option<String>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -116,6 +147,54 @@ fn main() -> ExitCode {
 
 fn perform(task: Task) -> Result<bool, String> {
     let outcome = match task {
+        Task::Coverage {
+            input,
+            debar_command,
+            observer_image,
+            work_directory,
+            results,
+            container_label,
+        } => {
+            let observer =
+                observer(observer_image).with_time_limit_per_input(COVERAGE_TIME_LIMIT_PER_SAMPLE);
+            let observer = match container_label {
+                Some(label) => observer.with_run_label(label),
+                None => observer,
+            };
+            let settings = CoverageSettings {
+                input,
+                debar_command: DebarCommand::with_time_limit(
+                    debar_command,
+                    COVERAGE_TIME_LIMIT_PER_SAMPLE,
+                ),
+                observer,
+                work_directory: work_directory_or_default(work_directory),
+            };
+            if let Some(path) = results.as_deref().filter(|path| {
+                lies_where_the_work_directory_setup_deletes(&settings.work_directory, path)
+            }) {
+                return Err(format!(
+                    "--results {} lies where the work directory's setup deletes; name a file outside {}'s databases, reference, reference-every-match and debar",
+                    path.display(),
+                    settings.work_directory.display()
+                ));
+            }
+            let mut results = results
+                .as_deref()
+                .map(ResultsFile::create)
+                .transpose()
+                .map_err(|error| error.to_string())?;
+            let samples = measure_coverage(&settings, |sample| {
+                results
+                    .as_mut()
+                    .map_or(Ok(()), |results| results.record(sample))
+                    .map_err(|error| error.to_string())
+            })
+            .map_err(|error| error.to_string())?;
+            let table = tabulate(&samples);
+            print!("{table}");
+            return Ok(table.samples_with_other_databases() == 0);
+        }
         Task::Compare {
             reference,
             reference_every_match,
@@ -149,15 +228,13 @@ fn perform(task: Task) -> Result<bool, String> {
             let settings = RunSettings {
                 input,
                 debar_command: DebarCommand::new(debar_command),
-                observer: observer_image
-                    .map_or_else(Observer::pinned, |image| Observer::new(&image)),
+                observer: observer(observer_image),
                 matching,
                 scan_options,
                 known_differences: read_known_differences(known_differences.as_deref())?,
                 additions: read_additions(additions.as_deref())?,
                 judging,
-                work_directory: work_directory
-                    .unwrap_or_else(|| std::env::temp_dir().join(DEFAULT_WORK_DIRECTORY_NAME)),
+                work_directory: work_directory_or_default(work_directory),
                 manifest,
             };
             run(&settings).map_err(|error| error.to_string())?
@@ -165,6 +242,14 @@ fn perform(task: Task) -> Result<bool, String> {
     };
     print_outcome(&outcome, &mut io::stdout().lock()).map_err(|error| error.to_string())?;
     Ok(!outcome.fails())
+}
+
+fn observer(image: Option<String>) -> Observer {
+    image.map_or_else(Observer::pinned, |image| Observer::new(&image))
+}
+
+fn work_directory_or_default(work_directory: Option<PathBuf>) -> PathBuf {
+    work_directory.unwrap_or_else(|| std::env::temp_dir().join(DEFAULT_WORK_DIRECTORY_NAME))
 }
 
 fn read_known_differences(path: Option<&Path>) -> Result<KnownDifferences, String> {
@@ -244,6 +329,24 @@ fn parse_task(arguments: Vec<OsString>) -> Result<Task, String> {
                 }
             },
         }),
+        Some("coverage") => Ok(Task::Coverage {
+            input: required("--input", options.input.clone())?.into(),
+            debar_command: required("--debar-command", options.debar_command.clone())?
+                .into_string()
+                .map_err(|_| "--debar-command must be valid UTF-8".to_owned())?,
+            observer_image: options
+                .observer_image
+                .map(OsString::into_string)
+                .transpose()
+                .map_err(|_| "--observer-image must be valid UTF-8".to_owned())?,
+            work_directory: options.work_directory.map(PathBuf::from),
+            results: options.results.map(PathBuf::from),
+            container_label: options
+                .container_label
+                .map(OsString::into_string)
+                .transpose()
+                .map_err(|_| "--container-label must be valid UTF-8".to_owned())?,
+        }),
         _ => Err(USAGE.to_owned()),
     }
 }
@@ -262,6 +365,8 @@ struct Options {
     manifest: Option<OsString>,
     matching: Option<OsString>,
     scan_settings: Option<OsString>,
+    results: Option<OsString>,
+    container_label: Option<OsString>,
     judge: Option<OsString>,
 }
 
@@ -280,6 +385,8 @@ impl Options {
             Some("--manifest") => &mut self.manifest,
             Some("--matching") => &mut self.matching,
             Some("--scan-options") => &mut self.scan_settings,
+            Some("--results") => &mut self.results,
+            Some("--container-label") => &mut self.container_label,
             Some("--judge") => &mut self.judge,
             _ => return Err(format!("unknown option {}\n{USAGE}", flag.display())),
         };

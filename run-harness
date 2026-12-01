@@ -19,12 +19,19 @@ if [ ! -x "$docker_cli" ]; then
     docker rm "$container" > /dev/null || exit "$could_not_start"
 fi
 
-exec docker run --rm \
+docker_socket_group="$(docker run --rm --network none \
+    --volume /var/run/docker.sock:/var/run/docker.sock \
+    "$runtime_image" stat -c %g /var/run/docker.sock)"
+
+exec docker run --rm --network none \
+    --user "$(id -u):$(id -g)" \
+    --group-add "$docker_socket_group" \
     --volume /var/run/docker.sock:/var/run/docker.sock \
     --volume "$docker_cli:/usr/local/bin/docker:ro" \
     --volume "$repository:$repository" \
     --volume "$working_directory:$working_directory" \
     --workdir "$working_directory" \
     --env TMPDIR="$temporary_directory" \
+    --env HOME="$temporary_directory" \
     --env PATH="$repository/target/release:/usr/local/bin:/usr/bin:/bin" \
     "$runtime_image" "$repository/target/release/harness" "$@"

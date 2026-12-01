@@ -1,18 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use harness_report::{Report, ReportError, Sha256};
 
 use crate::clean::{CleanJudgement, judge_clean};
 use crate::comparison::{DifferentInputs, compare_in_full, every_detection};
+use crate::coverage::{DebarScan, SampleCoverage, measure_sample};
 use crate::debar_command::{DebarCommand, DebarCommandError};
 use crate::difference::Difference;
 use crate::inputs::{Inputs, InputsError};
 use crate::matching::Matching;
-use crate::observer::{Observer, ObserverError};
+use crate::no_follow;
+use crate::observer::{Observer, ObserverError, observer_error_log};
 use crate::proof::{
     ProofError, ProofReference, ProofRequest, Proofs, Unconfirmed, proof_requests, prove,
     unprovable,
@@ -32,6 +34,13 @@ pub struct RunSettings {
     pub judging: Judging,
     pub work_directory: PathBuf,
     pub manifest: Option<PathBuf>,
+}
+
+pub struct CoverageSettings {
+    pub input: PathBuf,
+    pub debar_command: DebarCommand,
+    pub observer: Observer,
+    pub work_directory: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -89,6 +98,7 @@ pub enum RunError {
         name: String,
         error: DifferentInputs,
     },
+    Results(String),
     Proof(ProofError),
 }
 
@@ -117,6 +127,7 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
         .observe(
             &inputs,
             &work.reference,
+            &work.databases,
             settings.matching,
             &settings.scan_options,
         )
@@ -129,6 +140,7 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
                 .observe(
                     &inputs,
                     &work.reference_every_match,
+                    &work.databases,
                     Matching::EveryMatch,
                     &settings.scan_options,
                 )
@@ -202,6 +214,69 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
     Ok(outcome)
 }
 
+pub fn measure_coverage(
+    settings: &CoverageSettings,
+    mut on_sample: impl FnMut(&SampleCoverage) -> Result<(), String>,
+) -> Result<Vec<SampleCoverage>, RunError> {
+    let inputs = Inputs::find(&settings.input).map_err(RunError::Inputs)?;
+    let work = WorkDirectory::prepare(&settings.work_directory)?;
+    settings
+        .observer
+        .copy_databases(&work.databases)
+        .map_err(RunError::Observer)?;
+    let reference_reports = settings
+        .observer
+        .observe_each(
+            &inputs,
+            &work.reference,
+            &work.databases,
+            Matching::EveryMatch,
+            &ScanOptions::default(),
+        )
+        .map_err(RunError::Observer)?;
+    let mut samples = Vec::new();
+    for ((index, relative), reference_report) in inputs
+        .relative_paths()
+        .iter()
+        .enumerate()
+        .zip(&reference_reports)
+    {
+        let debar_report = work.debar.join(format!("{index}.jsonl"));
+        let scanned = settings.debar_command.run(
+            &inputs.root().join(relative),
+            &work.databases,
+            &debar_report,
+            Matching::EveryMatch,
+            &ScanOptions::default(),
+            &work.debar_objects.join(index.to_string()),
+        );
+        let debar = match scanned {
+            Ok(()) => match read_report(&debar_report) {
+                Ok(report) => DebarScan::Reported(report),
+                Err(unreadable) => DebarScan::Failed(unreadable.to_string()),
+            },
+            Err(DebarCommandError::Failed { status, .. }) => DebarScan::Failed(status.to_string()),
+            Err(timed_out @ DebarCommandError::TimedOut { .. }) => {
+                DebarScan::Failed(timed_out.to_string())
+            }
+            Err(
+                fatal @ (DebarCommandError::NotStarted { .. }
+                | DebarCommandError::NotStopped { .. }
+                | DebarCommandError::ContainersNotCleared { .. }),
+            ) => {
+                return Err(RunError::DebarCommand(fatal));
+            }
+        };
+        let reference = reference_report
+            .as_deref()
+            .and_then(|path| read_report(path).ok());
+        let sample = measure_sample(&relative.display().to_string(), reference.as_ref(), &debar);
+        on_sample(&sample).map_err(RunError::Results)?;
+        samples.push(sample);
+    }
+    Ok(samples)
+}
+
 fn prove_with_reference(
     settings: &RunSettings,
     work: &WorkDirectory,
@@ -218,6 +293,7 @@ fn prove_with_reference(
     };
     let reference = ReferenceWithLimitsRaised {
         observer: &settings.observer,
+        databases: &work.databases,
         raised,
     };
     prove(requests, &work.proofs, &reference).map_err(RunError::Proof)
@@ -225,6 +301,7 @@ fn prove_with_reference(
 
 struct ReferenceWithLimitsRaised<'settings> {
     observer: &'settings Observer,
+    databases: &'settings Path,
     raised: Vec<String>,
 }
 
@@ -234,8 +311,13 @@ impl ProofReference for ReferenceWithLimitsRaised<'_> {
         objects: &Inputs,
         reports: &Path,
     ) -> Result<Vec<PathBuf>, ObserverError> {
-        self.observer
-            .observe_with(objects, reports, Matching::EveryMatch, &self.raised)
+        self.observer.observe_with(
+            objects,
+            reports,
+            self.databases,
+            Matching::EveryMatch,
+            &self.raised,
+        )
     }
 
     fn probe_trust(
@@ -245,7 +327,7 @@ impl ProofReference for ReferenceWithLimitsRaised<'_> {
         reports: &Path,
     ) -> Result<Vec<PathBuf>, ObserverError> {
         self.observer
-            .observe_probing_trust(objects, reports, &self.raised, probe)
+            .observe_probing_trust(objects, reports, self.databases, &self.raised, probe)
     }
 
     fn context_bound_signatures(&self) -> Result<BTreeSet<String>, ObserverError> {
@@ -369,19 +451,66 @@ fn read_report(path: &Path) -> Result<Report, RunError> {
         path: path.to_owned(),
         error,
     };
-    let file = File::open(path).map_err(|error| failed(ReportError::Io(error)))?;
+    let file = no_follow::open(path).map_err(|error| failed(ReportError::Io(error)))?;
     Report::read(BufReader::new(file)).map_err(failed)
+}
+
+const DIRECTORIES_THE_SETUP_DELETES: [&str; 6] = [
+    "databases",
+    "reference",
+    "reference-every-match",
+    "debar",
+    "debar-objects",
+    "proofs",
+];
+
+#[must_use]
+pub fn lies_where_the_work_directory_setup_deletes(work_directory: &Path, path: &Path) -> bool {
+    let (work_directory, path) = (resolved(work_directory), resolved(path));
+    DIRECTORIES_THE_SETUP_DELETES.iter().any(|directory| {
+        let owned = work_directory.join(directory);
+        path.starts_with(&owned) || path == observer_error_log(&owned)
+    })
+}
+
+fn resolved(path: &Path) -> PathBuf {
+    let absolute =
+        std::env::current_dir().map_or_else(|_| path.to_owned(), |current| current.join(path));
+    let mut resolved = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::CurDir => {}
+            other => {
+                resolved.push(other);
+                if let Ok(canonical) = resolved.canonicalize() {
+                    resolved = canonical;
+                }
+            }
+        }
+    }
+    resolved
 }
 
 impl WorkDirectory {
     fn prepare(root: &Path) -> Result<Self, RunError> {
+        let [
+            databases,
+            reference,
+            reference_every_match,
+            debar,
+            debar_objects,
+            proofs,
+        ] = DIRECTORIES_THE_SETUP_DELETES.map(|directory| root.join(directory));
         let work = Self {
-            databases: root.join("databases"),
-            reference: root.join("reference"),
-            reference_every_match: root.join("reference-every-match"),
-            debar: root.join("debar"),
-            debar_objects: root.join("debar-objects"),
-            proofs: root.join("proofs"),
+            databases,
+            reference,
+            reference_every_match,
+            debar,
+            debar_objects,
+            proofs,
         };
         for directory in [
             &work.databases,
@@ -422,6 +551,7 @@ impl fmt::Display for RunError {
                 )
             }
             Self::DifferentInputs { name, error } => write!(formatter, "{name}: {error}"),
+            Self::Results(error) => formatter.write_str(error),
             Self::Proof(error) => error.fmt(formatter),
         }
     }

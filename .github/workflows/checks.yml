@@ -28,6 +28,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+  malware-coverage-scripts:
+    name: test the malware coverage scripts against a stand-in API
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned 7-Zip
+        run: |
+          malware-coverage/install-7zz "$RUNNER_TEMP/7zz"
+          echo "$RUNNER_TEMP/7zz" >> "$GITHUB_PATH"
+      - run: malware-coverage/test-scripts
+
   compare-stand-in:
     name: compare the stand-in
     permissions:
