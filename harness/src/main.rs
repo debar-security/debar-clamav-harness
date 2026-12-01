@@ -25,6 +25,7 @@ const USAGE: &str = "usage:
               [--manifest FILE] [--matching every|first] [--scan-options OPTIONS]
   harness coverage --input DIRECTORY --debar-command COMMAND [--results FILE]
                    [--observer-image IMAGE] [--work-directory DIRECTORY]
+                   [--container-label KEY=VALUE]
 
 harness run scans every file of the input with the reference observer and with COMMAND,
 which runs under sh -c with HARNESS_INPUT, HARNESS_REPORT, HARNESS_DATABASES and
@@ -54,6 +55,8 @@ With --results it also writes one JSON line per file as soon as the file is meas
 kind, both scanners' names and, for a file on which Debar misses a name the reference
 reports, the inferred reason. It exits 1 when Debar loaded other databases than the
 reference on any file, since the table then does not compare like with like.
+--container-label adds KEY=VALUE to every container it starts, beside the harness's own label,
+so a run's containers can be found, removed and checked by it.
 
 Exit status: 0 when every difference is a known one, 1 when a new difference was found,
 2 when the comparison could not be made.";
@@ -86,6 +89,7 @@ enum Task {
         observer_image: Option<String>,
         work_directory: Option<PathBuf>,
         results: Option<PathBuf>,
+        container_label: Option<String>,
     },
 }
 
@@ -108,15 +112,21 @@ fn perform(task: Task) -> Result<bool, String> {
             observer_image,
             work_directory,
             results,
+            container_label,
         } => {
+            let observer =
+                observer(observer_image).with_time_limit_per_input(COVERAGE_TIME_LIMIT_PER_SAMPLE);
+            let observer = match container_label {
+                Some(label) => observer.with_run_label(label),
+                None => observer,
+            };
             let settings = CoverageSettings {
                 input,
                 debar_command: DebarCommand::with_time_limit(
                     debar_command,
                     COVERAGE_TIME_LIMIT_PER_SAMPLE,
                 ),
-                observer: observer(observer_image)
-                    .with_time_limit_per_input(COVERAGE_TIME_LIMIT_PER_SAMPLE),
+                observer,
                 work_directory: work_directory_or_default(work_directory),
             };
             if let Some(path) = results.as_deref().filter(|path| {
@@ -264,6 +274,11 @@ fn parse_task(arguments: Vec<OsString>) -> Result<Task, String> {
                 .map_err(|_| "--observer-image must be valid UTF-8".to_owned())?,
             work_directory: options.work_directory.map(PathBuf::from),
             results: options.results.map(PathBuf::from),
+            container_label: options
+                .container_label
+                .map(OsString::into_string)
+                .transpose()
+                .map_err(|_| "--container-label must be valid UTF-8".to_owned())?,
         }),
         _ => Err(USAGE.to_owned()),
     }
@@ -283,6 +298,7 @@ struct Options {
     matching: Option<OsString>,
     scan_settings: Option<OsString>,
     results: Option<OsString>,
+    container_label: Option<OsString>,
 }
 
 impl Options {
@@ -300,6 +316,7 @@ impl Options {
             Some("--matching") => &mut self.matching,
             Some("--scan-options") => &mut self.scan_settings,
             Some("--results") => &mut self.results,
+            Some("--container-label") => &mut self.container_label,
             _ => return Err(format!("unknown option {}\n{USAGE}", flag.display())),
         };
         *slot = Some(value);

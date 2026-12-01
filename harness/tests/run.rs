@@ -9,8 +9,8 @@ use harness::inputs::Inputs;
 use harness::matching::Matching;
 use harness::no_follow;
 use harness::observer::{
-    RunUntilStalled, observe_until_settled, observer_container_arguments, observer_error_log,
-    run_chunks_until_one_fails, run_until_stalled,
+    RunUntilStalled, database_copy_arguments, observe_until_settled, observer_container_arguments,
+    observer_error_log, run_chunks_until_one_fails, run_until_stalled,
 };
 use harness::run::compare_reports;
 use harness::scan_options::{ScanOptions, ScanOptionsError};
@@ -317,7 +317,7 @@ fn an_observer_that_stops_reporting_for_longer_than_the_limit_per_input_is_stopp
 
     let outcome = run_until_stalled(
         command,
-        || fs::read_dir(&reports).unwrap().count(),
+        || Ok(fs::read_dir(&reports).unwrap().count()),
         Duration::from_secs(2),
         Duration::from_secs(5),
         |child| {
@@ -343,7 +343,7 @@ fn an_observer_that_keeps_reporting_within_the_limit_per_input_runs_past_it_in_t
 
     let outcome = run_until_stalled(
         command,
-        || fs::read_dir(&reports).unwrap().count(),
+        || Ok(fs::read_dir(&reports).unwrap().count()),
         Duration::from_secs(2),
         Duration::from_secs(5),
         |child| {
@@ -509,6 +509,7 @@ fn the_observer_container_is_named_labelled_and_locked_down_and_runs_as_the_repo
     let arguments = observer_container_arguments(
         "observer-image",
         "harness-observer-7",
+        &["debar-malware-coverage-run=/runs/7".to_owned()],
         "1001:1001",
         Path::new("/work/inputs"),
         Path::new("/work/reports"),
@@ -524,6 +525,8 @@ fn the_observer_container_is_named_labelled_and_locked_down_and_runs_as_the_repo
             "harness-observer-7",
             "--label",
             "debar-clamav-harness",
+            "--label",
+            "debar-malware-coverage-run=/runs/7",
             "--network",
             "none",
             "--read-only",
@@ -601,7 +604,7 @@ fn an_observer_whose_stop_fails_is_not_waited_for_without_a_bound() {
 
         let outcome = run_until_stalled(
             command,
-            || 0,
+            || Ok(0),
             Duration::from_secs(1),
             Duration::from_secs(1),
             |_| stop_confirmed,
@@ -666,4 +669,85 @@ fn a_results_file_inside_a_directory_the_work_directory_setup_deletes_is_refused
         );
         assert!(!output.status.success());
     }
+}
+
+#[test]
+fn an_observer_whose_watch_fails_is_stopped_before_the_failure_is_reported() {
+    let mut command = std::process::Command::new("sh");
+    command.arg("-c").arg("exec sleep 30");
+    let stopped = std::cell::Cell::new(false);
+    let started = std::time::Instant::now();
+
+    let outcome = run_until_stalled(
+        command,
+        || Err(std::io::Error::other("the reports directory went away")),
+        Duration::from_secs(60),
+        Duration::from_secs(1),
+        |child| {
+            stopped.set(true);
+            child.kill().unwrap();
+            true
+        },
+    );
+
+    assert!(outcome.is_err());
+    assert!(stopped.get());
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn the_container_the_databases_are_copied_from_carries_the_harness_label_and_the_run_s() {
+    assert_eq!(
+        database_copy_arguments(
+            "observer-image",
+            &["debar-malware-coverage-run=/runs/7".to_owned()]
+        ),
+        [
+            "create",
+            "--label",
+            "debar-clamav-harness",
+            "--label",
+            "debar-malware-coverage-run=/runs/7",
+            "--network",
+            "none",
+            "observer-image",
+        ]
+    );
+}
+
+#[test]
+fn every_container_a_coverage_run_starts_carries_the_label_it_is_given() {
+    let scratch = Scratch::new("container-label");
+    scratch.file("inputs/a.txt", b"a");
+    let calls = scratch.0.join("calls");
+    let fake_docker = scratch.file(
+        "bin/docker",
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n", calls.display()).as_bytes(),
+    );
+    let mut permissions = fs::metadata(&fake_docker).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+    fs::set_permissions(&fake_docker, permissions).unwrap();
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_harness"))
+        .arg("coverage")
+        .arg("--input")
+        .arg(scratch.0.join("inputs"))
+        .arg("--debar-command")
+        .arg("true")
+        .arg("--work-directory")
+        .arg(scratch.0.join("work"))
+        .arg("--container-label")
+        .arg("debar-malware-coverage-run=/runs/7")
+        .env("PATH", scratch.0.join("bin"))
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let calls = fs::read_to_string(&calls).unwrap();
+    assert!(
+        calls.starts_with(
+            "create --label debar-clamav-harness --label debar-malware-coverage-run=/runs/7 "
+        ),
+        "{calls}"
+    );
 }

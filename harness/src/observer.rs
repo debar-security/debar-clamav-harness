@@ -36,6 +36,7 @@ static CONTAINERS_STARTED: AtomicUsize = AtomicUsize::new(0);
 pub struct Observer {
     image: String,
     time_limit_per_input: Option<Duration>,
+    run_labels: Vec<String>,
 }
 
 pub enum RunUntilStalled {
@@ -70,7 +71,14 @@ impl Observer {
         Self {
             image: image.trim().to_owned(),
             time_limit_per_input: None,
+            run_labels: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_run_label(mut self, label: String) -> Self {
+        self.run_labels.push(label);
+        self
     }
 
     #[must_use]
@@ -87,10 +95,9 @@ impl Observer {
     }
 
     pub fn copy_databases(&self, destination: &Path) -> Result<(), ObserverError> {
-        let created = docker(
-            "create a container to copy the databases from",
-            &["create", "--network", "none", &self.image],
-        )?;
+        let arguments = database_copy_arguments(&self.image, &self.run_labels);
+        let borrowed: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        let created = docker("create a container to copy the databases from", &borrowed)?;
         let container = String::from_utf8_lossy(&created.stdout).trim().to_owned();
         let source = format!("{container}:{DATABASE_DIRECTORY_IN_IMAGE}");
         let copied = docker(
@@ -187,6 +194,7 @@ impl Observer {
             let mut arguments = observer_container_arguments(
                 &self.image,
                 &name,
+                &self.run_labels,
                 &owner,
                 inputs.root(),
                 reports,
@@ -249,12 +257,7 @@ impl Observer {
             .stderr(error_log);
         let outcome = run_until_stalled(
             command,
-            || {
-                chunk_reports
-                    .iter()
-                    .filter(|report| report.is_file())
-                    .count()
-            },
+            || reports_written(chunk_reports),
             time_limit_per_input,
             TIME_LIMIT_TO_STOP,
             |_| stop_container(name),
@@ -322,63 +325,109 @@ pub fn run_chunks_until_one_fails<T, E>(
 }
 
 fn stop_container(name: &str) -> bool {
-    let killed = Command::new("docker")
-        .args(["kill", name])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    killed || !container_is_running(name)
+    for step in [vec!["kill", name], vec!["rm", "--force", name]] {
+        let _ = Command::new("docker")
+            .args(step)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let started = Instant::now();
+    while started.elapsed() < TIME_LIMIT_TO_STOP {
+        if container_is_gone(name) {
+            return true;
+        }
+        std::thread::sleep(STALL_CHECK_INTERVAL);
+    }
+    false
 }
 
-fn container_is_running(name: &str) -> bool {
+fn container_is_gone(name: &str) -> bool {
     Command::new("docker")
-        .args([
-            "container",
-            "inspect",
-            "--format",
-            "{{.State.Running}}",
-            name,
-        ])
+        .args(["container", "inspect", name])
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
         .output()
-        .is_ok_and(|output| output.status.success() && output.stdout.starts_with(b"true"))
+        .is_ok_and(|output| {
+            !output.status.success()
+                && String::from_utf8_lossy(&output.stderr).contains("No such container")
+        })
+}
+
+fn reports_written(reports: &[&Path]) -> io::Result<usize> {
+    let mut written = 0_usize;
+    for report in reports {
+        match fs::symlink_metadata(report) {
+            Ok(_) => written = written.saturating_add(1),
+            Err(missing) if missing.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(written)
 }
 
 pub fn run_until_stalled(
     mut command: Command,
-    progress: impl Fn() -> usize,
+    progress: impl Fn() -> io::Result<usize>,
     time_limit_without_progress: Duration,
     time_limit_to_stop: Duration,
     stop: impl FnOnce(&mut Child) -> bool,
 ) -> io::Result<RunUntilStalled> {
     let mut child = command.spawn()?;
-    let mut last_progress = progress();
+    match watch(&mut child, progress, time_limit_without_progress) {
+        Ok(Watched::Finished(status)) => Ok(RunUntilStalled::Finished(status)),
+        Ok(Watched::Stalled) => stop_within(&mut child, time_limit_to_stop, stop),
+        Err(watch_failed) => {
+            stop_within(&mut child, time_limit_to_stop, stop)?;
+            Err(watch_failed)
+        }
+    }
+}
+
+enum Watched {
+    Finished(ExitStatus),
+    Stalled,
+}
+
+fn watch(
+    child: &mut Child,
+    progress: impl Fn() -> io::Result<usize>,
+    time_limit_without_progress: Duration,
+) -> io::Result<Watched> {
+    let mut last_progress = progress()?;
     let mut last_progress_at = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
-            return Ok(RunUntilStalled::Finished(status));
+            return Ok(Watched::Finished(status));
         }
-        let now_reported = progress();
+        let now_reported = progress()?;
         if now_reported != last_progress {
             last_progress = now_reported;
             last_progress_at = Instant::now();
         } else if last_progress_at.elapsed() > time_limit_without_progress {
-            let stop_confirmed = stop(&mut child);
-            let stopped = wait_for(&mut child, time_limit_to_stop)?.is_some();
-            if stop_confirmed && stopped {
-                return Ok(RunUntilStalled::Stalled);
-            }
-            if !stopped {
-                child.kill()?;
-                child.wait()?;
-            }
-            return Ok(RunUntilStalled::NotStopped);
+            return Ok(Watched::Stalled);
         }
         std::thread::sleep(STALL_CHECK_INTERVAL);
     }
+}
+
+fn stop_within(
+    child: &mut Child,
+    time_limit_to_stop: Duration,
+    stop: impl FnOnce(&mut Child) -> bool,
+) -> io::Result<RunUntilStalled> {
+    let stop_confirmed = stop(child);
+    let stopped = wait_for(child, time_limit_to_stop)?.is_some();
+    if stop_confirmed && stopped {
+        return Ok(RunUntilStalled::Stalled);
+    }
+    if !stopped {
+        child.kill()?;
+        child.wait()?;
+    }
+    Ok(RunUntilStalled::NotStopped)
 }
 
 fn wait_for(child: &mut Child, time_limit: Duration) -> io::Result<Option<ExitStatus>> {
@@ -404,18 +453,20 @@ const WAIT_STATUS_OF_EXIT_CODE_124: i32 = 0x7c00;
 pub fn observer_container_arguments(
     image: &str,
     name: &str,
+    run_labels: &[String],
     owner: &str,
     inputs: &Path,
     reports: &Path,
     databases: &Path,
 ) -> Vec<String> {
-    [
+    let mut arguments = vec![
         "run".to_owned(),
         "--rm".to_owned(),
         "--name".to_owned(),
         name.to_owned(),
-        "--label".to_owned(),
-        CONTAINER_LABEL.to_owned(),
+    ];
+    arguments.extend(labels(run_labels));
+    arguments.extend([
         "--network".to_owned(),
         "none".to_owned(),
         "--read-only".to_owned(),
@@ -440,8 +491,23 @@ pub fn observer_container_arguments(
         "--volume".to_owned(),
         format!("{}:{DATABASE_MOUNT}:ro", databases.display()),
         image.to_owned(),
-    ]
-    .to_vec()
+    ]);
+    arguments
+}
+
+#[must_use]
+pub fn database_copy_arguments(image: &str, run_labels: &[String]) -> Vec<String> {
+    let mut arguments = vec!["create".to_owned()];
+    arguments.extend(labels(run_labels));
+    arguments.extend(["--network".to_owned(), "none".to_owned(), image.to_owned()]);
+    arguments
+}
+
+fn labels(run_labels: &[String]) -> Vec<String> {
+    std::iter::once(CONTAINER_LABEL)
+        .chain(run_labels.iter().map(String::as_str))
+        .flat_map(|label| ["--label".to_owned(), label.to_owned()])
+        .collect()
 }
 
 enum BatchOutcome {
