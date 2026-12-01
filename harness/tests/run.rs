@@ -98,6 +98,7 @@ fn the_debar_command_is_told_its_input_report_and_databases_through_the_environm
             &report,
             Matching::EveryMatch,
             &ScanOptions::default(),
+            Path::new("/objects"),
         )
         .unwrap();
 
@@ -124,6 +125,7 @@ fn a_failing_debar_command_stops_the_run() {
         &scratch.0.join("report"),
         Matching::EveryMatch,
         &ScanOptions::default(),
+        Path::new("/objects"),
     );
 
     assert!(matches!(outcome, Err(DebarCommandError::Failed { .. })));
@@ -144,6 +146,7 @@ fn the_debar_command_is_told_whether_the_reference_stopped_at_its_first_match() 
             &report,
             Matching::FirstMatch,
             &ScanOptions::default(),
+            Path::new("/objects"),
         )
         .unwrap();
 
@@ -166,6 +169,7 @@ fn the_debar_command_is_told_the_scan_options_both_scanners_run_with() {
             &report,
             Matching::EveryMatch,
             &scan_options,
+            Path::new("/objects"),
         )
         .unwrap();
 
@@ -219,6 +223,7 @@ fn a_debar_command_that_outlives_its_time_limit_is_stopped_with_everything_it_st
         &report,
         Matching::EveryMatch,
         &ScanOptions::default(),
+        Path::new("/objects"),
     );
 
     assert!(matches!(outcome, Err(DebarCommandError::TimedOut { .. })));
@@ -243,6 +248,7 @@ fn a_debar_command_within_its_time_limit_runs_as_without_one() {
             &report,
             Matching::EveryMatch,
             &ScanOptions::default(),
+            Path::new("/objects"),
         )
         .unwrap();
 
@@ -369,6 +375,7 @@ fn a_debar_command_killed_within_its_time_limit_failed_and_did_not_time_out() {
         &scratch.0.join("report"),
         Matching::EveryMatch,
         &ScanOptions::default(),
+        Path::new("/objects"),
     );
 
     assert!(
@@ -475,6 +482,7 @@ fn the_debar_command_output_never_reaches_the_harness_output() {
                     &scratch.0.join("report"),
                     Matching::EveryMatch,
                     &ScanOptions::default(),
+                    Path::new("/objects"),
                 )
                 .unwrap();
         }
@@ -769,6 +777,7 @@ fn a_timed_out_debar_command_whose_cleanup_reports_failure_is_not_stopped_rather
         &scratch.0.join("report"),
         Matching::EveryMatch,
         &ScanOptions::default(),
+        Path::new("/objects"),
     );
 
     assert!(
@@ -794,4 +803,137 @@ fn a_docker_call_that_does_not_answer_in_time_is_stopped_and_counts_as_no_answer
         .unwrap();
     assert_eq!(answer.stderr, b"gone\n");
     assert!(!answer.status.success());
+}
+
+#[test]
+fn the_debar_command_is_told_where_to_export_the_objects_it_reached() {
+    let scratch = Scratch::new("objects");
+    let input = scratch.file("input.txt", b"input");
+    let report = scratch.0.join("report.txt");
+    let objects = scratch.0.join("objects");
+    let command =
+        DebarCommand::new(r#"printf '%s' "$HARNESS_OBJECTS" > "$HARNESS_REPORT""#.to_owned());
+
+    command
+        .run(
+            &input,
+            Path::new("/databases"),
+            &report,
+            Matching::EveryMatch,
+            &ScanOptions::default(),
+            &objects,
+        )
+        .unwrap();
+
+    assert_eq!(
+        fs::read_to_string(&report).unwrap(),
+        objects.display().to_string()
+    );
+}
+
+#[test]
+fn the_proof_scan_raises_every_limit_whatever_the_job_set_and_alerts_on_any_limit_it_reaches() {
+    let job = ScanOptions::parse("--max-files 3 --max-recursion 2 --alert-exceeds-max").unwrap();
+
+    assert_eq!(
+        job.raised_for_proof().unwrap(),
+        [
+            "--alert-exceeds-max",
+            "--max-files",
+            "0",
+            "--max-scan-size",
+            "0",
+            "--max-file-size",
+            "0",
+            "--max-recursion",
+            "100",
+            "--max-scan-time",
+            "600000",
+            "--max-embedded-pe",
+            "9223372036854775807",
+            "--max-html-normalize",
+            "9223372036854775807",
+            "--max-html-no-tags",
+            "9223372036854775807",
+            "--max-script-normalize",
+            "9223372036854775807",
+            "--max-zip-type-rcg",
+            "9223372036854775807",
+            "--max-partitions",
+            "4294967295",
+            "--max-icons-pe",
+            "4294967295",
+            "--pcre-match-limit",
+            "100000000",
+            "--pcre-recmatch-limit",
+            "1000000",
+            "--pcre-max-file-size",
+            "0",
+            "--wall-clock-limit",
+            "900",
+            "--disable-cache",
+        ]
+    );
+}
+
+#[test]
+fn no_proof_scan_is_made_with_a_raw_only_job_s_settings_because_it_cannot_show_that_it_finished() {
+    let job = ScanOptions::parse("--raw-only --max-files 3").unwrap();
+
+    assert_eq!(job.raised_for_proof(), None);
+}
+
+#[test]
+fn every_proof_scan_is_bounded_in_time_so_a_raised_limit_cannot_hang_the_run() {
+    let words = ScanOptions::default().raised_for_proof().unwrap();
+
+    let value_of = |option: &str| {
+        words
+            .iter()
+            .position(|word| word == option)
+            .and_then(|position| words.get(position + 1))
+            .map(String::as_str)
+    };
+    assert_eq!(value_of("--max-scan-time"), Some("600000"));
+    assert_eq!(value_of("--wall-clock-limit"), Some("900"));
+}
+
+#[test]
+fn the_proof_scan_raises_the_recursion_limit_to_the_most_the_reference_accepts() {
+    let words = ScanOptions::default().raised_for_proof().unwrap();
+
+    let recursion = words
+        .iter()
+        .position(|word| word == "--max-recursion")
+        .and_then(|position| words.get(position + 1));
+    assert_eq!(recursion.map(String::as_str), Some("100"));
+}
+
+#[test]
+fn a_limit_only_the_proof_scan_raises_is_not_a_scan_option_of_a_job() {
+    assert_eq!(
+        ScanOptions::parse("--max-html-normalize 10"),
+        Err(ScanOptionsError::Unknown {
+            option: "--max-html-normalize".to_owned()
+        })
+    );
+}
+
+#[test]
+fn every_proof_scan_raises_each_limit_the_job_lowered_and_alerts_on_any_limit_it_still_reaches() {
+    let words = ScanOptions::parse("--max-files 3 --max-recursion 2")
+        .unwrap()
+        .raised_for_proof()
+        .unwrap();
+
+    let value_of = |option: &str| {
+        words
+            .iter()
+            .position(|word| word == option)
+            .and_then(|position| words.get(position + 1))
+            .map(String::as_str)
+    };
+    assert_eq!(value_of("--max-files"), Some("0"));
+    assert_eq!(value_of("--max-recursion"), Some("100"));
+    assert!(words.iter().any(|word| word == "--alert-exceeds-max"));
 }

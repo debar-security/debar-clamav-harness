@@ -1,3 +1,4 @@
+pub mod clean;
 pub mod comparison;
 pub mod console;
 pub mod coverage;
@@ -7,6 +8,7 @@ pub mod inputs;
 pub mod matching;
 pub mod no_follow;
 pub mod observer;
+pub mod proof;
 pub mod ratchet;
 pub mod run;
 pub mod scan_options;

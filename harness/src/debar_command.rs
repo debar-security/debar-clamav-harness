@@ -11,6 +11,7 @@ use crate::scan_options::{SCAN_OPTIONS_VARIABLE, ScanOptions};
 pub const INPUT_VARIABLE: &str = "HARNESS_INPUT";
 pub const REPORT_VARIABLE: &str = "HARNESS_REPORT";
 pub const DATABASES_VARIABLE: &str = "HARNESS_DATABASES";
+pub const OBJECTS_VARIABLE: &str = "HARNESS_OBJECTS";
 const GRACE_BEFORE_KILL: Duration = Duration::from_secs(10);
 const COMPLETION_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 const OWN_PROCESS_GROUP: i32 = 0;
@@ -65,6 +66,7 @@ impl DebarCommand {
         report: &Path,
         matching: Matching,
         scan_options: &ScanOptions,
+        exported_objects: &Path,
     ) -> Result<(), DebarCommandError> {
         let mut command = Command::new("sh");
         command
@@ -75,6 +77,7 @@ impl DebarCommand {
             .env(REPORT_VARIABLE, report)
             .env(MATCHING_VARIABLE, matching.word())
             .env(SCAN_OPTIONS_VARIABLE, scan_options.as_text())
+            .env(OBJECTS_VARIABLE, exported_objects)
             .stdout(io::stderr());
         let not_started = |error| DebarCommandError::NotStarted { error };
         let status = match self.time_limit {

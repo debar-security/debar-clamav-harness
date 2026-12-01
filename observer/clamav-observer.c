@@ -30,6 +30,7 @@ struct scan_settings {
     bool every_match;
     bool raw_only;
     bool alert_exceeds_max;
+    unsigned int wall_clock_seconds;
 };
 
 struct name_list {
@@ -484,9 +485,11 @@ static bool observe_one_input(struct cl_engine *engine, const char *input_path, 
         fprintf(stderr, "clamav-observer: cannot open %s: %s\n", input_path, strerror(errno));
         return false;
     }
+    alarm(settings->wall_clock_seconds);
     cl_error_t scan_result = cl_scandesc_ex(descriptor, input_path, &verdict, &last_alert, &bytes_scanned, engine,
                                             &clamscan_options, &observation, NULL, NULL, NULL, NULL,
                                             NULL);
+    alarm(0);
     bool alerted_without_scanning = scan_result == CL_VIRUS && verdict == CL_VERDICT_NOTHING_FOUND &&
                                     observation.reached_order.count == 0 &&
                                     observation.alerts_awaiting_layer.count > 0;
@@ -557,16 +560,77 @@ static bool read_database_versions(const char *directory_path, struct database_v
     return complete;
 }
 
-static struct cl_engine *engine_with_official_databases(const char *database_directory)
+struct limit_option {
+    const char *name;
+    enum cl_engine_field field;
+};
+
+static const struct limit_option LIMIT_OPTIONS[] = {
+    {"--max-files", CL_ENGINE_MAX_FILES},
+    {"--max-scan-size", CL_ENGINE_MAX_SCANSIZE},
+    {"--max-file-size", CL_ENGINE_MAX_FILESIZE},
+    {"--max-recursion", CL_ENGINE_MAX_RECURSION},
+    {"--max-scan-time", CL_ENGINE_MAX_SCANTIME},
+    {"--max-embedded-pe", CL_ENGINE_MAX_EMBEDDEDPE},
+    {"--max-html-normalize", CL_ENGINE_MAX_HTMLNORMALIZE},
+    {"--max-html-no-tags", CL_ENGINE_MAX_HTMLNOTAGS},
+    {"--max-script-normalize", CL_ENGINE_MAX_SCRIPTNORMALIZE},
+    {"--max-zip-type-rcg", CL_ENGINE_MAX_ZIPTYPERCG},
+    {"--max-partitions", CL_ENGINE_MAX_PARTITIONS},
+    {"--max-icons-pe", CL_ENGINE_MAX_ICONSPE},
+    {"--pcre-match-limit", CL_ENGINE_PCRE_MATCH_LIMIT},
+    {"--pcre-recmatch-limit", CL_ENGINE_PCRE_RECMATCH_LIMIT},
+    {"--pcre-max-file-size", CL_ENGINE_PCRE_MAX_FILESIZE},
+};
+
+struct engine_settings {
+    bool cache_disabled;
+    const struct limit_option *limits_given[sizeof(LIMIT_OPTIONS) / sizeof(LIMIT_OPTIONS[0])];
+    long long limit_values[sizeof(LIMIT_OPTIONS) / sizeof(LIMIT_OPTIONS[0])];
+    size_t limit_count;
+};
+
+static bool set_limit(struct cl_engine *engine, const struct limit_option *option, long long limit)
+{
+    cl_error_t result = cl_engine_set_num(engine, option->field, limit);
+    if (result != CL_SUCCESS) {
+        fprintf(stderr, "clamav-observer: cannot set %s to %lld: %s\n", option->name, limit, cl_strerror(result));
+        return false;
+    }
+    return true;
+}
+
+static bool apply_engine_settings(struct cl_engine *engine, const struct engine_settings *settings)
+{
+    if (settings->cache_disabled && cl_engine_set_num(engine, CL_ENGINE_DISABLE_CACHE, 1) != CL_SUCCESS) {
+        fprintf(stderr, "clamav-observer: cannot disable the clean cache\n");
+        return false;
+    }
+    for (size_t index = 0; index < settings->limit_count; index++) {
+        if (!set_limit(engine, settings->limits_given[index], settings->limit_values[index])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static struct cl_engine *engine_with_official_databases(const char *database_directory, const char *trust_probe,
+                                                        const struct engine_settings *engine_settings)
 {
     struct cl_engine *engine = cl_engine_new();
     unsigned int signatures  = 0;
     cl_error_t result        = CL_EMEM;
+    if (engine != NULL && !apply_engine_settings(engine, engine_settings)) {
+        cl_engine_free(engine);
+        return NULL;
+    }
     if (engine == NULL ||
         (result = cl_engine_set_str(engine, CL_ENGINE_CVDCERTSDIR, CLAMSCAN_DEFAULT_CERTIFICATE_DIRECTORY)) != CL_SUCCESS ||
         (result = cl_load(database_directory, engine, &signatures, CL_DB_STDOPT)) != CL_SUCCESS ||
+        (trust_probe != NULL && (result = cl_load(trust_probe, engine, &signatures, CL_DB_STDOPT)) != CL_SUCCESS) ||
         (result = cl_engine_compile(engine)) != CL_SUCCESS) {
-        fprintf(stderr, "clamav-observer: cannot load %s: %s\n", database_directory, cl_strerror(result));
+        fprintf(stderr, "clamav-observer: cannot load %s%s%s: %s\n", database_directory,
+                trust_probe != NULL ? " and " : "", trust_probe != NULL ? trust_probe : "", cl_strerror(result));
         if (engine != NULL) {
             cl_engine_free(engine);
         }
@@ -583,22 +647,15 @@ static int usage(void)
 {
     fputs("usage: clamav-observer [--databases DIRECTORY] [--first-match] [--raw-only | --alert-exceeds-max]\n"
           "                       [--max-files N] [--max-scan-size N] [--max-file-size N] [--max-recursion N]\n"
+          "                       [--max-scan-time N] [--max-embedded-pe N] [--max-html-normalize N]\n"
+          "                       [--max-html-no-tags N] [--max-script-normalize N] [--max-zip-type-rcg N]\n"
+          "                       [--max-partitions N] [--max-icons-pe N] [--pcre-match-limit N]\n"
+          "                       [--pcre-recmatch-limit N] [--pcre-max-file-size N]\n"
+          "                       [--wall-clock-limit SECONDS] [--trust-probe HASH_DATABASE] [--disable-cache]\n"
           "                       INPUT REPORT [INPUT REPORT]...\n",
           stderr);
     return EXIT_OBSERVATION_FAILED;
 }
-
-struct limit_option {
-    const char *name;
-    enum cl_engine_field field;
-};
-
-static const struct limit_option LIMIT_OPTIONS[] = {
-    {"--max-files", CL_ENGINE_MAX_FILES},
-    {"--max-scan-size", CL_ENGINE_MAX_SCANSIZE},
-    {"--max-file-size", CL_ENGINE_MAX_FILESIZE},
-    {"--max-recursion", CL_ENGINE_MAX_RECURSION},
-};
 
 static const struct limit_option *limit_option_named(const char *name)
 {
@@ -618,13 +675,13 @@ static bool parse_limit(const char *text, long long *limit)
     return errno == 0 && end != text && *end == '\0' && *limit >= 0;
 }
 
-static bool set_limit(struct cl_engine *engine, const struct limit_option *option, long long limit)
+static bool parse_seconds(const char *text, unsigned int *seconds)
 {
-    cl_error_t result = cl_engine_set_num(engine, option->field, limit);
-    if (result != CL_SUCCESS) {
-        fprintf(stderr, "clamav-observer: cannot set %s to %lld: %s\n", option->name, limit, cl_strerror(result));
+    long long parsed = 0;
+    if (!parse_limit(text, &parsed) || parsed == 0 || parsed > 86400) {
         return false;
     }
+    *seconds = (unsigned int)parsed;
     return true;
 }
 
@@ -636,10 +693,10 @@ int main(int argument_count, char **arguments)
         database_directory = arguments[2];
         first_pair         = 3;
     }
-    struct scan_settings settings = {.every_match = true, .raw_only = false, .alert_exceeds_max = false};
-    const struct limit_option *limits_given[sizeof(LIMIT_OPTIONS) / sizeof(LIMIT_OPTIONS[0])];
-    long long limit_values[sizeof(LIMIT_OPTIONS) / sizeof(LIMIT_OPTIONS[0])];
-    size_t limit_count = 0;
+    const char *trust_probe                = NULL;
+    struct engine_settings engine_settings = {.cache_disabled = false, .limit_count = 0};
+    struct scan_settings settings = {
+        .every_match = true, .raw_only = false, .alert_exceeds_max = false, .wall_clock_seconds = 0};
     while (first_pair < argument_count && strncmp(arguments[first_pair], "--", 2) == 0) {
         const char *option                 = arguments[first_pair];
         const struct limit_option *limited = limit_option_named(option);
@@ -649,10 +706,18 @@ int main(int argument_count, char **arguments)
             settings.raw_only = true;
         } else if (strcmp(option, "--alert-exceeds-max") == 0) {
             settings.alert_exceeds_max = true;
+        } else if (strcmp(option, "--disable-cache") == 0) {
+            engine_settings.cache_disabled = true;
+        } else if (strcmp(option, "--trust-probe") == 0 && first_pair + 1 < argument_count) {
+            trust_probe = arguments[++first_pair];
+        } else if (strcmp(option, "--wall-clock-limit") == 0 && first_pair + 1 < argument_count &&
+                   parse_seconds(arguments[first_pair + 1], &settings.wall_clock_seconds)) {
+            first_pair++;
         } else if (limited != NULL && first_pair + 1 < argument_count &&
-                   limit_count < sizeof(limits_given) / sizeof(limits_given[0]) &&
-                   parse_limit(arguments[first_pair + 1], &limit_values[limit_count])) {
-            limits_given[limit_count++] = limited;
+                   engine_settings.limit_count <
+                       sizeof(engine_settings.limits_given) / sizeof(engine_settings.limits_given[0]) &&
+                   parse_limit(arguments[first_pair + 1], &engine_settings.limit_values[engine_settings.limit_count])) {
+            engine_settings.limits_given[engine_settings.limit_count++] = limited;
             first_pair++;
         } else {
             return usage();
@@ -673,15 +738,9 @@ int main(int argument_count, char **arguments)
     if (!read_database_versions(database_directory, &databases)) {
         return EXIT_OBSERVATION_FAILED;
     }
-    struct cl_engine *engine = engine_with_official_databases(database_directory);
+    struct cl_engine *engine = engine_with_official_databases(database_directory, trust_probe, &engine_settings);
     if (engine == NULL) {
         return EXIT_OBSERVATION_FAILED;
-    }
-    for (size_t index = 0; index < limit_count; index++) {
-        if (!set_limit(engine, limits_given[index], limit_values[index])) {
-            cl_engine_free(engine);
-            return EXIT_OBSERVATION_FAILED;
-        }
     }
 
     bool every_input_observed = true;

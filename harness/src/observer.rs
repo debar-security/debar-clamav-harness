@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -32,6 +33,11 @@ const TIME_LIMIT_PER_DOCKER_CALL: Duration = Duration::from_secs(20);
 const OBSERVER_ERROR_LOG_SUFFIX: &str = ".observer-errors.log";
 
 static CONTAINERS_STARTED: AtomicUsize = AtomicUsize::new(0);
+const INDEPENDENT_EXTRACTOR_IN_IMAGE: &str = "/usr/local/bin/independent-extract";
+const EXTRACTED_MOUNT: &str = "/extracted";
+const TRUST_PROBE_MOUNT: &str = "/trust-probe.hsb";
+const TRUST_PROBE_OPTION: &str = "--trust-probe";
+const CONTEXT_BOUND_SIGNATURES_IN_IMAGE: &str = "/usr/local/bin/context-bound-signatures";
 
 #[derive(Debug)]
 pub struct Observer {
@@ -117,19 +123,85 @@ impl Observer {
         matching: Matching,
         scan_options: &ScanOptions,
     ) -> Result<Vec<PathBuf>, ObserverError> {
-        let every_input: Vec<usize> = (0..inputs.relative_paths().len()).collect();
-        let outcome = self.observe_batch(
+        self.observe_with(inputs, reports, databases, matching, scan_options.words())
+    }
+
+    pub fn observe_with(
+        &self,
+        inputs: &Inputs,
+        reports: &Path,
+        databases: &Path,
+        matching: Matching,
+        scan_words: &[String],
+    ) -> Result<Vec<PathBuf>, ObserverError> {
+        self.observe_every_input(
             inputs,
-            reports,
-            databases,
-            matching,
-            scan_options,
-            &every_input,
+            &Observation {
+                reports,
+                databases,
+                matching,
+                scan_words,
+                trust_probe: None,
+            },
+        )
+    }
+
+    pub fn observe_probing_trust(
+        &self,
+        inputs: &Inputs,
+        reports: &Path,
+        databases: &Path,
+        scan_words: &[String],
+        trust_probe: &Path,
+    ) -> Result<Vec<PathBuf>, ObserverError> {
+        self.observe_every_input(
+            inputs,
+            &Observation {
+                reports,
+                databases,
+                matching: Matching::EveryMatch,
+                scan_words,
+                trust_probe: Some(trust_probe),
+            },
+        )
+    }
+
+    pub fn context_bound_signatures(&self) -> Result<BTreeSet<String>, ObserverError> {
+        let mut arguments = vec!["run".to_owned(), "--rm".to_owned()];
+        arguments.extend(labels(&self.run_labels));
+        arguments.extend(
+            [
+                "--network",
+                "none",
+                "--entrypoint",
+                CONTEXT_BOUND_SIGNATURES_IN_IMAGE,
+                &self.image,
+            ]
+            .map(str::to_owned),
+        );
+        let borrowed: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        let listed = docker(
+            "list the signatures that carry a container condition",
+            &borrowed,
         )?;
-        match outcome {
+        Ok(String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    fn observe_every_input(
+        &self,
+        inputs: &Inputs,
+        scan: &Observation<'_>,
+    ) -> Result<Vec<PathBuf>, ObserverError> {
+        let every_input: Vec<usize> = (0..inputs.relative_paths().len()).collect();
+        match self.observe_batch(inputs, scan, &every_input)? {
             BatchOutcome::EveryInputObserved => Ok(every_input
                 .iter()
-                .map(|index| report_path(reports, *index))
+                .map(|index| report_path(scan.reports, *index))
                 .collect()),
             BatchOutcome::SomeInputsNotObserved(output) => Err(ObserverError::DockerFailed {
                 step: RUN_STEP,
@@ -146,12 +218,16 @@ impl Observer {
         matching: Matching,
         scan_options: &ScanOptions,
     ) -> Result<Vec<Option<PathBuf>>, ObserverError> {
+        let scan = Observation {
+            reports,
+            databases,
+            matching,
+            scan_words: scan_options.words(),
+            trust_probe: None,
+        };
         let observed = observe_until_settled(
             inputs.relative_paths().len(),
-            |batch| {
-                self.observe_batch(inputs, reports, databases, matching, scan_options, batch)
-                    .map(|_| ())
-            },
+            |batch| self.observe_batch(inputs, &scan, batch).map(|_| ()),
             |index| report_path(reports, index).is_file(),
         )?;
         if !observed.iter().any(|observed| *observed) {
@@ -167,12 +243,16 @@ impl Observer {
     fn observe_batch(
         &self,
         inputs: &Inputs,
-        reports: &Path,
-        databases: &Path,
-        matching: Matching,
-        scan_options: &ScanOptions,
+        scan: &Observation<'_>,
         batch: &[usize],
     ) -> Result<BatchOutcome, ObserverError> {
+        let Observation {
+            reports,
+            databases,
+            matching,
+            scan_words,
+            trust_probe,
+        } = *scan;
         let owner = owner_of(reports)?;
         let pairs: Vec<(String, String, PathBuf)> = batch
             .iter()
@@ -201,10 +281,18 @@ impl Observer {
                 reports,
                 databases,
             );
+            if let Some(trust_probe) = trust_probe {
+                let image = arguments.pop().unwrap_or_default();
+                arguments.push("--volume".to_owned());
+                arguments.push(format!("{}:{TRUST_PROBE_MOUNT}:ro", trust_probe.display()));
+                arguments.push(image);
+                arguments.push(TRUST_PROBE_OPTION.to_owned());
+                arguments.push(TRUST_PROBE_MOUNT.to_owned());
+            }
             if matching == Matching::FirstMatch {
                 arguments.push(FIRST_MATCH_OPTION.to_owned());
             }
-            arguments.extend(scan_options.words().iter().cloned());
+            arguments.extend(scan_words.iter().cloned());
             for (input, report, _) in chunk {
                 arguments.push(input.clone());
                 arguments.push(report.clone());
@@ -520,6 +608,15 @@ fn labels(run_labels: &[String]) -> Vec<String> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+struct Observation<'scan> {
+    reports: &'scan Path,
+    databases: &'scan Path,
+    matching: Matching,
+    scan_words: &'scan [String],
+    trust_probe: Option<&'scan Path>,
+}
+
 enum BatchOutcome {
     EveryInputObserved,
     SomeInputsNotObserved(Output),
@@ -561,6 +658,60 @@ pub fn observe_until_settled<E>(
 }
 
 const ROUNDS_WITHOUT_ANY_REPORT_BEFORE_GIVING_UP: usize = 2;
+
+impl Observer {
+    pub fn extract_independently(
+        &self,
+        objects: &Inputs,
+        extracted: &Path,
+    ) -> Result<Vec<PathBuf>, ObserverError> {
+        let owner = owner_of(extracted)?;
+        let input_volume = format!("{}:{INPUT_MOUNT}:ro", objects.root().display());
+        let extracted_volume = format!("{}:{EXTRACTED_MOUNT}", extracted.display());
+        let directories: Vec<String> = (0..objects.relative_paths().len())
+            .map(|index| index.to_string())
+            .collect();
+        let pairs: Vec<(String, &String)> = objects
+            .relative_paths()
+            .iter()
+            .map(|relative| format!("{INPUT_MOUNT}/{}", relative.display()))
+            .zip(&directories)
+            .collect();
+        for batch in pairs.chunks(INPUTS_PER_CONTAINER) {
+            let mut arguments: Vec<String> = [
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "--user",
+                &owner,
+                "--volume",
+                &input_volume,
+                "--volume",
+                &extracted_volume,
+                "--entrypoint",
+                INDEPENDENT_EXTRACTOR_IN_IMAGE,
+                &self.image,
+            ]
+            .iter()
+            .map(|argument| (*argument).to_owned())
+            .collect();
+            for (object, directory) in batch {
+                arguments.push(object.clone());
+                arguments.push(format!("{EXTRACTED_MOUNT}/{directory}"));
+            }
+            let borrowed: Vec<&str> = arguments.iter().map(String::as_str).collect();
+            docker(
+                "extract the objects independently of the reference",
+                &borrowed,
+            )?;
+        }
+        Ok(directories
+            .iter()
+            .map(|directory| extracted.join(directory))
+            .collect())
+    }
+}
 
 fn owner_of(directory: &Path) -> Result<String, ObserverError> {
     let metadata = directory

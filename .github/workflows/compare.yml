@@ -25,7 +25,10 @@ on:
         description: >-
           Writes Debar's report of one input, run with sh -c from the directory holding the
           checkouts debar/ and harness/, with HARNESS_INPUT, HARNESS_REPORT, HARNESS_DATABASES,
-          HARNESS_MATCHING and HARNESS_SCAN_OPTIONS set.
+          HARNESS_MATCHING, HARNESS_SCAN_OPTIONS and HARNESS_OBJECTS set. It should write every object
+          it reached, the top level included, into HARNESS_OBJECTS, named by its lowercase SHA-256
+          (Debar: comparison-report --objects "$HARNESS_OBJECTS"), so a detection on an object the
+          reference never reaches can be proved by independent extraction.
         required: true
         type: string
       inputs-directory:
@@ -89,6 +92,17 @@ on:
         required: false
         type: string
         default: known-differences.jsonl
+      additions:
+        description: >-
+          The additions to judge by, a path in the harness repository: each admitted kind of object
+          only Debar reached, with its container type, its cause and the cause an independent
+          extractor verifies, and the decisions a person recorded on detections under
+          an admitted kind that no independent extractor can check. Without one, every object only
+          Debar reached fails, and so does every detection only Debar makes that the reference does
+          not make in its own run over the whole input.
+        required: false
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -100,6 +114,7 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
     permissions:
       contents: read
     steps:
@@ -149,6 +164,9 @@ jobs:
           else
             set -- --input "${INPUTS_DIRECTORY:-fixtures}"
           fi
+          if [ -n "$ADDITIONS" ]; then
+            set -- "$@" --additions "harness/$ADDITIONS"
+          fi
           harness/run-harness run "$@" \
             --debar-command "$DEBAR_COMMAND" \
             --known-differences "harness/$KNOWN_DIFFERENCES" \
@@ -159,6 +177,7 @@ jobs:
           INPUTS_DIRECTORY: ${{ inputs.inputs-directory }}
           BUILT_TARGET: ${{ inputs.built-target }}
           KNOWN_DIFFERENCES: ${{ inputs.known-differences }}
+          ADDITIONS: ${{ inputs.additions }}
           MATCHING: ${{ inputs.matching }}
           SCAN_OPTIONS: ${{ inputs.scan-options }}
           DEBAR_COMMAND: ${{ inputs.debar-command }}

@@ -10,19 +10,22 @@ use harness::coverage::{ResultsFile, tabulate};
 use harness::debar_command::DebarCommand;
 use harness::matching::Matching;
 use harness::observer::Observer;
-use harness::ratchet::KnownDifferences;
+use harness::proof::Proofs;
+use harness::ratchet::{Additions, KnownDifferences};
 use harness::run::{
-    CoverageSettings, RunSettings, compare_reports, judge,
+    CoverageSettings, Judging, RunSettings, compare_reports, judge,
     lies_where_the_work_directory_setup_deletes, measure_coverage, run,
 };
 use harness::scan_options::ScanOptions;
 
 const USAGE: &str = "usage:
   harness compare --reference REPORT --debar REPORT [--known-differences FILE]
-                  [--reference-every-match REPORT]
+                  [--additions FILE] [--reference-every-match REPORT]
   harness run --input FILE_OR_DIRECTORY --debar-command COMMAND
-              [--known-differences FILE] [--observer-image IMAGE] [--work-directory DIRECTORY]
+              [--known-differences FILE] [--additions FILE] [--observer-image IMAGE]
+              [--work-directory DIRECTORY]
               [--manifest FILE] [--matching every|first] [--scan-options OPTIONS]
+              [--judge differences|clean-inputs]
   harness coverage --input DIRECTORY --debar-command COMMAND [--results FILE]
                    [--observer-image IMAGE] [--work-directory DIRECTORY]
                    [--container-label KEY=VALUE]
@@ -44,6 +47,40 @@ reports a limit reached as a detection, and --raw-only scans raw-only: every par
 object typed and then matched once against the signatures for any type. The observer takes
 them as they are, and COMMAND finds them in HARNESS_SCAN_OPTIONS.
 
+A detection only Debar makes, an object only Debar reached, or a stronger verdict, is an
+addition, never judged by the known differences, which refuse every addition kind. A detection
+only Debar makes, with every match or without, passes when the reference makes it under the same
+name on the same content (equal SHA-256) in its own run over the whole input, with every limit
+raised and --alert-exceeds-max on; a proof scan that reports a limit reached proves nothing, and a
+raw-only run, which cannot report one, proves nothing. Without all-match, a name the reference
+did not report, or reported in another class, passes only that way. Otherwise, where that run
+never reaches the object, it passes only under an admitted kind of object only Debar reached (a rule line of --additions naming
+its container type, its cause and the cause an extractor verifies), and only when: an independent
+extractor finds the object in the input, link by link from the input, and verifies the admitted
+cause on each link Debar alone reached (the objects Debar's command wrote under HARNESS_OBJECTS,
+named by their SHA-256, are only a cross-check); no ancestor the reference reached or an extractor
+found is trusted by the reference scanning it alone with a trust probe; the run over the whole
+input reaches the same content nowhere else without the detection, unless the signature is bound
+to its container; and every scan alone that reaches the object makes the detection (every
+ancestor shown to be in the input is scanned alone, and the object's own scan is skipped only for
+a signature bound to its container). Otherwise it passes only by a person's decision on that one
+detection, under an admitted kind, listed in --additions with its decision and evidence, and only
+when the object's own container is the admitted object, found by extractors with the admitted
+cause verified on every link to it, no extractor could open that container, every ancestor shown
+to be in the input was probed untrusted and scanned alone, and nothing in the reference's runs
+contradicted it. An extractor that opened the container (including one that refused every
+member) and did not extract the object is evidence against the detection, which no decision
+passes, and an extraction that did not finish stops the proof with an error. An object only
+Debar reached passes when --additions admits its kind, and a stronger verdict when a passing
+detection of its class on the same input explains it. harness compare makes no proof, so every
+detection only Debar makes fails there, and no decision passes one: a decision passes only what a
+proof run tried and could not check.
+
+With --judge clean-inputs every input is known to be clean: the run fails on any detection
+Debar reports for an input that the reference does not report anywhere in it, and on any
+stronger verdict from Debar; nothing else is judged, and no proof, decision or known
+difference passes one.
+
 harness coverage scans every file of the input with both scanners, with all-match and the
 default settings, and prints, per the reference's type of each file, how many files the
 reference detects and of those how many Debar detects under a name the reference reports.
@@ -58,8 +95,9 @@ reference on any file, since the table then does not compare like with like.
 --container-label adds KEY=VALUE to every container it starts, beside the harness's own label,
 so a run's containers can be found, removed and checked by it.
 
-Exit status: 0 when every difference is a known one, 1 when a new difference was found,
-2 when the comparison could not be made.";
+Exit status: 0 when every difference is a known one and every addition passes, 1 when a new
+difference or a failing addition (or, on clean inputs, a false positive) was found, 2 when the
+comparison could not be made.";
 
 const EXIT_NEW_DIFFERENCES: u8 = 1;
 const EXIT_NOT_COMPARED: u8 = 2;
@@ -72,16 +110,19 @@ enum Task {
         reference_every_match: Option<PathBuf>,
         debar: PathBuf,
         known_differences: Option<PathBuf>,
+        additions: Option<PathBuf>,
     },
     Run {
         input: PathBuf,
         debar_command: String,
         known_differences: Option<PathBuf>,
+        additions: Option<PathBuf>,
         observer_image: Option<String>,
         work_directory: Option<PathBuf>,
         manifest: Option<PathBuf>,
         matching: Matching,
         scan_options: ScanOptions,
+        judging: Judging,
     },
     Coverage {
         input: PathBuf,
@@ -159,8 +200,10 @@ fn perform(task: Task) -> Result<bool, String> {
             reference_every_match,
             debar,
             known_differences,
+            additions,
         } => {
             let known = read_known_differences(known_differences.as_deref())?;
+            let additions = read_additions(additions.as_deref())?;
             let compared = compare_reports(
                 debar.display().to_string(),
                 &reference,
@@ -168,17 +211,19 @@ fn perform(task: Task) -> Result<bool, String> {
                 &debar,
             )
             .map_err(|error| error.to_string())?;
-            judge(&known, vec![compared])
+            judge(&known, &additions, &Proofs::default(), vec![compared])
         }
         Task::Run {
             input,
             debar_command,
             known_differences,
+            additions,
             observer_image,
             work_directory,
             manifest,
             matching,
             scan_options,
+            judging,
         } => {
             let settings = RunSettings {
                 input,
@@ -187,6 +232,8 @@ fn perform(task: Task) -> Result<bool, String> {
                 matching,
                 scan_options,
                 known_differences: read_known_differences(known_differences.as_deref())?,
+                additions: read_additions(additions.as_deref())?,
+                judging,
                 work_directory: work_directory_or_default(work_directory),
                 manifest,
             };
@@ -194,7 +241,7 @@ fn perform(task: Task) -> Result<bool, String> {
         }
     };
     print_outcome(&outcome, &mut io::stdout().lock()).map_err(|error| error.to_string())?;
-    Ok(!outcome.judgement.fails())
+    Ok(!outcome.fails())
 }
 
 fn observer(image: Option<String>) -> Observer {
@@ -215,6 +262,15 @@ fn read_known_differences(path: Option<&Path>) -> Result<KnownDifferences, Strin
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
+fn read_additions(path: Option<&Path>) -> Result<Additions, String> {
+    let Some(path) = path else {
+        return Ok(Additions::default());
+    };
+    let file =
+        File::open(path).map_err(|error| format!("cannot open {}: {error}", path.display()))?;
+    Additions::read(BufReader::new(file)).map_err(|error| format!("{}: {error}", path.display()))
+}
+
 fn parse_task(arguments: Vec<OsString>) -> Result<Task, String> {
     let mut arguments = arguments.into_iter();
     let task = arguments.next();
@@ -231,6 +287,7 @@ fn parse_task(arguments: Vec<OsString>) -> Result<Task, String> {
             reference_every_match: options.reference_every_match.map(PathBuf::from),
             debar: required("--debar", options.debar.clone())?.into(),
             known_differences: options.known_differences.map(PathBuf::from),
+            additions: options.additions.map(PathBuf::from),
         }),
         Some("run") => Ok(Task::Run {
             input: required("--input", options.input.clone())?.into(),
@@ -238,6 +295,7 @@ fn parse_task(arguments: Vec<OsString>) -> Result<Task, String> {
                 .into_string()
                 .map_err(|_| "--debar-command must be valid UTF-8".to_owned())?,
             known_differences: options.known_differences.map(PathBuf::from),
+            additions: options.additions.map(PathBuf::from),
             observer_image: options
                 .observer_image
                 .map(OsString::into_string)
@@ -261,6 +319,15 @@ fn parse_task(arguments: Vec<OsString>) -> Result<Task, String> {
                     |text| ScanOptions::parse(&text),
                 )
                 .map_err(|error| format!("{error}\n{USAGE}"))?,
+            judging: match options.judge.as_ref().map(|word| word.to_str()) {
+                None | Some(Some("differences")) => Judging::Differences,
+                Some(Some("clean-inputs")) => Judging::CleanInputs,
+                Some(_) => {
+                    return Err(format!(
+                        "--judge must be differences or clean-inputs\n{USAGE}"
+                    ));
+                }
+            },
         }),
         Some("coverage") => Ok(Task::Coverage {
             input: required("--input", options.input.clone())?.into(),
@@ -292,6 +359,7 @@ struct Options {
     input: Option<OsString>,
     debar_command: Option<OsString>,
     known_differences: Option<OsString>,
+    additions: Option<OsString>,
     observer_image: Option<OsString>,
     work_directory: Option<OsString>,
     manifest: Option<OsString>,
@@ -299,6 +367,7 @@ struct Options {
     scan_settings: Option<OsString>,
     results: Option<OsString>,
     container_label: Option<OsString>,
+    judge: Option<OsString>,
 }
 
 impl Options {
@@ -310,6 +379,7 @@ impl Options {
             Some("--input") => &mut self.input,
             Some("--debar-command") => &mut self.debar_command,
             Some("--known-differences") => &mut self.known_differences,
+            Some("--additions") => &mut self.additions,
             Some("--observer-image") => &mut self.observer_image,
             Some("--work-directory") => &mut self.work_directory,
             Some("--manifest") => &mut self.manifest,
@@ -317,6 +387,7 @@ impl Options {
             Some("--scan-options") => &mut self.scan_settings,
             Some("--results") => &mut self.results,
             Some("--container-label") => &mut self.container_label,
+            Some("--judge") => &mut self.judge,
             _ => return Err(format!("unknown option {}\n{USAGE}", flag.display())),
         };
         *slot = Some(value);
