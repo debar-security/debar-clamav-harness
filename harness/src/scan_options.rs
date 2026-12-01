@@ -87,16 +87,17 @@ impl ScanOptions {
     }
 
     #[must_use]
-    pub fn raised_for_proof(&self) -> Vec<String> {
-        let mut words = self.words.clone();
+    pub fn raised_for_proof(&self) -> Option<Vec<String>> {
+        if self.words.iter().any(|word| word == RAW_ONLY) {
+            return None;
+        }
+        let mut words = vec![ALERT_EXCEEDS_MAX.to_owned()];
         for (option, raised) in LIMITS_RAISED_FOR_PROOF {
-            if !self.words.iter().any(|word| word == option) {
-                words.push(option.to_owned());
-                words.push(raised.to_owned());
-            }
+            words.push(option.to_owned());
+            words.push(raised.to_owned());
         }
         words.extend(PROOF_FLAGS.iter().map(|flag| (*flag).to_owned()));
-        words
+        Some(words)
     }
 
     #[must_use]

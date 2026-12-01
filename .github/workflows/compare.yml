@@ -95,7 +95,8 @@ on:
       additions:
         description: >-
           The additions to judge by, a path in the harness repository: each admitted kind of object
-          only Debar reached, with its cause, and the decisions a person recorded on detections under
+          only Debar reached, with its container type, its cause and the cause an independent
+          extractor verifies, and the decisions a person recorded on detections under
           an admitted kind that no independent extractor can check. Without one, every object only
           Debar reached fails, and so does every detection only Debar makes that the reference does
           not make in its own run over the whole input.

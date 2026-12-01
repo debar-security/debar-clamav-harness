@@ -130,6 +130,7 @@ fn only_detections_debar_adds_are_judged_on_clean_inputs() {
                 path: ObjectPath(vec![sha(9)]),
                 debar_path: ObjectPath(vec![sha(9)]),
                 file_type: None,
+                container_type: None,
                 detections: vec![],
             },
         ],

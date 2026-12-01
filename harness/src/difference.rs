@@ -36,6 +36,7 @@ pub enum DifferenceKind {
         debar_path: ObjectPath,
         #[serde(rename = "type")]
         file_type: Option<String>,
+        container_type: Option<String>,
         detections: Vec<String>,
     },
     TypeDiffers {

@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 
-use harness_report::{Object, Report, ReportError, Sha256, Verdict};
+use harness_report::{Object, ObjectId, Report, ReportError, Sha256, Verdict};
 use sha2::{Digest as _, Sha256 as Sha256Hasher};
 
 use crate::difference::{Difference, DifferenceKind, ObjectPath, short_hash};
@@ -50,25 +50,20 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 2] = [Self::Zip, Self::PdfAttachments];
+    pub const ALL: [Self; 3] = [Self::Zip, Self::Zip64Entries, Self::PdfAttachments];
 
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Self::Zip => "zip",
+            Self::Zip64Entries => "zip64-entries",
             Self::PdfAttachments => "pdf-attachments",
         }
-    }
-
-    #[must_use]
-    pub fn named(name: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|extractor| extractor.name() == name)
     }
 }
 
 const BYTECODE_NAME_PLACEHOLDER: &str = "{}";
+const LIMIT_REACHED_PREFIX: &str = "Heuristics.Limits.Exceeded.";
 
 pub const TRUST_PROBE_SIGNATURE: &str = "Harness.Trust-Probe";
 
@@ -87,6 +82,7 @@ pub enum Confirmation {
         object: Sha256,
         scanned_in: Sha256,
         links: Vec<ExtractedLink>,
+        reached_elsewhere_without_it: Vec<ReachedElsewhere>,
     },
 }
 
@@ -96,21 +92,37 @@ pub struct ExtractedLink {
     pub extractors: BTreeSet<Extractor>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReachedElsewhere {
+    pub reference_path: ObjectPath,
+    pub reported: BTreeSet<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Extractor {
     Zip,
+    Zip64Entries,
     PdfAttachments,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unconfirmed {
     NoProofScan,
+    ProofScanCannotShowItFinished,
+    ProofScanReachedALimit {
+        scanned: Sha256,
+        limits: BTreeSet<String>,
+    },
     InputTrusted {
         input: Sha256,
     },
     NotReportedInWholeInput {
         object: Sha256,
         reported: BTreeSet<String>,
+    },
+    ReachedElsewhereWithoutIt {
+        object: Sha256,
+        elsewhere: Vec<ReachedElsewhere>,
     },
     ObjectNotExported {
         object: Sha256,
@@ -125,6 +137,9 @@ pub enum Unconfirmed {
     },
     AncestorTrusted {
         ancestor: Sha256,
+    },
+    ObjectTrusted {
+        object: Sha256,
     },
     TrustNotShown {
         ancestor: Sha256,
@@ -213,6 +228,19 @@ pub fn proof_requests(
         .collect()
 }
 
+#[must_use]
+pub fn unprovable(requests: &[ProofRequest], reason: &Unconfirmed) -> Proofs {
+    requests
+        .iter()
+        .map(|request| {
+            (
+                request.detection.clone(),
+                Proof::NotConfirmed(reason.clone()),
+            )
+        })
+        .collect()
+}
+
 pub fn prove(
     requests: &[ProofRequest],
     work: &Path,
@@ -237,9 +265,13 @@ pub fn prove(
             WholeInputRun::Judged(proof) => {
                 proofs.insert(request.detection.clone(), proof);
             }
-            WholeInputRun::ReachedOnPathUntil(deepest_reached) => unreached.push(LoneRequest {
+            WholeInputRun::ReachedOnPathUntil {
+                deepest,
+                reached_elsewhere_without_it,
+            } => unreached.push(LoneRequest {
                 request,
-                deepest_reached,
+                deepest_reached: deepest,
+                reached_elsewhere_without_it,
             }),
         }
     }
@@ -252,7 +284,10 @@ pub fn prove(
 
 enum WholeInputRun {
     Judged(Proof),
-    ReachedOnPathUntil(usize),
+    ReachedOnPathUntil {
+        deepest: usize,
+        reached_elsewhere_without_it: Vec<ReachedElsewhere>,
+    },
 }
 
 fn judge_in_whole_input(detection: &AddedDetection, whole: Option<&Report>) -> WholeInputRun {
@@ -264,20 +299,77 @@ fn judge_in_whole_input(detection: &AddedDetection, whole: Option<&Report>) -> W
             input: detection.input,
         }));
     }
+    if let Some(limits) = limits_reached(whole) {
+        return WholeInputRun::Judged(Proof::NotConfirmed(Unconfirmed::ProofScanReachedALimit {
+            scanned: detection.input,
+            limits,
+        }));
+    }
     let chain = detection.chain();
     let Some(reach) = reach_along(whole, &chain) else {
         return WholeInputRun::Judged(Proof::NotConfirmed(Unconfirmed::NoProofScan));
     };
-    if !reach.reaches_the_end_of(&chain) {
-        return WholeInputRun::ReachedOnPathUntil(reach.deepest);
-    }
     let object = detection.object();
+    if !reach.reaches_the_end_of(&chain) {
+        return WholeInputRun::ReachedOnPathUntil {
+            deepest: reach.deepest,
+            reached_elsewhere_without_it: reached_elsewhere_without(
+                whole,
+                object,
+                &detection.signature,
+            ),
+        };
+    }
     WholeInputRun::Judged(match reach.lacking(&detection.signature) {
         None => Proof::Confirmed(Confirmation::InWholeInput { object }),
         Some(reported) => {
             Proof::NotConfirmed(Unconfirmed::NotReportedInWholeInput { object, reported })
         }
     })
+}
+
+fn limits_reached(report: &Report) -> Option<BTreeSet<String>> {
+    let limits: BTreeSet<String> = report
+        .objects()
+        .flat_map(|object| object.detections.iter())
+        .filter(|name| name.starts_with(LIMIT_REACHED_PREFIX))
+        .cloned()
+        .collect();
+    (!limits.is_empty()).then_some(limits)
+}
+
+fn reached_elsewhere_without(
+    report: &Report,
+    object: Sha256,
+    signature: &str,
+) -> Vec<ReachedElsewhere> {
+    let by_id: BTreeMap<ObjectId, &Object> =
+        report.objects().map(|object| (object.id, object)).collect();
+    report
+        .objects()
+        .filter(|occurrence| {
+            occurrence.sha256 == object
+                && !occurrence.detections.iter().any(|name| name == signature)
+        })
+        .map(|occurrence| ReachedElsewhere {
+            reference_path: reference_path_of(&by_id, occurrence),
+            reported: occurrence.detections.iter().cloned().collect(),
+        })
+        .collect()
+}
+
+fn reference_path_of(by_id: &BTreeMap<ObjectId, &Object>, object: &Object) -> ObjectPath {
+    let mut path = Vec::new();
+    let mut current = object;
+    for _ in 0..by_id.len() {
+        let Some(parent) = current.parent.and_then(|parent| by_id.get(&parent)) else {
+            break;
+        };
+        path.push(current.sha256);
+        current = parent;
+    }
+    path.reverse();
+    ObjectPath(path)
 }
 
 struct Reach<'report> {
@@ -328,16 +420,24 @@ fn reach_along<'report>(report: &'report Report, path: &[Sha256]) -> Option<Reac
 struct LoneRequest<'request> {
     request: &'request ProofRequest,
     deepest_reached: usize,
+    reached_elsewhere_without_it: Vec<ReachedElsewhere>,
 }
 
-enum Links {
-    Shown(Vec<ExtractedLink>),
-    Gap(Unconfirmed),
-    ContainerToExtract { container: Sha256, file: PathBuf },
+impl LoneRequest<'_> {
+    fn chain(&self) -> Vec<Sha256> {
+        self.request.detection.chain()
+    }
+}
+
+enum Export {
+    Matches(PathBuf),
+    Missing,
+    Differs(Sha256),
 }
 
 struct LoneProofs {
-    exports: BTreeMap<Sha256, Result<PathBuf, Unconfirmed>>,
+    exports: BTreeMap<Sha256, Export>,
+    shown_in_input: BTreeMap<Sha256, PathBuf>,
     extracted: BTreeMap<Sha256, BTreeMap<Extractor, BTreeSet<Sha256>>>,
     probed: BTreeMap<Sha256, Report>,
     context_bound: BTreeSet<String>,
@@ -352,56 +452,58 @@ impl LoneProofs {
     ) -> Result<Self, ProofError> {
         let mut lone = Self {
             exports: BTreeMap::new(),
+            shown_in_input: BTreeMap::new(),
             extracted: BTreeMap::new(),
             probed: BTreeMap::new(),
             context_bound: BTreeSet::new(),
             alone: BTreeMap::new(),
         };
+        if requests.is_empty() {
+            return Ok(lone);
+        }
         for unreached in requests {
-            for object in &unreached.request.detection.debar_path.0 {
+            let request = unreached.request;
+            lone.shown_in_input
+                .insert(request.detection.input, request.input_file.clone());
+            for object in &request.detection.debar_path.0 {
                 if !lone.exports.contains_key(object) {
-                    let export = exported_object(&unreached.request.exported_objects, *object)?;
+                    let export = exported_object(&request.exported_objects, *object)?;
                     lone.exports.insert(*object, export);
                 }
             }
         }
         lone.extract_link_by_link(work, requests, reference)?;
+        lone.context_bound = reference
+            .context_bound_signatures()
+            .map_err(ProofError::Observer)?;
         let mut to_probe = BTreeMap::new();
         let mut to_scan = BTreeMap::new();
         for unreached in requests {
-            if lone.export_failure(unreached.request).is_some() {
-                continue;
-            }
-            let Links::Shown(_) = lone.links(unreached) else {
-                continue;
-            };
-            let chain = unreached.request.detection.chain();
-            for (position, object) in chain.iter().enumerate() {
-                let Ok(file) = lone.file_of(unreached.request, position) else {
-                    continue;
-                };
-                if position.saturating_add(1) < chain.len() {
+            let chain = unreached.chain();
+            let shown = lone.shown_prefix(unreached);
+            for object in chain.iter().take(shown.min(chain.len().saturating_sub(1))) {
+                if let Some(file) = lone.shown_in_input.get(object) {
                     to_probe.insert(*object, file.clone());
                 }
-                if position > 0 {
-                    to_scan.insert(*object, file);
+            }
+            if shown == chain.len() {
+                for object in chain.iter().skip(1) {
+                    if let Some(file) = lone.shown_in_input.get(object) {
+                        to_scan.insert(*object, file.clone());
+                    }
                 }
             }
-        }
-        if to_scan.is_empty() {
-            return Ok(lone);
         }
         let borrowed: BTreeMap<Sha256, &Path> = to_probe
             .iter()
             .map(|(object, file)| (*object, file.as_path()))
             .collect();
-        let probe = work.trust_probe(&borrowed)?;
-        lone.probed = work.scan("trust", &borrowed, |objects, reports| {
-            reference.probe_trust(objects, &probe, reports)
-        })?;
-        lone.context_bound = reference
-            .context_bound_signatures()
-            .map_err(ProofError::Observer)?;
+        if !borrowed.is_empty() {
+            let probe = work.trust_probe(&borrowed)?;
+            lone.probed = work.scan("trust", &borrowed, |objects, reports| {
+                reference.probe_trust(objects, &probe, reports)
+            })?;
+        }
         let borrowed: BTreeMap<Sha256, &Path> = to_scan
             .iter()
             .map(|(object, file)| (*object, file.as_path()))
@@ -421,15 +523,22 @@ impl LoneProofs {
         for round in 0.. {
             let mut containers = BTreeMap::new();
             for unreached in requests {
-                if self.export_failure(unreached.request).is_some() {
-                    continue;
-                }
-                if let Links::ContainerToExtract { container, file } = self.links(unreached) {
-                    containers.insert(container, file);
+                let chain = unreached.chain();
+                let shown = self.shown_prefix(unreached);
+                for container in chain.iter().take(shown.min(chain.len().saturating_sub(1))) {
+                    if self.extracted.contains_key(container) {
+                        continue;
+                    }
+                    if let Some(file) = self.shown_in_input.get(container) {
+                        containers.insert(*container, file.clone());
+                    }
                 }
             }
-            if containers.is_empty() {
+            if containers.is_empty() && !self.take_reached_objects_from_exports(requests) {
                 break;
+            }
+            if containers.is_empty() {
+                continue;
             }
             let extracted = work.extract(round, &containers, |objects, extracted| {
                 reference.extract_independently(objects, extracted)
@@ -440,10 +549,11 @@ impl LoneProofs {
             for (container, directory) in extracted {
                 let mut by_extractor = BTreeMap::new();
                 for extractor in Extractor::ALL {
-                    by_extractor.insert(
-                        extractor,
-                        contents_under(&directory.join(extractor.name()))?,
-                    );
+                    let members = contents_under(&directory.join(extractor.name()))?;
+                    by_extractor.insert(extractor, members.keys().copied().collect());
+                    for (member, file) in members {
+                        self.shown_in_input.entry(member).or_insert(file);
+                    }
                 }
                 self.extracted.insert(container, by_extractor);
             }
@@ -451,58 +561,72 @@ impl LoneProofs {
         Ok(())
     }
 
-    fn export_failure(&self, request: &ProofRequest) -> Option<Unconfirmed> {
-        request
-            .detection
-            .debar_path
-            .0
-            .iter()
-            .find_map(|object| match self.exports.get(object) {
-                Some(Ok(_)) => None,
-                Some(Err(unconfirmed)) => Some(unconfirmed.clone()),
-                None => Some(Unconfirmed::NoProofScan),
+    fn take_reached_objects_from_exports(&mut self, requests: &[LoneRequest<'_>]) -> bool {
+        let mut taken = false;
+        for unreached in requests {
+            for object in unreached
+                .chain()
+                .iter()
+                .take(unreached.deepest_reached.saturating_add(1))
+            {
+                if self.shown_in_input.contains_key(object) {
+                    continue;
+                }
+                if let Some(Export::Matches(file)) = self.exports.get(object) {
+                    self.shown_in_input.insert(*object, file.clone());
+                    taken = true;
+                }
+            }
+        }
+        taken
+    }
+
+    fn shown_prefix(&self, unreached: &LoneRequest<'_>) -> usize {
+        let chain = unreached.chain();
+        (0..chain.len())
+            .take_while(|position| self.is_shown_at(unreached, &chain, *position))
+            .count()
+    }
+
+    fn is_shown_at(&self, unreached: &LoneRequest<'_>, chain: &[Sha256], position: usize) -> bool {
+        let Some(object) = chain.get(position) else {
+            return false;
+        };
+        if !self.shown_in_input.contains_key(object) {
+            return false;
+        }
+        if position <= unreached.deepest_reached {
+            return true;
+        }
+        position
+            .checked_sub(1)
+            .and_then(|container| chain.get(container))
+            .and_then(|container| self.extracted.get(container))
+            .is_some_and(|by_extractor| {
+                by_extractor
+                    .values()
+                    .any(|members| members.contains(object))
             })
     }
 
-    fn file_of(&self, request: &ProofRequest, position: usize) -> Result<PathBuf, Unconfirmed> {
-        let Some(below_input) = position.checked_sub(1) else {
-            return Ok(request.input_file.clone());
-        };
-        let object = request
-            .detection
-            .debar_path
-            .0
-            .get(below_input)
-            .ok_or(Unconfirmed::NoProofScan)?;
-        self.exports
-            .get(object)
-            .cloned()
-            .unwrap_or(Err(Unconfirmed::NoProofScan))
-    }
-
-    fn links(&self, unreached: &LoneRequest<'_>) -> Links {
-        let chain = unreached.request.detection.chain();
+    fn links(&self, unreached: &LoneRequest<'_>) -> Result<Vec<ExtractedLink>, Unconfirmed> {
+        let chain = unreached.chain();
         let mut links = Vec::new();
         for (position, link) in chain.windows(2).enumerate().skip(unreached.deepest_reached) {
             let (Some(container), Some(object)) = (link.first(), link.get(1)) else {
                 break;
             };
-            let Some(by_extractor) = self.extracted.get(container) else {
-                return match self.file_of(unreached.request, position) {
-                    Ok(file) => Links::ContainerToExtract {
-                        container: *container,
-                        file,
-                    },
-                    Err(unconfirmed) => Links::Gap(unconfirmed),
-                };
-            };
+            let by_extractor = self
+                .extracted
+                .get(container)
+                .ok_or(Unconfirmed::ObjectNotExported { object: *container })?;
             let extractors: BTreeSet<Extractor> = by_extractor
                 .iter()
                 .filter(|(_, members)| members.contains(object))
                 .map(|(extractor, _)| *extractor)
                 .collect();
             if extractors.is_empty() {
-                return Links::Gap(Unconfirmed::NotIndependentlyExtracted {
+                return Err(Unconfirmed::NotIndependentlyExtracted {
                     container: *container,
                     object: *object,
                 });
@@ -519,12 +643,11 @@ impl LoneProofs {
                 extractors,
             });
         }
-        Links::Shown(links)
+        Ok(links)
     }
 
-    fn untrusted(&self, chain: &[Sha256]) -> Result<(), Unconfirmed> {
-        let ancestors = chain.len().saturating_sub(1);
-        for ancestor in chain.iter().take(ancestors) {
+    fn untrusted(&self, ancestors: &[Sha256]) -> Result<(), Unconfirmed> {
+        for ancestor in ancestors {
             let probed = self
                 .probed
                 .get(ancestor)
@@ -534,6 +657,12 @@ impl LoneProofs {
             if probed.verdict() == Verdict::Trusted {
                 return Err(Unconfirmed::AncestorTrusted {
                     ancestor: *ancestor,
+                });
+            }
+            if let Some(limits) = limits_reached(probed) {
+                return Err(Unconfirmed::ProofScanReachedALimit {
+                    scanned: *ancestor,
+                    limits,
                 });
             }
             let probe_alerted = probed
@@ -570,15 +699,36 @@ impl LoneProofs {
     fn unconfirmed(&self, unreached: &LoneRequest<'_>) -> Result<Confirmation, Unconfirmed> {
         let detection = &unreached.request.detection;
         let object = detection.object();
-        if let Some(failure) = self.export_failure(unreached.request) {
-            return Err(failure);
+        let chain = detection.chain();
+        self.exports_agree(&detection.debar_path)?;
+        let shown = self.shown_prefix(unreached);
+        if shown <= unreached.deepest_reached {
+            return Err(Unconfirmed::ObjectNotExported {
+                object: chain.get(shown).copied().unwrap_or(object),
+            });
+        }
+        let ancestors = chain
+            .get(..shown.min(chain.len().saturating_sub(1)))
+            .unwrap_or_default();
+        self.untrusted(ancestors)?;
+        let elsewhere = &unreached.reached_elsewhere_without_it;
+        let contradicted_elsewhere = Unconfirmed::ReachedElsewhereWithoutIt {
+            object,
+            elsewhere: elsewhere.clone(),
+        };
+        if !elsewhere.is_empty() {
+            if self.context_bound.is_empty() {
+                return Err(Unconfirmed::ContextBoundSignaturesUnknown);
+            }
+            if !self.is_bound_to_context(&detection.signature) {
+                return Err(contradicted_elsewhere);
+            }
         }
         let links = match self.links(unreached) {
-            Links::Shown(links) => links,
-            Links::Gap(unconfirmed) => return Err(unconfirmed),
-            Links::ContainerToExtract { .. } => return Err(Unconfirmed::NoProofScan),
+            Ok(links) => links,
+            Err(_) if !elsewhere.is_empty() => return Err(contradicted_elsewhere),
+            Err(unconfirmed) => return Err(unconfirmed),
         };
-        let chain = detection.chain();
         let scans: Vec<(&[Sha256], &Report)> = (1..chain.len())
             .rev()
             .map(|position| {
@@ -590,15 +740,18 @@ impl LoneProofs {
                     .ok_or(Unconfirmed::NoProofScan)
             })
             .collect::<Result<_, _>>()?;
-        self.untrusted(&chain)?;
-        if let Some((from_ancestor, _)) = scans
-            .iter()
-            .skip(1)
-            .find(|(_, report)| report.verdict() == Verdict::Trusted)
-        {
-            return Err(Unconfirmed::AncestorTrusted {
-                ancestor: from_ancestor.first().copied().unwrap_or(object),
-            });
+        for (from_scanned, report) in &scans {
+            let scanned = from_scanned.first().copied().unwrap_or(object);
+            if report.verdict() == Verdict::Trusted {
+                return Err(if scanned == object {
+                    Unconfirmed::ObjectTrusted { object }
+                } else {
+                    Unconfirmed::AncestorTrusted { ancestor: scanned }
+                });
+            }
+            if let Some(limits) = limits_reached(report) {
+                return Err(Unconfirmed::ProofScanReachedALimit { scanned, limits });
+            }
         }
         if self.context_bound.is_empty() {
             return Err(Unconfirmed::ContextBoundSignaturesUnknown);
@@ -606,9 +759,6 @@ impl LoneProofs {
         let bound_to_context = self.is_bound_to_context(&detection.signature);
         let mut confirmed_in = None;
         for (from_scanned, report) in scans.iter().skip(usize::from(bound_to_context)) {
-            if report.verdict() == Verdict::Trusted {
-                continue;
-            }
             let Some(reach) = reach_along(report, from_scanned) else {
                 continue;
             };
@@ -616,60 +766,60 @@ impl LoneProofs {
                 continue;
             }
             let scanned_in = from_scanned.first().copied().unwrap_or(object);
-            match (confirmed_in, reach.lacking(&detection.signature)) {
-                (None, None) => confirmed_in = Some(scanned_in),
-                (Some(_), Some(reported)) => {
-                    return Err(Unconfirmed::NotReportedInContext {
+            if let Some(reported) = reach.lacking(&detection.signature) {
+                return Err(if scanned_in == object {
+                    Unconfirmed::NotReportedAlone { object, reported }
+                } else {
+                    Unconfirmed::NotReportedInContext {
                         object,
                         scanned_in,
                         reported,
-                    });
-                }
-                (None, Some(_)) | (Some(_), None) => {}
+                    }
+                });
             }
+            confirmed_in.get_or_insert(scanned_in);
         }
         match confirmed_in {
             Some(scanned_in) => Ok(Confirmation::ExtractedAndScanned {
                 object,
                 scanned_in,
                 links,
+                reached_elsewhere_without_it: elsewhere.clone(),
             }),
-            None if bound_to_context => Err(Unconfirmed::NeedsItsContext {
+            None => Err(Unconfirmed::NeedsItsContext {
                 object,
                 signature: detection.signature.clone(),
             }),
-            None => Err(Unconfirmed::NotReportedAlone {
-                object,
-                reported: self.alone.get(&object).map_or_default(|report| {
-                    report.top_level().detections.iter().cloned().collect()
-                }),
-            }),
         }
+    }
+
+    fn exports_agree(&self, debar_path: &ObjectPath) -> Result<(), Unconfirmed> {
+        for object in &debar_path.0 {
+            if let Some(Export::Differs(exported)) = self.exports.get(object) {
+                return Err(Unconfirmed::ExportedContentDiffers {
+                    object: *object,
+                    exported: *exported,
+                });
+            }
+        }
+        Ok(())
     }
 }
 
-fn exported_object(
-    exported_objects: &Path,
-    object: Sha256,
-) -> Result<Result<PathBuf, Unconfirmed>, ProofError> {
+fn exported_object(exported_objects: &Path, object: Sha256) -> Result<Export, ProofError> {
     let path = exported_objects.join(object.to_string());
     let exported = match File::open(&path) {
         Ok(file) => content_of(file).map_err(|error| ProofError::Gathering {
             path: path.clone(),
             error,
         })?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(Err(Unconfirmed::ObjectNotExported { object }));
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Export::Missing),
         Err(error) => return Err(ProofError::Gathering { path, error }),
     };
     if exported == object {
-        Ok(Ok(path))
+        Ok(Export::Matches(path))
     } else {
-        Ok(Err(Unconfirmed::ExportedContentDiffers {
-            object,
-            exported,
-        }))
+        Ok(Export::Differs(exported))
     }
 }
 
@@ -679,8 +829,8 @@ fn content_of(file: File) -> io::Result<Sha256> {
     Ok(Sha256::from_digest(hasher.finalize().into()))
 }
 
-fn contents_under(directory: &Path) -> Result<BTreeSet<Sha256>, ProofError> {
-    let mut contents = BTreeSet::new();
+fn contents_under(directory: &Path) -> Result<BTreeMap<Sha256, PathBuf>, ProofError> {
+    let mut contents = BTreeMap::new();
     if !directory.exists() {
         return Ok(contents);
     }
@@ -693,7 +843,11 @@ fn contents_under(directory: &Path) -> Result<BTreeSet<Sha256>, ProofError> {
             path: path.clone(),
             error,
         })?;
-        contents.insert(content_of(file).map_err(|error| ProofError::Gathering { path, error })?);
+        let content = content_of(file).map_err(|error| ProofError::Gathering {
+            path: path.clone(),
+            error,
+        })?;
+        contents.insert(content, path);
     }
     Ok(contents)
 }
@@ -865,6 +1019,20 @@ fn names_text(names: &BTreeSet<String>) -> String {
     }
 }
 
+fn elsewhere_text(elsewhere: &[ReachedElsewhere]) -> String {
+    elsewhere
+        .iter()
+        .map(|occurrence| {
+            format!(
+                "at {} it reported {}",
+                occurrence.reference_path,
+                names_text(&occurrence.reported)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 impl fmt::Display for Confirmation {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -877,6 +1045,7 @@ impl fmt::Display for Confirmation {
                 object,
                 scanned_in,
                 links,
+                reached_elsewhere_without_it,
             } => {
                 let found_by: Vec<String> = links
                     .iter()
@@ -896,14 +1065,22 @@ impl fmt::Display for Confirmation {
                     found_by.join("; ")
                 )?;
                 if object == scanned_in {
-                    formatter.write_str("scanned alone")
+                    formatter.write_str("scanned alone")?;
                 } else {
                     write!(
                         formatter,
                         "inside its ancestor {} scanned alone",
                         short_hash(scanned_in)
-                    )
+                    )?;
                 }
+                if !reached_elsewhere_without_it.is_empty() {
+                    write!(
+                        formatter,
+                        "; the signature is bound to its container, and the run over the whole input reached the same content elsewhere without it ({})",
+                        elsewhere_text(reached_elsewhere_without_it)
+                    )?;
+                }
+                Ok(())
             }
         }
     }
@@ -914,6 +1091,26 @@ impl fmt::Display for Unconfirmed {
         match self {
             Self::NoProofScan => formatter.write_str(
                 "no proof was made: the reference never ran over the input with its limits raised",
+            ),
+            Self::ProofScanCannotShowItFinished => formatter.write_str(
+                "no proof was made: a raw-only scan raises no alert when it reaches a limit, so a proof scan with the run's raw-only setting cannot show that it finished",
+            ),
+            Self::ProofScanReachedALimit { scanned, limits } => write!(
+                formatter,
+                "the reference's proof scan of {} reached a limit ({}), so it did not finish and proves nothing",
+                short_hash(scanned),
+                names_text(limits)
+            ),
+            Self::ReachedElsewhereWithoutIt { object, elsewhere } => write!(
+                formatter,
+                "the reference never reaches the object {} on Debar's path, but its run over the whole input reaches the same content elsewhere and does not make the detection there ({})",
+                short_hash(object),
+                elsewhere_text(elsewhere)
+            ),
+            Self::ObjectTrusted { object } => write!(
+                formatter,
+                "the reference trusts the object {} scanned alone, so it reports nothing on it",
+                short_hash(object)
             ),
             Self::InputTrusted { input } => write!(
                 formatter,
@@ -928,7 +1125,7 @@ impl fmt::Display for Unconfirmed {
             ),
             Self::ObjectNotExported { object } => write!(
                 formatter,
-                "the reference never reaches the object {}, and Debar did not export it",
+                "the reference reaches the object {} on Debar's path, but no independent extractor finds its bytes and Debar did not export them, so its trust cannot be probed",
                 short_hash(object)
             ),
             Self::ExportedContentDiffers { object, exported } => write!(

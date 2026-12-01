@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use harness::comparison::compare_first_match;
 use harness::difference::{Difference, DifferenceKind, ObjectPath};
 use harness::proof::{
-    AddedDetection, Confirmation, ExtractedLink, Extractor, Proof, Proofs, Unconfirmed,
+    AddedDetection, Confirmation, ExtractedLink, Extractor, Proof, Proofs, ReachedElsewhere,
+    Unconfirmed,
 };
 use harness::ratchet::{
     AdditionFailure, Additions, Decision, DifferenceListError, FailingAddition, KnownDifferences,
@@ -272,7 +273,8 @@ fn a_detection_proved_by_independent_extraction_passes_only_under_an_admitted_ki
         Proof::Confirmed(Confirmation::ExtractedAndScanned {
             object: sha(7),
             scanned_in: sha(7),
-            links: vec![link_to(7, Extractor::Zip)],
+            links: vec![link_to(7, Extractor::Zip64Entries)],
+            reached_elsewhere_without_it: vec![],
         }),
     )]
     .into_iter()
@@ -320,6 +322,7 @@ fn zip64_entry(input: u8, object: u8) -> Difference {
             path: ObjectPath(vec![sha(object)]),
             debar_path: ObjectPath(vec![sha(object)]),
             file_type: Some("CL_TYPE_HTML".to_owned()),
+            container_type: Some("CL_TYPE_ZIP".to_owned()),
             detections: vec!["Html.Big".to_owned()],
         },
     }
@@ -327,7 +330,7 @@ fn zip64_entry(input: u8, object: u8) -> Difference {
 
 fn zip64_admission() -> String {
     format!(
-        r#"{{"kind":"object_only_in_debar","type":"CL_TYPE_HTML",{ZIP64_CAUSE},"extractor":"zip"}}"#
+        r#"{{"kind":"object_only_in_debar","type":"CL_TYPE_HTML","container_type":"CL_TYPE_ZIP",{ZIP64_CAUSE},"verified_cause":"zip64-entry"}}"#
     )
 }
 
@@ -403,6 +406,20 @@ fn a_persons_decision_never_overrides_a_reference_that_ran_and_did_not_make_the_
             reported: BTreeSet::new(),
         },
         Unconfirmed::ContextBoundSignaturesUnknown,
+        Unconfirmed::ObjectNotExported { object: sha(7) },
+        Unconfirmed::ProofScanCannotShowItFinished,
+        Unconfirmed::ProofScanReachedALimit {
+            scanned: sha(1),
+            limits: BTreeSet::from(["Heuristics.Limits.Exceeded.MaxRecursion".to_owned()]),
+        },
+        Unconfirmed::ReachedElsewhereWithoutIt {
+            object: sha(7),
+            elsewhere: vec![ReachedElsewhere {
+                reference_path: ObjectPath(vec![sha(8), sha(7)]),
+                reported: BTreeSet::new(),
+            }],
+        },
+        Unconfirmed::ObjectTrusted { object: sha(7) },
     ];
     let listed = additions(&format!(
         "{}\n{}",
@@ -431,7 +448,7 @@ fn a_persons_decision_never_overrides_a_reference_that_ran_and_did_not_make_the_
 }
 
 #[test]
-fn a_persons_decision_passes_a_detection_debar_did_not_export_under_an_admitted_kind() {
+fn a_persons_decision_never_passes_a_detection_whose_bytes_nothing_showed_to_be_in_the_input() {
     let listed = additions(&format!(
         "{}\n{}",
         zip64_admission(),
@@ -451,31 +468,61 @@ fn a_persons_decision_passes_a_detection_debar_did_not_export_under_an_admitted_
         vec![zip64_entry(1, 7), added_below(1, 7, "Html.Big")],
     );
 
-    assert!(!judgement.fails());
+    assert!(judgement.fails());
 }
 
 #[test]
-fn a_lone_proof_passes_only_when_the_extractor_of_the_admitted_kind_found_the_object() {
-    let pdf_attachment_admission = r#"{"kind":"object_only_in_debar","type":"CL_TYPE_HTML","cause":"The reference does not extract a file attached inside a PDF","extractor":"pdf-attachments"}"#;
-    let without_extractor =
-        format!(r#"{{"kind":"object_only_in_debar","type":"CL_TYPE_HTML",{ZIP64_CAUSE}}}"#);
-    let found_by_zip = proved_below(
+fn an_admitted_kind_names_the_container_type_and_the_cause_its_extractor_verifies() {
+    for line in [
+        format!(
+            r#"{{"kind":"object_only_in_debar","type":"CL_TYPE_HTML",{ZIP64_CAUSE},"extractor":"zip"}}"#
+        ),
+        format!(
+            r#"{{"kind":"object_only_in_debar","container_type":"CL_TYPE_ZIP",{ZIP64_CAUSE}}}"#
+        ),
+        format!(
+            r#"{{"kind":"object_only_in_debar",{ZIP64_CAUSE},"verified_cause":"zip64-entry"}}"#
+        ),
+    ] {
+        assert!(
+            matches!(
+                Additions::read(line.as_bytes()),
+                Err(DifferenceListError::Malformed { line: 1, .. })
+            ),
+            "{line}"
+        );
+    }
+}
+
+fn proved_alone_by(extractor: Extractor) -> Proofs {
+    proved_below(
         1,
         7,
         "Html.Big",
         Proof::Confirmed(Confirmation::ExtractedAndScanned {
             object: sha(7),
             scanned_in: sha(7),
-            links: vec![link_to(7, Extractor::Zip)],
+            links: vec![link_to(7, extractor)],
+            reached_elsewhere_without_it: vec![],
         }),
-    );
-    let differences = vec![zip64_entry(1, 7), added_below(1, 7, "Html.Big")];
+    )
+}
 
-    for admission in [pdf_attachment_admission, without_extractor.as_str()] {
+#[test]
+fn a_lone_proof_passes_only_when_an_extractor_verified_the_admitted_cause_on_the_link() {
+    let pdf_attachment_admission = r#"{"kind":"object_only_in_debar","type":"CL_TYPE_HTML","container_type":"CL_TYPE_ZIP","cause":"The reference does not extract a file attached inside a PDF","verified_cause":"pdf-attachment"}"#;
+    let differences = vec![zip64_entry(1, 7), added_below(1, 7, "Html.Big")];
+    let refused = [
+        (zip64_admission(), Extractor::Zip),
+        (zip64_admission(), Extractor::PdfAttachments),
+        (pdf_attachment_admission.to_owned(), Extractor::Zip64Entries),
+    ];
+
+    for (admission, extractor) in refused {
         let judgement = judge(
             &KnownDifferences::default(),
-            &additions(admission),
-            &found_by_zip,
+            &additions(&admission),
+            &proved_alone_by(extractor),
             &inputs(&[1]),
             differences.clone(),
         );
@@ -484,27 +531,60 @@ fn a_lone_proof_passes_only_when_the_extractor_of_the_admitted_kind_found_the_ob
             judgement.additions.failing,
             [failing(
                 added_below(1, 7, "Html.Big"),
-                AdditionFailure::NotExtractedByItsAdmittedExtractor {
+                AdditionFailure::AdmittedCauseNotVerified {
                     debar_path: ObjectPath(vec![sha(7)]),
-                    extractors: BTreeSet::from([Extractor::Zip]),
+                    extractors: BTreeSet::from([extractor]),
                 }
             )]
         );
     }
-    let zip = judge(
+    let verified = judge(
         &KnownDifferences::default(),
         &additions(&zip64_admission()),
-        &found_by_zip,
+        &proved_alone_by(Extractor::Zip64Entries),
         &inputs(&[1]),
         differences,
     );
-    assert!(!zip.fails());
+    assert!(!verified.fails());
 }
 
 #[test]
-fn an_admitted_kind_names_an_extractor_the_observer_image_holds() {
+fn an_admitted_kind_covers_only_objects_in_the_container_type_it_names() {
+    let in_a_pdf = Difference {
+        input: sha(1),
+        kind: DifferenceKind::ObjectOnlyInDebar {
+            path: ObjectPath(vec![sha(7)]),
+            debar_path: ObjectPath(vec![sha(7)]),
+            file_type: Some("CL_TYPE_HTML".to_owned()),
+            container_type: Some("CL_TYPE_PDF".to_owned()),
+            detections: vec!["Html.Big".to_owned()],
+        },
+    };
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &additions(&zip64_admission()),
+        &proved_alone_by(Extractor::Zip64Entries),
+        &inputs(&[1]),
+        vec![in_a_pdf.clone(), added_below(1, 7, "Html.Big")],
+    );
+
+    assert_eq!(
+        judgement.additions.failing,
+        [
+            failing(in_a_pdf, AdditionFailure::NotListed),
+            failing(
+                added_below(1, 7, "Html.Big"),
+                AdditionFailure::NotUnderAnAdmittedKind
+            ),
+        ]
+    );
+}
+
+#[test]
+fn an_admitted_kind_names_a_cause_an_extractor_in_the_observer_image_verifies() {
     let line = format!(
-        r#"{{"kind":"object_only_in_debar","type":"CL_TYPE_HTML",{ZIP64_CAUSE},"extractor":"unrar"}}"#
+        r#"{{"kind":"object_only_in_debar","type":"CL_TYPE_HTML","container_type":"CL_TYPE_RAR",{ZIP64_CAUSE},"verified_cause":"rar-entry"}}"#
     );
 
     assert!(matches!(
@@ -852,6 +932,7 @@ fn object_only_in(side_debar: bool, input: u8, file_type: &str) -> Difference {
                 debar_path: path.clone(),
                 path,
                 file_type,
+                container_type: Some("CL_TYPE_ZIP".to_owned()),
                 detections: vec![],
             }
         } else {
@@ -890,7 +971,7 @@ fn an_object_only_debar_reached_is_reported_apart_as_an_addition_and_fails_while
 #[test]
 fn a_rule_covers_a_kind_of_object_only_debar_reached_and_reports_its_cause() {
     let listed = additions(&format!(
-        r#"{{"kind":"object_only_in_debar","type":"CL_TYPE_TEXT_ASCII",{ZIP64_CAUSE}}}"#
+        r#"{{"kind":"object_only_in_debar","type":"CL_TYPE_TEXT_ASCII","container_type":"CL_TYPE_ZIP",{ZIP64_CAUSE},"verified_cause":"zip64-entry"}}"#
     ));
 
     let judgement = judge(
@@ -927,6 +1008,7 @@ fn every_line_for_an_object_only_debar_reached_names_its_cause_as_a_sentence() {
         r#"{"kind":"object_only_in_debar"}"#,
         r#"{"kind":"object_only_in_debar","cause":3}"#,
         r#"{"kind":"object_only_in_debar","gap":"not a cause"}"#,
+        r#"{"kind":"object_only_in_debar","container_type":"CL_TYPE_ZIP","verified_cause":"zip64-entry"}"#,
     ] {
         assert!(
             matches!(

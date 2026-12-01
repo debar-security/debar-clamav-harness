@@ -114,6 +114,7 @@ fn an_object_only_debar_reached_is_reported() {
             path: path(&[2]),
             debar_path: path(&[2]),
             file_type: Some("CL_TYPE_TEXT_ASCII".to_owned()),
+            container_type: Some("CL_TYPE_ZIP".to_owned()),
             detections: vec![],
         }]
     );
@@ -133,6 +134,7 @@ fn each_detection_on_an_object_only_debar_reached_is_also_a_detection_only_in_de
                 path: path(&[2]),
                 debar_path: path(&[2]),
                 file_type: Some("CL_TYPE_ZIP".to_owned()),
+                container_type: Some("CL_TYPE_ZIP".to_owned()),
                 detections: vec!["Outer".to_owned(), "Outer".to_owned()],
             },
             DifferenceKind::DetectionOnlyInDebar {
@@ -144,6 +146,7 @@ fn each_detection_on_an_object_only_debar_reached_is_also_a_detection_only_in_de
                 path: path(&[2, 3]),
                 debar_path: path(&[2, 3]),
                 file_type: Some("CL_TYPE_TEXT_ASCII".to_owned()),
+                container_type: Some("CL_TYPE_ZIP".to_owned()),
                 detections: vec!["Inner".to_owned()],
             },
             DifferenceKind::DetectionOnlyInDebar {
@@ -258,6 +261,7 @@ fn children_of_objects_whose_content_differs_are_still_compared_under_the_refere
                 path: path(&[2, 6]),
                 debar_path: path(&[3, 6]),
                 file_type: Some("CL_TYPE_TEXT_ASCII".to_owned()),
+                container_type: Some("CL_TYPE_GZ".to_owned()),
                 detections: vec![],
             },
         ]
@@ -280,6 +284,7 @@ fn unmatched_content_of_another_type_is_reported_on_each_side() {
                 path: path(&[3]),
                 debar_path: path(&[3]),
                 file_type: Some("CL_TYPE_TEXT_ASCII".to_owned()),
+                container_type: Some("CL_TYPE_ZIP".to_owned()),
                 detections: vec![],
             },
         ]

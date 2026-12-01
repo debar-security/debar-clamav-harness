@@ -59,7 +59,7 @@ jobs:
             --volume "$RUNNER_TEMP/input:/input:ro" \
             --volume "$RUNNER_TEMP/reports:/reports" \
             "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
-            --max-files 0 --max-scan-size 0 --max-file-size 0 --max-recursion 100 --max-scan-time 600000 \
+            --alert-exceeds-max --max-files 0 --max-scan-size 0 --max-file-size 0 --max-recursion 100 --max-scan-time 600000 \
             --max-embedded-pe 9223372036854775807 --max-html-normalize 9223372036854775807 \
             --max-html-no-tags 9223372036854775807 --max-script-normalize 9223372036854775807 \
             --max-zip-type-rcg 9223372036854775807 --max-partitions 4294967295 --max-icons-pe 4294967295 \
@@ -67,6 +67,26 @@ jobs:
             --wall-clock-limit 900 --disable-cache \
             /input/eicar.com /reports/eicar-raised.jsonl
           grep --quiet '"detections":\[[^]]*"Eicar-Signature"' "$RUNNER_TEMP/reports/eicar-raised.jsonl"
+          if grep --quiet 'Heuristics.Limits.Exceeded' "$RUNNER_TEMP/reports/eicar-raised.jsonl"; then exit 1; fi
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Report a limit a scan reaches, so a proof scan that did not finish proves nothing
+        run: |
+          mkdir -p "$RUNNER_TEMP/nested-input"
+          python3 -I -c 'import io, sys, zipfile
+          inner = b"<html>deep</html>"
+          for depth in range(4):
+              buffer = io.BytesIO()
+              with zipfile.ZipFile(buffer, "w") as archive:
+                  archive.writestr("level.zip" if depth else "deep.html", inner)
+              inner = buffer.getvalue()
+          open(sys.argv[1], "wb").write(inner)' "$RUNNER_TEMP/nested-input/nested.zip"
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/nested-input:/input:ro" \
+            --volume "$RUNNER_TEMP/reports:/reports" \
+            "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" --alert-exceeds-max --max-recursion 2 --disable-cache \
+            /input/nested.zip /reports/nested.jsonl
+          grep --quiet '"detections":\[[^]]*"Heuristics.Limits.Exceeded.MaxRecursion' "$RUNNER_TEMP/reports/nested.jsonl"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Probe trust and list the signatures bound to their container, as a proof does
@@ -87,7 +107,7 @@ jobs:
           grep --quiet '^BC\.' "$RUNNER_TEMP/context-bound.txt"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
-      - name: Extract a ZIP64 entry and a file attached inside a PDF independently, as a proof does
+      - name: Extract a ZIP64 entry and a file attached inside a PDF independently, each verified as its cause, as a proof does
         run: |
           mkdir -p "$RUNNER_TEMP/extract-input" "$RUNNER_TEMP/extracted"
           chmod 777 "$RUNNER_TEMP/extract-input" "$RUNNER_TEMP/extracted"
@@ -97,16 +117,25 @@ jobs:
               with archive.open("entry.html", "w", force_zip64=True) as entry:
                   entry.write(open(sys.argv[2], "rb").read())' \
             "$RUNNER_TEMP/extract-input/zip64.zip" "$RUNNER_TEMP/extract-input/entry.html"
+          python3 -I -c 'import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1], "w") as archive:
+              archive.write(sys.argv[2], "entry.html")' \
+            "$RUNNER_TEMP/extract-input/plain.zip" "$RUNNER_TEMP/extract-input/entry.html"
+          { printf 'a prefix before the archive'; cat "$RUNNER_TEMP/extract-input/zip64.zip"; } > "$RUNNER_TEMP/extract-input/prefixed.zip"
           docker run --rm --network none --volume "$RUNNER_TEMP/extract-input:/work" --workdir /work \
             --entrypoint qpdf "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" --empty --add-attachment entry.html -- attached.pdf
           docker run --rm --network none \
             --volume "$RUNNER_TEMP/extract-input:/input:ro" \
             --volume "$RUNNER_TEMP/extracted:/extracted" \
             --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
-            /input/zip64.zip /extracted/zip64 /input/attached.pdf /extracted/pdf
+            /input/zip64.zip /extracted/zip64 /input/attached.pdf /extracted/pdf \
+            /input/plain.zip /extracted/plain /input/prefixed.zip /extracted/prefixed
           entry="$(sha256sum < "$RUNNER_TEMP/extract-input/entry.html" | cut -d ' ' -f 1)"
-          for found in zip64 pdf; do
+          for found in zip64/zip64-entries pdf/pdf-attachments plain/zip prefixed/zip; do
             find "$RUNNER_TEMP/extracted/$found" -type f -exec sha256sum {} + | grep --quiet "^$entry "
+          done
+          for not_verified in plain/zip64-entries prefixed/zip64-entries; do
+            test -z "$(find "$RUNNER_TEMP/extracted/$not_verified" -type f)"
           done
         env:
           ARCHITECTURE: ${{ matrix.architecture }}

@@ -227,21 +227,21 @@ fn the_debar_command_is_told_where_to_export_the_objects_it_reached() {
 }
 
 #[test]
-fn the_proof_scan_keeps_every_setting_the_job_gave_and_raises_every_other_limit() {
-    let job = ScanOptions::parse("--raw-only --max-files 3 --max-recursion 2").unwrap();
+fn the_proof_scan_raises_every_limit_whatever_the_job_set_and_alerts_on_any_limit_it_reaches() {
+    let job = ScanOptions::parse("--max-files 3 --max-recursion 2 --alert-exceeds-max").unwrap();
 
     assert_eq!(
-        job.raised_for_proof(),
+        job.raised_for_proof().unwrap(),
         [
-            "--raw-only",
+            "--alert-exceeds-max",
             "--max-files",
-            "3",
-            "--max-recursion",
-            "2",
+            "0",
             "--max-scan-size",
             "0",
             "--max-file-size",
             "0",
+            "--max-recursion",
+            "100",
             "--max-scan-time",
             "600000",
             "--max-embedded-pe",
@@ -272,8 +272,15 @@ fn the_proof_scan_keeps_every_setting_the_job_gave_and_raises_every_other_limit(
 }
 
 #[test]
+fn no_proof_scan_is_made_with_a_raw_only_job_s_settings_because_it_cannot_show_that_it_finished() {
+    let job = ScanOptions::parse("--raw-only --max-files 3").unwrap();
+
+    assert_eq!(job.raised_for_proof(), None);
+}
+
+#[test]
 fn every_proof_scan_is_bounded_in_time_so_a_raised_limit_cannot_hang_the_run() {
-    let words = ScanOptions::default().raised_for_proof();
+    let words = ScanOptions::default().raised_for_proof().unwrap();
 
     let value_of = |option: &str| {
         words
@@ -288,7 +295,7 @@ fn every_proof_scan_is_bounded_in_time_so_a_raised_limit_cannot_hang_the_run() {
 
 #[test]
 fn the_proof_scan_raises_the_recursion_limit_to_the_most_the_reference_accepts() {
-    let words = ScanOptions::default().raised_for_proof();
+    let words = ScanOptions::default().raised_for_proof().unwrap();
 
     let recursion = words
         .iter()
@@ -305,4 +312,23 @@ fn a_limit_only_the_proof_scan_raises_is_not_a_scan_option_of_a_job() {
             option: "--max-html-normalize".to_owned()
         })
     );
+}
+
+#[test]
+fn every_proof_scan_raises_each_limit_the_job_lowered_and_alerts_on_any_limit_it_still_reaches() {
+    let words = ScanOptions::parse("--max-files 3 --max-recursion 2")
+        .unwrap()
+        .raised_for_proof()
+        .unwrap();
+
+    let value_of = |option: &str| {
+        words
+            .iter()
+            .position(|word| word == option)
+            .and_then(|position| words.get(position + 1))
+            .map(String::as_str)
+    };
+    assert_eq!(value_of("--max-files"), Some("0"));
+    assert_eq!(value_of("--max-recursion"), Some("100"));
+    assert!(words.iter().any(|word| word == "--alert-exceeds-max"));
 }

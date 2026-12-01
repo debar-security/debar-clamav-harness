@@ -200,7 +200,7 @@ impl Comparison<'_> {
             }
             Detections::FirstMatchName => {}
         }
-        self.compare_children(path, reference.id, debar.id);
+        self.compare_children(path, reference.id, debar);
     }
 
     fn compare_facts(&mut self, path: &ObjectPath, reference: &Object, debar: &Object) {
@@ -257,16 +257,16 @@ impl Comparison<'_> {
         }
     }
 
-    fn compare_children(&mut self, path: &ObjectPath, reference: ObjectId, debar: ObjectId) {
+    fn compare_children(&mut self, path: &ObjectPath, reference: ObjectId, debar: &Object) {
         let reference_children = self.reference.get(&reference).cloned().unwrap_or_default();
-        let debar_children = self.debar.get(&debar).cloned().unwrap_or_default();
+        let debar_children = self.debar.get(&debar.id).cloned().unwrap_or_default();
         let pairing = pair_children(&reference_children, &debar_children);
         for (child, counterpart) in reference_children.iter().zip(&pairing.counterparts) {
             match counterpart.and_then(|index| debar_children.get(index)) {
                 Some(debar_child) => {
                     self.compare_paired(&path.child(child.sha256), child, debar_child);
                 }
-                None => self.report_unmatched(path, child, &Side::Reference),
+                None => self.report_unmatched(path, child, &Side::Reference, None),
             }
         }
         for debar_child in pairing
@@ -274,11 +274,17 @@ impl Comparison<'_> {
             .iter()
             .filter_map(|index| debar_children.get(*index))
         {
-            self.report_unmatched(path, debar_child, &Side::Debar);
+            self.report_unmatched(path, debar_child, &Side::Debar, debar.file_type.as_deref());
         }
     }
 
-    fn report_unmatched(&mut self, parent_path: &ObjectPath, object: &Object, side: &Side) {
+    fn report_unmatched(
+        &mut self,
+        parent_path: &ObjectPath,
+        object: &Object,
+        side: &Side,
+        container_type: Option<&str>,
+    ) {
         let path = parent_path.child(object.sha256);
         let file_type = object.file_type.clone();
         let detections = object.detections.clone();
@@ -296,6 +302,7 @@ impl Comparison<'_> {
                     path: path.clone(),
                     debar_path: self.debar_path(object),
                     file_type,
+                    container_type: container_type.map(str::to_owned),
                     detections,
                 },
                 self.debar.get(&object.id).cloned().unwrap_or_default(),
@@ -307,7 +314,7 @@ impl Comparison<'_> {
             self.compare_detections(&path, &debar_path, &[], &object.detections);
         }
         for child in children {
-            self.report_unmatched(&path, child, side);
+            self.report_unmatched(&path, child, side, object.file_type.as_deref());
         }
     }
 }

@@ -13,7 +13,10 @@ use crate::difference::Difference;
 use crate::inputs::{Inputs, InputsError};
 use crate::matching::Matching;
 use crate::observer::{Observer, ObserverError};
-use crate::proof::{ProofError, ProofReference, ProofRequest, Proofs, proof_requests, prove};
+use crate::proof::{
+    ProofError, ProofReference, ProofRequest, Proofs, Unconfirmed, proof_requests, prove,
+    unprovable,
+};
 use crate::ratchet;
 use crate::ratchet::{Additions, Judgement, KnownDifferences};
 use crate::scan_options::ScanOptions;
@@ -207,9 +210,15 @@ fn prove_with_reference(
     if requests.is_empty() {
         return Ok(Proofs::default());
     }
+    let Some(raised) = settings.scan_options.raised_for_proof() else {
+        return Ok(unprovable(
+            requests,
+            &Unconfirmed::ProofScanCannotShowItFinished,
+        ));
+    };
     let reference = ReferenceWithLimitsRaised {
         observer: &settings.observer,
-        raised: settings.scan_options.raised_for_proof(),
+        raised,
     };
     prove(requests, &work.proofs, &reference).map_err(RunError::Proof)
 }

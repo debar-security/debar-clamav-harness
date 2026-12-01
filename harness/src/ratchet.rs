@@ -17,6 +17,8 @@ const CAUSE_FIELD: &str = "cause";
 const DECISION_FIELD: &str = "decision";
 const EVIDENCE_FIELD: &str = "evidence";
 const EXTRACTOR_FIELD: &str = "extractor";
+const VERIFIED_CAUSE_FIELD: &str = "verified_cause";
+const CONTAINER_TYPE_FIELD: &str = "container_type";
 const OBJECT_ONLY_IN_DEBAR: &str = "object_only_in_debar";
 const DETECTIONS_ONLY_IN_DEBAR: [&str; 3] = [
     "detection_only_in_debar",
@@ -36,13 +38,19 @@ pub struct Additions {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Admission {
     pub cause: String,
-    pub extractor: Option<Extractor>,
+    pub verified_cause: AdmittedCause,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdmittedCause {
+    Zip64Entry,
+    PdfAttachment,
 }
 
 struct AdmittedObject {
     input: Sha256,
     debar_path: ObjectPath,
-    extractor: Option<Extractor>,
+    verified_cause: AdmittedCause,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,7 +106,7 @@ pub enum AdditionFailure {
     NotUnderAnAdmittedKind,
     NotListed,
     NoPassingDetectionOfItsClass,
-    NotExtractedByItsAdmittedExtractor {
+    AdmittedCauseNotVerified {
         debar_path: ObjectPath,
         extractors: BTreeSet<Extractor>,
     },
@@ -177,7 +185,7 @@ fn judge_additions(
             DifferenceKind::ObjectOnlyInDebar { debar_path, .. } => Some(AdmittedObject {
                 input: difference.input,
                 debar_path: debar_path.clone(),
-                extractor: admission.extractor,
+                verified_cause: admission.verified_cause,
             }),
             _ => None,
         })
@@ -315,15 +323,15 @@ fn extracted_by_admitted_extractors(
     links: &[ExtractedLink],
 ) -> Result<(), AdditionFailure> {
     for link in links {
-        let found_by_admitted_extractor = admitted.iter().any(|object| {
+        let cause_verified = admitted.iter().any(|object| {
             object.input == input
                 && object.debar_path == link.debar_path
-                && object
-                    .extractor
-                    .is_some_and(|extractor| link.extractors.contains(&extractor))
+                && link
+                    .extractors
+                    .contains(&object.verified_cause.verified_by())
         });
-        if !found_by_admitted_extractor {
-            return Err(AdditionFailure::NotExtractedByItsAdmittedExtractor {
+        if !cause_verified {
+            return Err(AdditionFailure::AdmittedCauseNotVerified {
                 debar_path: link.debar_path.clone(),
                 extractors: link.extractors.clone(),
             });
@@ -334,10 +342,13 @@ fn extracted_by_admitted_extractors(
 
 fn no_independent_check_reaches(reason: &Unconfirmed) -> bool {
     match reason {
-        Unconfirmed::NotIndependentlyExtracted { .. } | Unconfirmed::ObjectNotExported { .. } => {
-            true
-        }
+        Unconfirmed::NotIndependentlyExtracted { .. } => true,
         Unconfirmed::NoProofScan
+        | Unconfirmed::ProofScanCannotShowItFinished
+        | Unconfirmed::ProofScanReachedALimit { .. }
+        | Unconfirmed::ReachedElsewhereWithoutIt { .. }
+        | Unconfirmed::ObjectNotExported { .. }
+        | Unconfirmed::ObjectTrusted { .. }
         | Unconfirmed::InputTrusted { .. }
         | Unconfirmed::NotReportedInWholeInput { .. }
         | Unconfirmed::ExportedContentDiffers { .. }
@@ -424,10 +435,15 @@ impl Additions {
                             "every admitted kind of object only Debar reached names its cause, as a sentence of text",
                         )
                     })?;
-                    let extractor = admitted_extractor(line, &mut fields)?;
-                    additions
-                        .admitted_kinds
-                        .add(line, fields, Admission { cause, extractor })?;
+                    let verified_cause = admitted_cause(line, &mut fields)?;
+                    additions.admitted_kinds.add(
+                        line,
+                        fields,
+                        Admission {
+                            cause,
+                            verified_cause,
+                        },
+                    )?;
                 }
                 Some(kind) if DETECTIONS_ONLY_IN_DEBAR.contains(&kind) => {
                     let decision = decision(line, &mut fields)?;
@@ -457,22 +473,58 @@ impl Additions {
     }
 }
 
-fn admitted_extractor(
+fn admitted_cause(
     line: usize,
     fields: &mut Map<String, Value>,
-) -> Result<Option<Extractor>, DifferenceListError> {
-    match fields.remove(EXTRACTOR_FIELD) {
-        None => Ok(None),
-        Some(Value::String(name)) => Extractor::named(&name).map(Some).ok_or_else(|| {
+) -> Result<AdmittedCause, DifferenceListError> {
+    if fields.contains_key(EXTRACTOR_FIELD) {
+        return Err(malformed(
+            line,
+            "an admitted kind names the cause its extractor verifies on each link, as verified_cause, not an extractor",
+        ));
+    }
+    if !matches!(fields.get(CONTAINER_TYPE_FIELD), Some(Value::String(_))) {
+        return Err(malformed(
+            line,
+            "an admitted kind names the type of the container its objects lie in, as container_type",
+        ));
+    }
+    match fields.remove(VERIFIED_CAUSE_FIELD) {
+        Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names the independent extractor that finds its objects, one of zip and pdf-attachments",
+                "an admitted kind names the cause an independent extractor verifies on each link, one of zip64-entry and pdf-attachment",
             )
         }),
-        Some(_) => Err(malformed(
+        _ => Err(malformed(
             line,
-            "the extractor an admitted kind names is a word of text",
+            "an admitted kind names the cause an independent extractor verifies on each link, as verified_cause: zip64-entry or pdf-attachment",
         )),
+    }
+}
+
+impl AdmittedCause {
+    const ALL: [Self; 2] = [Self::Zip64Entry, Self::PdfAttachment];
+
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Zip64Entry => "zip64-entry",
+            Self::PdfAttachment => "pdf-attachment",
+        }
+    }
+
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|cause| cause.name() == name)
+    }
+
+    #[must_use]
+    pub fn verified_by(self) -> Extractor {
+        match self {
+            Self::Zip64Entry => Extractor::Zip64Entries,
+            Self::PdfAttachment => Extractor::PdfAttachments,
+        }
     }
 }
 

@@ -42,16 +42,22 @@ them as they are, and COMMAND finds them in HARNESS_SCAN_OPTIONS.
 A detection only Debar makes, an object only Debar reached, or a stronger verdict, is an
 addition, never judged by the known differences, which refuse every addition kind. A detection
 only Debar makes, with every match or without, passes when the reference makes it under the same
-name on the same content (equal SHA-256) in its own run over the whole input, with every limit the
-run did not set raised. Where that run never reaches the object, it passes only under an admitted
-kind of object only Debar reached (a rule line of --additions with its cause) and only when an
-independent extractor finds the object in the input, link by link, from the deepest object the
-reference reached, using the objects Debar's command wrote under HARNESS_OBJECTS named by their
-SHA-256; no ancestor is trusted by the reference scanning it alone; and the reference makes the
-detection on the object alone or in the nearest ancestor that reaches it, and in every further one
-that does. Otherwise it passes only by a person's decision on that one detection, under an
-admitted kind, listed in --additions with its decision and evidence. An object only Debar reached
-passes when --additions admits its kind with its cause, and a stronger verdict when a passing
+name on the same content (equal SHA-256) in its own run over the whole input, with every limit
+raised and --alert-exceeds-max on; a proof scan that reports a limit reached proves nothing, and a
+raw-only run, which cannot report one, proves nothing. Where that run never reaches the object, it
+passes only under an admitted kind of object only Debar reached (a rule line of --additions naming
+its container type, its cause and the cause an extractor verifies), and only when: an independent
+extractor finds the object in the input, link by link from the input, and verifies the admitted
+cause on each link Debar alone reached (the objects Debar's command wrote under HARNESS_OBJECTS,
+named by their SHA-256, are only a cross-check); no ancestor the reference reached or an extractor
+found is trusted by the reference scanning it alone with a trust probe; the run over the whole
+input reaches the same content nowhere else without the detection, unless the signature is bound
+to its container; and every scan alone that reaches the object makes the detection (the object's
+own scan is skipped only for a signature bound to its container). Otherwise it passes only by a
+person's decision on that one detection, under an admitted kind, listed in --additions with its
+decision and evidence, and only when no extractor finds a link after every ancestor shown to be in
+the input was probed untrusted and nothing in the reference's runs contradicted it. An object only
+Debar reached passes when --additions admits its kind, and a stronger verdict when a passing
 detection of its class on the same input explains it. harness compare makes no proof, so every
 detection only Debar makes fails there unless a person decided on it under an admitted kind.
 

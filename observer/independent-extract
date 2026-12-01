@@ -18,8 +18,46 @@ extract_zip() {
     ) || rm -rf "$2/zip"
 }
 
+unsigned_at() {
+    od --address-radix=n --endian=little --format=u"$3" --skip-bytes="$2" --read-bytes="$3" -- "$1" | tr -d ' '
+}
+
+is_zip64_local_header() {
+    [ "$(od --address-radix=n --format=x1 --skip-bytes="$2" --read-bytes=4 -- "$1" | tr -d ' ')" = "504b0304" ] || return 1
+    name_length="$(unsigned_at "$1" $(($2 + 26)) 2)"
+    [ -n "$name_length" ] || return 1
+    [ "$(tail -c +$(($2 + 31)) -- "$1" | head -c "$name_length")" = "$3" ] || return 1
+    [ "$(unsigned_at "$1" $(($2 + 18)) 4)" = 4294967295 ] || [ "$(unsigned_at "$1" $(($2 + 22)) 4)" = 4294967295 ]
+}
+
+extract_zip64_entries() {
+    mkdir -p "$2/zip64-entries"
+    listing="$(timeout --kill-after=10 "$seconds_per_object" 7z l -slt -tzip -p- -- "$1" 2>/dev/null)" || return 0
+    printf '%s\n' "$listing" | awk '/^----------$/ { exit } /^Offset = / { prefixed = 1 } END { exit prefixed }' || return 0
+    entries="$(printf '%s\n' "$listing" | awk '
+        /^----------$/ { listed = 1; next }
+        !listed { next }
+        /^Path = / { path = substr($0, 8); folder = ""; next }
+        /^Folder = / { folder = substr($0, 10); next }
+        /^Offset = / { if (folder != "+") print substr($0, 10) " " path }
+    ')"
+    number=0
+    printf '%s\n' "$entries" | while IFS=' ' read -r offset path; do
+        [ -n "$offset" ] || continue
+        [ "$(printf '%s\n' "$entries" | awk -v path="$path" 'substr($0, index($0, " ") + 1) == path' | wc -l)" -eq 1 ] || continue
+        is_zip64_local_header "$1" "$offset" "$path" || continue
+        number=$((number + 1))
+        (
+            ulimit -f "$largest_extracted_file_kib"
+            timeout --kill-after=10 "$seconds_per_object" \
+                7z e -so -tzip -y -p- -spd -bse0 -bsp0 -- "$1" "$path" > "$2/zip64-entries/$number"
+        ) || rm -f "$2/zip64-entries/$number"
+    done
+}
+
 extract_pdf_attachments() {
     mkdir -p "$2/pdf-attachments"
+    [ "$(head -c 5 -- "$1")" = "%PDF-" ] || return 0
     keys="$(timeout --kill-after=10 "$seconds_per_object" qpdf --list-attachments -- "$1" 2>/dev/null)" || return 0
     number=0
     printf '%s\n' "$keys" | sed -n 's/^\([^ ].*\) -> [0-9][0-9]*,[0-9][0-9]*$/\1/p' | while IFS= read -r key; do
@@ -38,5 +76,6 @@ while [ $# -ge 2 ]; do
     shift 2
     mkdir -p "$directory" || exit 2
     extract_zip "$object" "$directory"
+    extract_zip64_entries "$object" "$directory"
     extract_pdf_attachments "$object" "$directory"
 done
