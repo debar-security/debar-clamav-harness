@@ -174,7 +174,7 @@ impl ReferenceStandIn {
         self
     }
 
-    fn stopped_by_a_limit_while_listing(mut self, content: &[u8], extractor: Extractor) -> Self {
+    fn stopped_by_a_limit(mut self, content: &[u8], extractor: Extractor) -> Self {
         self.stopped.insert((content_of(content), extractor));
         self
     }
@@ -1009,6 +1009,30 @@ fn a_listed_context_bound_name_binds_only_that_exact_name_not_every_name_it_begi
 }
 
 #[test]
+fn a_listed_placeholder_alone_binds_every_name_to_its_container() {
+    let scratch = Scratch::new("context-bound-every-name");
+    let request = scratch.request(ZIP64, &[ENTRY], "Html.Big");
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default()
+        .bound_to_context("{}")
+        .scanning(
+            ENTRY,
+            sees(Verdict::StrongIndicator, &[(ENTRY, None, &["Html.Big"])]),
+        )
+        .extracting(ZIP64, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::NeedsItsContext {
+            object: content_of(ENTRY),
+            signature: "Html.Big".to_owned(),
+        })
+    );
+}
+
+#[test]
 fn a_name_a_bytecode_signature_reports_beyond_its_bound_trigger_is_bound_to_its_container_too() {
     let scratch = Scratch::new("bytecode-bound");
     let request = scratch.request(ZIP64, &[ENTRY], "BC.Pdf.Exploit-1.Dropper");
@@ -1594,7 +1618,7 @@ fn a_decision_never_passes_a_member_of_a_container_an_extractor_was_stopped_on_b
                 sees(Verdict::NothingFound, &[(ARCHIVE, None, &[])]),
             )
             .extracting_with(Extractor::Zip64Entries, ARCHIVE, &[VERIFIED_ENTRY])
-            .stopped_by_a_limit_while_listing(VERIFIED_ENTRY, extractor);
+            .stopped_by_a_limit(VERIFIED_ENTRY, extractor);
 
         let proof = proof_of(&scratch, &request, &reference);
 
@@ -1609,6 +1633,33 @@ fn a_decision_never_passes_a_member_of_a_container_an_extractor_was_stopped_on_b
             &judged_with_an_admission_and_a_decision(&request, proof)
         ));
     }
+}
+
+#[test]
+fn an_extractor_stopped_after_it_opened_the_container_is_reported_as_stopped() {
+    let scratch = Scratch::new("stopped-after-opening");
+    let request = scratch.request(ARCHIVE, &[VERIFIED_ENTRY, MEMBER], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ARCHIVE,
+            sees(Verdict::NothingFound, &[(ARCHIVE, None, &[])]),
+        )
+        .extracting_with(Extractor::Zip64Entries, ARCHIVE, &[VERIFIED_ENTRY])
+        .extracting(VERIFIED_ENTRY, &[OTHER_MEMBER])
+        .stopped_by_a_limit(VERIFIED_ENTRY, Extractor::Zip);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::ExtractionStopped {
+            container: content_of(VERIFIED_ENTRY),
+            object: content_of(MEMBER),
+        })
+    );
+    assert!(no_detection_passes(
+        &judged_with_an_admission_and_a_decision(&request, proof)
+    ));
 }
 
 #[test]

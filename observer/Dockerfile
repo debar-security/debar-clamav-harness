@@ -37,5 +37,6 @@ LABEL org.opencontainers.image.source="https://github.com/debar-security/debar-c
       org.opencontainers.image.licenses="GPL-2.0-only"
 COPY --from=observer /build/clamav-observer /usr/local/bin/clamav-observer
 COPY independent-extract context-bound-signatures /usr/local/bin/
+COPY reviewed-bytecode-names /usr/local/share/clamav-observer/
 USER clamav
 ENTRYPOINT ["/usr/local/bin/clamav-observer"]

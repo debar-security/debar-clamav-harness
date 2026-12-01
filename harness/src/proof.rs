@@ -698,13 +698,13 @@ impl LoneProofs {
                     .opened
                     .get(container)
                     .is_some_and(|opened| !opened.is_empty());
-                return Err(if opened {
-                    Unconfirmed::NotAmongExtractedMembers {
+                return Err(if self.stopped.contains(container) {
+                    Unconfirmed::ExtractionStopped {
                         container: *container,
                         object: *object,
                     }
-                } else if self.stopped.contains(container) {
-                    Unconfirmed::ExtractionStopped {
+                } else if opened {
+                    Unconfirmed::NotAmongExtractedMembers {
                         container: *container,
                         object: *object,
                     }
@@ -1357,7 +1357,7 @@ fn write_extraction_stopped(
 ) -> fmt::Result {
     write!(
         formatter,
-        "an independent extractor was stopped by its time limit or a signal while listing {}, so whether it holds the object {} is unknown, and a check a limit stopped proves nothing",
+        "an independent extractor did not finish on {}: a limit or a signal stopped it, or it failed without saying the container is not its format, so whether it holds the object {} is unknown, and an unfinished check proves nothing",
         short_hash(&container),
         short_hash(&object)
     )

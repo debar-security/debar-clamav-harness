@@ -1,23 +1,39 @@
 #!/bin/sh
 set -eu
 
+databases="$(realpath -e -- "${1:-/var/lib/clamav}")"
+reviewed_bytecode_names=/usr/local/share/clamav-observer/reviewed-bytecode-names
+binds_every_name='{}'
+
 unpacked="$(mktemp -d)"
-cd "$unpacked"
-for database in /var/lib/clamav/*.cvd /var/lib/clamav/*.cld; do
+for database in "$databases"/*.cvd "$databases"/*.cld; do
     [ -e "$database" ] || continue
-    sigtool --unpack "$database" > /dev/null
+    (cd "$unpacked" && sigtool --unpack "$database" > /dev/null)
 done
-bound_to_context() {
-    awk -F';' -v reported_beyond="$1" '$2 ~ /(^|,)(Container|Intermediates):/ { print $1 reported_beyond }'
+for loose in "$databases"/*.ldb "$databases"/*.ldu "$databases"/*.cbc; do
+    [ -e "$loose" ] || continue
+    cp -- "$loose" "$unpacked/"
+done
+cd "$unpacked"
+
+is_bound_to_context() {
+    awk -F';' '$2 ~ /(^|,)(Container|Intermediates):/ { found = 1 } END { exit !found }'
 }
+
+names_a_reviewed_program_reports() {
+    awk -F'\t' -v program="$1" '$1 == program { print $2; found = 1 } END { exit !found }' "$reviewed_bytecode_names"
+}
+
 {
     for logical in ./*.ldb ./*.ldu; do
         [ -e "$logical" ] || continue
-        bound_to_context "" < "$logical"
+        awk -F';' '$2 ~ /(^|,)(Container|Intermediates):/ { print $1 }' "$logical"
     done
     for bytecode in ./*.cbc; do
         [ -e "$bytecode" ] || continue
-        sed -n 2p "$bytecode" | bound_to_context "{}"
+        sed -n 2p "$bytecode" | is_bound_to_context || continue
+        program="$(sha256sum < "$bytecode" | cut -d ' ' -f 1)"
+        names_a_reviewed_program_reports "$program" || echo "$binds_every_name"
     done
 } | sort -u
 cd /

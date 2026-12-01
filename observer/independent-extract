@@ -28,13 +28,23 @@ stopped_by_a_limit() {
     [ "$1" -eq 124 ] || [ "$1" -gt 128 ]
 }
 
+not_a_zip_archive() {
+    [ "$1" -eq 2 ] || return 1
+    { cat -- "$2"; printf '%s\n' "$3"; } | grep --quiet --fixed-strings --line-regexp -- 'Open ERROR: Cannot open the file as [zip] archive' || return 1
+    { cat -- "$2"; printf '%s\n' "$3"; } | grep --quiet --fixed-strings --line-regexp -- 'Is not archive'
+}
+
+not_a_pdf() {
+    [ "$1" -eq 2 ] && grep --quiet --fixed-strings -- ": can't find PDF header" "$2"
+}
+
 bound_each_file_written() {
     ulimit -f $((largest_extracted_file_kib * 2))
 }
 
 zip_listing() {
     timeout --kill-after=10 "$seconds_per_object" \
-        7z l -slt -tzip "$unmatchable_password" -- "$1" < /dev/null 2> /dev/null
+        7z l -slt -tzip "$unmatchable_password" -- "$1" < /dev/null 2> "$2"
 }
 
 zip_was_listed() {
@@ -132,15 +142,20 @@ is_the_listed_file() {
 
 extract_zip() {
     mkdir -p "$2/zip" "$2/zip64-entries" || exit 1
-    listing="$(zip_listing "$1")"
+    private="$(realpath -e -- "$(mktemp -d)")" || exit 1
+    listing="$(zip_listing "$1" "$private/listing-errors")"
     listing_status=$?
-    if stopped_by_a_limit "$listing_status" || [ "$listing_status" -eq 8 ]; then
+    if stopped_by_a_limit "$listing_status"; then
         : > "$2/zip.stopped" || exit 1
+        rm -rf -- "$private"
         return 0
     fi
-    zip_was_listed "$listing" || return 0
+    if ! zip_was_listed "$listing"; then
+        not_a_zip_archive "$listing_status" "$private/listing-errors" "$listing" || : > "$2/zip.stopped" || exit 1
+        rm -rf -- "$private"
+        return 0
+    fi
     archive="$(realpath -e -- "$1")" || exit 1
-    private="$(realpath -e -- "$(mktemp -d)")" || exit 1
     work="$private/work"
     mkdir "$work" "$private/zip" "$private/zip64-entries" || exit 1
     : > "$private/zip.failed" || exit 1
@@ -152,6 +167,10 @@ extract_zip() {
         timeout --kill-after=10 "$seconds_per_object" \
             7z x -tzip -y "$unmatchable_password" -bso0 -bse0 -bsp0 -o"$work" -- "$archive" < /dev/null
     )
+    extraction_status=$?
+    if stopped_by_a_limit "$extraction_status"; then
+        : > "$2/zip.stopped" || exit 1
+    fi
     zip_members "$listing" > "$private/zip-members" || exit 1
     while IFS="$(printf '\t')" read -r number refusal size crc offset path; do
         if [ "$refusal" != "-" ]; then
@@ -202,23 +221,19 @@ pdf_starts_at_its_first_byte() {
 
 extract_pdf_attachments() {
     mkdir -p "$2/pdf-attachments" || exit 1
+    private="$(realpath -e -- "$(mktemp -d)")" || exit 1
     listing="$(timeout --kill-after=10 "$seconds_per_object" \
-        qpdf --warning-exit-0 --json --json-key=attachments -- "$1" < /dev/null 2> /dev/null)"
+        qpdf --warning-exit-0 --json --json-key=attachments -- "$1" < /dev/null 2> "$private/listing-errors")"
     listing_status=$?
-    if stopped_by_a_limit "$listing_status"; then
-        : > "$2/pdf-attachments.stopped" || exit 1
+    if [ "$listing_status" -ne 0 ]; then
+        if stopped_by_a_limit "$listing_status" || ! not_a_pdf "$listing_status" "$private/listing-errors"; then
+            : > "$2/pdf-attachments.stopped" || exit 1
+        fi
+        rm -rf -- "$private"
         return 0
     fi
-    [ "$listing_status" -eq 0 ] || return 0
-    private="$(realpath -e -- "$(mktemp -d)")" || exit 1
     mkdir "$private/pdf-attachments" || exit 1
     : > "$private/pdf-attachments.failed" || exit 1
-    repaired=yes
-    (
-        bound_each_file_written
-        timeout --kill-after=10 "$seconds_per_object" \
-            qpdf --warning-exit-0 --stream-data=preserve -- "$1" "$private/repaired.pdf" < /dev/null 2> /dev/null
-    ) || repaired=no
     credits_attachments=no
     pdf_starts_at_its_first_byte "$1" && credits_attachments=yes
     pdf_attachment_keys "$listing" > "$private/pdf-attachment-keys" || exit 1
@@ -226,18 +241,20 @@ extract_pdf_attachments() {
         if [ "$refusal" = "-" ] && [ "$credits_attachments" = no ]; then
             refusal="pdf-does-not-start-at-its-first-byte"
         fi
-        if [ "$refusal" = "-" ] && [ "$repaired" = no ]; then
-            refusal="not-repaired"
-        fi
         if [ "$refusal" != "-" ]; then
             printf '%s\t%s\t%s\n' "$number" "$refusal" "$key" >> "$private/pdf-attachments.failed" || exit 1
             continue
         fi
-        if ! (
+        (
             bound_each_file_written
             timeout --kill-after=10 "$seconds_per_object" \
-                qpdf --show-attachment="$key" -- "$private/repaired.pdf" < /dev/null 2> /dev/null > "$private/pdf-attachments/$number"
-        ); then
+                qpdf --show-attachment="$key" -- "$1" < /dev/null 2> "$private/attachment-errors" > "$private/pdf-attachments/$number"
+        )
+        attachment_status=$?
+        if stopped_by_a_limit "$attachment_status"; then
+            : > "$2/pdf-attachments.stopped" || exit 1
+        fi
+        if [ "$attachment_status" -ne 0 ] || [ -s "$private/attachment-errors" ]; then
             rm -f -- "$private/pdf-attachments/$number" || exit 1
             printf '%s\t%s\t%s\n' "$number" "not-extracted" "$key" >> "$private/pdf-attachments.failed" || exit 1
         fi

@@ -103,8 +103,25 @@ jobs:
           grep --quiet '"detections":\[[^]]*"Harness.Trust-Probe' "$RUNNER_TEMP/reports/eicar-probed.jsonl"
           docker run --rm --network none --entrypoint /usr/local/bin/context-bound-signatures \
             "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" > "$RUNNER_TEMP/context-bound.txt"
-          test -s "$RUNNER_TEMP/context-bound.txt"
-          grep --quiet '^BC\..*{}$' "$RUNNER_TEMP/context-bound.txt"
+          test "$(wc -l < "$RUNNER_TEMP/context-bound.txt")" -gt 1000
+          grep --quiet --line-regexp --fixed-strings 'BC.Legacy.Exploit.CVE_2011_4373-2' "$RUNNER_TEMP/context-bound.txt"
+          if grep --quiet -e '{' -e '}' "$RUNNER_TEMP/context-bound.txt"; then exit 1; fi
+          mkdir -p "$RUNNER_TEMP/unreviewed"
+          chmod 777 "$RUNNER_TEMP/unreviewed"
+          docker run --rm --network none --volume "$RUNNER_TEMP/unreviewed:/unreviewed" --workdir /unreviewed \
+            --entrypoint sigtool "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" --unpack /var/lib/clamav/bytecode.cvd > /dev/null
+          find "$RUNNER_TEMP/unreviewed" -type f ! -name '*.cbc' -delete
+          for program in "$RUNNER_TEMP"/unreviewed/*.cbc; do
+            if sed -n 2p "$program" | grep --quiet 'Container:'; then
+              { cat "$program"; printf '\n'; } > "$program.altered"
+            fi
+            rm "$program"
+          done
+          for altered in "$RUNNER_TEMP"/unreviewed/*.altered; do mv "$altered" "${altered%.altered}"; done
+          printf 'Harness.Bound-Logical-1;Engine:51-255,Container:CL_TYPE_ZIP,Target:0;0;68746d6c\nHarness.Unbound-Logical-1;Engine:51-255,Target:0;0;68746d6c\n' > "$RUNNER_TEMP/unreviewed/harness.ldb"
+          docker run --rm --network none --volume "$RUNNER_TEMP/unreviewed:/unreviewed:ro" --entrypoint /usr/local/bin/context-bound-signatures \
+            "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" /unreviewed > "$RUNNER_TEMP/context-bound-unreviewed.txt"
+          test "$(cat "$RUNNER_TEMP/context-bound-unreviewed.txt")" = "$(printf 'Harness.Bound-Logical-1\n{}')"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Extract a ZIP64 entry and a file attached inside a PDF independently, each verified as its cause, as a proof does
@@ -188,6 +205,7 @@ jobs:
             /input/bounded.zip /extracted/bounded
           test "$(find "$RUNNER_TEMP/bounded/bounded/zip" -type f | wc -l)" -eq 2
           grep --quiet "large.bin" "$RUNNER_TEMP/bounded/bounded/zip.failed"
+          test -f "$RUNNER_TEMP/bounded/bounded/zip.stopped"
           if grep --quiet -e "small.html" -e "at-the-bound.bin" "$RUNNER_TEMP/bounded/bounded/zip.failed"; then exit 1; fi
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
@@ -242,7 +260,7 @@ jobs:
           test -z "$(find "$RUNNER_TEMP/hostile" -mindepth 1 -maxdepth 1 ! -name '[0-9]')"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
-      - name: Count every PDF qpdf opens as opened, credit an attachment only in a PDF that starts at its first byte and decodes without a warning, and refuse keys holding control characters
+      - name: Count every PDF qpdf opens as opened, credit an attachment only when qpdf extracts it from the PDF itself without a warning and the PDF starts at its first byte, and refuse keys holding control characters
         run: |
           mkdir -p "$RUNNER_TEMP/pdf-input" "$RUNNER_TEMP/pdf-extracted"
           chmod 777 "$RUNNER_TEMP/pdf-input" "$RUNNER_TEMP/pdf-extracted"
@@ -293,28 +311,84 @@ jobs:
           test "$decoded" -eq 3
           if docker run --rm --network none --volume "$RUNNER_TEMP/pdf-input:/work:ro" --workdir /work \
             --entrypoint qpdf "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" --list-attachments -- broken-xref.pdf; then exit 1; fi
+          python3 -I -c 'import sys
+          data = b"<html>a prefix</html>\nendstream\nendobj\n<html>the rest of the attachment</html>\n"
+          objects = [
+              b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [ (entry.html) 4 0 R ] >> >> >>",
+              b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+              b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+              b"<< /Type /Filespec /F (entry.html) /UF (entry.html) /EF << /F 5 0 R >> >>",
+              b"<< /Type /EmbeddedFile /Length %d >>\nstream\n" % (len(data) + 40) + data + b"\nendstream",
+          ]
+          body = b"%PDF-1.7\n"
+          offsets = []
+          for number, content in enumerate(objects, 1):
+              offsets.append(len(body))
+              body += b"%d 0 obj\n%s\nendobj\n" % (number, content)
+          table = len(body)
+          body += b"xref\n0 6\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+          body += b"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % table
+          open(sys.argv[1] + "/wrong-length.pdf", "wb").write(body)' "$RUNNER_TEMP/pdf-input"
+          docker run --rm --network none --volume "$RUNNER_TEMP/pdf-input:/work:ro" --workdir /work \
+            --entrypoint qpdf "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" --warning-exit-0 --show-attachment=entry.html -- wrong-length.pdf > "$RUNNER_TEMP/wrong-length-prefix"
+          test "$(cat "$RUNNER_TEMP/wrong-length-prefix")" = "<html>a prefix</html>"
           docker run --rm --network none \
             --volume "$RUNNER_TEMP/pdf-input:/input:ro" \
             --volume "$RUNNER_TEMP/pdf-extracted:/extracted" \
             --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
             /input/attached.pdf /extracted/attached /input/broken-xref.pdf /extracted/broken-xref \
             /input/leading-junk.pdf /extracted/leading-junk /input/control-key.pdf /extracted/control-key \
-            /input/truncated-stream.pdf /extracted/truncated-stream
+            /input/truncated-stream.pdf /extracted/truncated-stream /input/wrong-length.pdf /extracted/wrong-length
           entry="$(sha256sum < "$RUNNER_TEMP/pdf-input/entry.html" | cut -d ' ' -f 1)"
-          for found in attached broken-xref; do
+          for found in attached; do
             test "$(find "$RUNNER_TEMP/pdf-extracted/$found/pdf-attachments" -type f -exec sha256sum {} + | cut -d ' ' -f 1)" = "$entry"
           done
-          for opened in attached broken-xref leading-junk control-key truncated-stream; do
+          for opened in attached broken-xref leading-junk control-key truncated-stream wrong-length; do
             test -f "$RUNNER_TEMP/pdf-extracted/$opened/pdf-attachments.opened"
             test -f "$RUNNER_TEMP/pdf-extracted/$opened/extraction.finished"
           done
-          for refused in leading-junk control-key truncated-stream; do
+          for refused in broken-xref leading-junk control-key truncated-stream wrong-length; do
             test -z "$(find "$RUNNER_TEMP/pdf-extracted/$refused/pdf-attachments" -type f)"
           done
           grep --quiet "pdf-does-not-start-at-its-first-byte.*entry.html" "$RUNNER_TEMP/pdf-extracted/leading-junk/pdf-attachments.failed"
           grep --quiet "control-character-in-key" "$RUNNER_TEMP/pdf-extracted/control-key/pdf-attachments.failed"
           grep --quiet "not-extracted.*large.txt" "$RUNNER_TEMP/pdf-extracted/truncated-stream/pdf-attachments.failed"
+          for warned in broken-xref wrong-length; do
+            grep --quiet "not-extracted.*entry.html" "$RUNNER_TEMP/pdf-extracted/$warned/pdf-attachments.failed"
+          done
           test -z "$(find "$RUNNER_TEMP/pdf-extracted" -name '*.stopped')"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Count a container as one no extractor could open only when each extractor says it is not its format, and as stopped on any other failure
+        run: |
+          mkdir -p "$RUNNER_TEMP/format-input" "$RUNNER_TEMP/format"
+          chmod 777 "$RUNNER_TEMP/format-input" "$RUNNER_TEMP/format"
+          printf 'plain text, neither an archive nor a PDF\n' > "$RUNNER_TEMP/format-input/text.txt"
+          printf '%%PDF-1.7\nnothing a PDF reader can recover\n' > "$RUNNER_TEMP/format-input/header-only.pdf"
+          python3 -I -c 'import sys, zipfile
+          directory = sys.argv[1]
+          with zipfile.ZipFile(directory + "/whole.zip", "w") as archive:
+              archive.writestr("entry.html", "<html>an entry</html>")
+          whole = open(directory + "/whole.zip", "rb").read()
+          open(directory + "/cut-before-its-header.zip", "wb").write(whole[:10])
+          end = whole.rfind(b"PK\x05\x06")
+          open(directory + "/one-volume-of-several.zip", "wb").write(whole[:end + 4] + (1).to_bytes(2, "little") + whole[end + 6:])' "$RUNNER_TEMP/format-input"
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/format-input:/input:ro" \
+            --volume "$RUNNER_TEMP/format:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            /input/text.txt /extracted/text /input/header-only.pdf /extracted/header-only \
+            /input/whole.zip /extracted/whole /input/cut-before-its-header.zip /extracted/cut-before-its-header \
+            /input/one-volume-of-several.zip /extracted/one-volume-of-several
+          for directory in text header-only whole cut-before-its-header one-volume-of-several; do
+            test -f "$RUNNER_TEMP/format/$directory/extraction.finished"
+          done
+          for unopenable in text cut-before-its-header; do
+            test -z "$(find "$RUNNER_TEMP/format/$unopenable" -name '*.opened' -o -name '*.stopped' -o -name '*.failed')"
+          done
+          test "$(cd "$RUNNER_TEMP/format/header-only" && ls -- *.opened *.stopped *.failed 2> /dev/null)" = "pdf-attachments.stopped"
+          test "$(cd "$RUNNER_TEMP/format/whole" && ls -- *.opened *.stopped 2> /dev/null | tr '\n' ' ')" = "zip.opened zip64-entries.opened "
+          test "$(cd "$RUNNER_TEMP/format/one-volume-of-several" && ls -- *.opened *.stopped *.failed 2> /dev/null)" = "zip.stopped"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Record an extractor its time limit stopped while listing, so a stopped check is never taken for an unopened container
