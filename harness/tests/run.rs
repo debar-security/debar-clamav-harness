@@ -988,3 +988,40 @@ fn a_failed_watch_followed_by_a_stop_that_cannot_be_confirmed_says_the_observer_
     assert!(error.contains("the reports directory went away"), "{error}");
     assert!(error.contains("may still be alive"), "{error}");
 }
+
+#[test]
+fn an_observer_whose_client_failed_while_its_container_still_runs_stops_the_run() {
+    let scratch = Scratch::new("client-failed");
+    scratch.file("inputs/a.txt", b"a");
+    let fake_docker = scratch.file(
+        "bin/docker",
+        b"#!/bin/sh\ncase \"$1\" in\n  create) echo copy-container ;;\n  cp) mkdir -p \"$3\" ;;\n  rm) ;;\n  run) exit 2 ;;\n  kill) exit 1 ;;\n  container) echo true ;;\nesac\n",
+    );
+    let mut permissions = fs::metadata(&fake_docker).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+    fs::set_permissions(&fake_docker, permissions).unwrap();
+    let started = std::time::Instant::now();
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_harness"))
+        .arg("coverage")
+        .arg("--input")
+        .arg(scratch.0.join("inputs"))
+        .arg("--debar-command")
+        .arg("true")
+        .arg("--work-directory")
+        .arg(scratch.0.join("work"))
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", scratch.0.join("bin").display()),
+        )
+        .output()
+        .unwrap();
+
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        errors.contains("could not be confirmed stopped"),
+        "{errors}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(30));
+}

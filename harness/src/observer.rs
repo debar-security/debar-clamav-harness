@@ -358,7 +358,14 @@ impl Observer {
         let _ = fs::remove_file(&error_log_path);
         let status = match outcome {
             RunUntilStalled::Finished(status) if status.success() => return Ok(()),
-            RunUntilStalled::Finished(status) => status,
+            RunUntilStalled::Finished(status) => {
+                if !container_has_stopped(name) {
+                    return Err(ObserverError::NotStopped {
+                        container: name.to_owned(),
+                    });
+                }
+                status
+            }
             RunUntilStalled::NotStopped => {
                 let _ = fs::remove_file(&error_log_path);
                 return Err(ObserverError::NotStopped {
@@ -427,6 +434,26 @@ fn stop_container(name: &str) -> bool {
         std::thread::sleep(STALL_CHECK_INTERVAL);
     }
     false
+}
+
+fn container_has_stopped(name: &str) -> bool {
+    let mut command = Command::new("docker");
+    command.args([
+        "container",
+        "inspect",
+        "--format",
+        "{{.State.Running}}",
+        name,
+    ]);
+    output_within(command, TIME_LIMIT_PER_DOCKER_CALL).is_ok_and(|answer| {
+        answer.is_some_and(|output| {
+            if output.status.success() {
+                output.stdout.trim_ascii() == b"false"
+            } else {
+                String::from_utf8_lossy(&output.stderr).contains("No such container")
+            }
+        })
+    })
 }
 
 fn container_is_gone(name: &str) -> bool {
