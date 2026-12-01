@@ -1,8 +1,12 @@
 use std::fmt;
+use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::inputs::Inputs;
 use crate::matching::Matching;
@@ -16,10 +20,21 @@ const REPORT_MOUNT: &str = "/reports";
 const INPUTS_PER_CONTAINER: usize = 2000;
 const FIRST_MATCH_OPTION: &str = "--first-match";
 const DOCKER_COULD_NOT_RUN_THE_CONTAINER: [i32; 3] = [125, 126, 127];
+pub const CONTAINER_LABEL: &str = "debar-clamav-harness";
+const STALL_CHECK_INTERVAL: Duration = Duration::from_millis(200);
+const OBSERVER_ERROR_LOG: &str = "observer-errors.log";
+
+static CONTAINERS_STARTED: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug)]
 pub struct Observer {
     image: String,
+    time_limit_per_input: Option<Duration>,
+}
+
+pub enum RunUntilStalled {
+    Finished(ExitStatus),
+    Stalled,
 }
 
 #[derive(Debug)]
@@ -44,6 +59,15 @@ impl Observer {
     pub fn new(image: &str) -> Self {
         Self {
             image: image.trim().to_owned(),
+            time_limit_per_input: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_time_limit_per_input(self, time_limit_per_input: Duration) -> Self {
+        Self {
+            time_limit_per_input: Some(time_limit_per_input),
+            ..self
         }
     }
 
@@ -132,20 +156,27 @@ impl Observer {
         batch: &[usize],
     ) -> Result<BatchOutcome, ObserverError> {
         let owner = owner_of(reports)?;
-        let pairs: Vec<(String, String)> = batch
+        let pairs: Vec<(String, String, PathBuf)> = batch
             .iter()
             .filter_map(|index| {
                 let relative = inputs.relative_paths().get(*index)?;
                 Some((
                     format!("{INPUT_MOUNT}/{}", relative.display()),
                     format!("{REPORT_MOUNT}/{}", report_name(*index)),
+                    report_path(reports, *index),
                 ))
             })
             .collect();
         let mut outcome = BatchOutcome::EveryInputObserved;
         for chunk in pairs.chunks(INPUTS_PER_CONTAINER) {
+            let name = format!(
+                "harness-observer-{}-{}",
+                std::process::id(),
+                CONTAINERS_STARTED.fetch_add(1, Ordering::Relaxed)
+            );
             let mut arguments = observer_container_arguments(
                 &self.image,
+                &name,
                 &owner,
                 inputs.root(),
                 reports,
@@ -155,13 +186,16 @@ impl Observer {
                 arguments.push(FIRST_MATCH_OPTION.to_owned());
             }
             arguments.extend(scan_options.words().iter().cloned());
-            for (input, report) in chunk {
+            for (input, report, _) in chunk {
                 arguments.push(input.clone());
                 arguments.push(report.clone());
             }
-            let borrowed: Vec<&str> = arguments.iter().map(String::as_str).collect();
-            match docker(RUN_STEP, &borrowed) {
-                Ok(_) => {}
+            let chunk_reports: Vec<&Path> = chunk
+                .iter()
+                .map(|(_, _, report)| report.as_path())
+                .collect();
+            match self.run_container(&name, &arguments, reports, &chunk_reports) {
+                Ok(()) => {}
                 Err(ObserverError::DockerFailed { output, .. })
                     if output
                         .status
@@ -175,11 +209,114 @@ impl Observer {
         }
         Ok(outcome)
     }
+
+    fn run_container(
+        &self,
+        name: &str,
+        arguments: &[String],
+        reports: &Path,
+        chunk_reports: &[&Path],
+    ) -> Result<(), ObserverError> {
+        let Some(time_limit_per_input) = self.time_limit_per_input else {
+            let borrowed: Vec<&str> = arguments.iter().map(String::as_str).collect();
+            return docker(RUN_STEP, &borrowed).map(|_| ());
+        };
+        let error_log_path = reports.join(OBSERVER_ERROR_LOG);
+        let not_started = |error| ObserverError::DockerNotStarted {
+            step: RUN_STEP,
+            error,
+        };
+        let error_log = File::create(&error_log_path).map_err(not_started)?;
+        let mut command = Command::new("docker");
+        command
+            .args(arguments)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(error_log);
+        let outcome = run_until_stalled(
+            command,
+            || {
+                chunk_reports
+                    .iter()
+                    .filter(|report| report.is_file())
+                    .count()
+            },
+            time_limit_per_input,
+            |_| {
+                let _ = Command::new("docker")
+                    .args(["kill", name])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            },
+        )
+        .map_err(not_started)?;
+        let mut stderr = fs::read(&error_log_path).unwrap_or_else(|unreadable| {
+            format!("cannot read the observer's errors: {unreadable}\n").into_bytes()
+        });
+        let _ = fs::remove_file(&error_log_path);
+        let status = match outcome {
+            RunUntilStalled::Finished(status) if status.success() => return Ok(()),
+            RunUntilStalled::Finished(status) => status,
+            RunUntilStalled::Stalled => {
+                stderr.extend_from_slice(
+                    format!(
+                        "the observer reported on no further input within {} s and was stopped\n",
+                        time_limit_per_input.as_secs()
+                    )
+                    .as_bytes(),
+                );
+                stalled_status()
+            }
+        };
+        Err(ObserverError::DockerFailed {
+            step: RUN_STEP,
+            output: Output {
+                status,
+                stdout: Vec::new(),
+                stderr,
+            },
+        })
+    }
 }
+
+pub fn run_until_stalled(
+    mut command: Command,
+    progress: impl Fn() -> usize,
+    time_limit_without_progress: Duration,
+    stop: impl FnOnce(&mut Child),
+) -> io::Result<RunUntilStalled> {
+    let mut child = command.spawn()?;
+    let mut last_progress = progress();
+    let mut last_progress_at = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(RunUntilStalled::Finished(status));
+        }
+        let now_reported = progress();
+        if now_reported != last_progress {
+            last_progress = now_reported;
+            last_progress_at = Instant::now();
+        } else if last_progress_at.elapsed() > time_limit_without_progress {
+            stop(&mut child);
+            child.wait()?;
+            return Ok(RunUntilStalled::Stalled);
+        }
+        std::thread::sleep(STALL_CHECK_INTERVAL);
+    }
+}
+
+fn stalled_status() -> ExitStatus {
+    ExitStatus::from_raw(WAIT_STATUS_OF_EXIT_CODE_124)
+}
+
+const WAIT_STATUS_OF_EXIT_CODE_124: i32 = 0x7c00;
 
 #[must_use]
 pub fn observer_container_arguments(
     image: &str,
+    name: &str,
     owner: &str,
     inputs: &Path,
     reports: &Path,
@@ -188,6 +325,10 @@ pub fn observer_container_arguments(
     [
         "run".to_owned(),
         "--rm".to_owned(),
+        "--name".to_owned(),
+        name.to_owned(),
+        "--label".to_owned(),
+        CONTAINER_LABEL.to_owned(),
         "--network".to_owned(),
         "none".to_owned(),
         "--user".to_owned(),
@@ -227,16 +368,16 @@ pub fn observe_until_settled<E>(
     let mut first_round = true;
     while !pending.is_empty() {
         observe(&pending)?;
-        let unreported: Vec<usize> = pending
-            .iter()
-            .copied()
-            .filter(|input| !reported(*input))
-            .collect();
-        if first_round && unreported.len() == pending.len() {
+        let last_reported = pending.iter().rposition(|input| reported(*input));
+        if first_round && last_reported.is_none() {
             break;
         }
         first_round = false;
-        pending = unreported.into_iter().skip(1).collect();
+        let crashed_on = last_reported.map_or(0, |last| last.saturating_add(1));
+        pending = pending
+            .get(crashed_on.saturating_add(1)..)
+            .unwrap_or_default()
+            .to_vec();
     }
     Ok((0..count).map(reported).collect())
 }

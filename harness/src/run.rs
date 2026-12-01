@@ -77,6 +77,7 @@ pub enum RunError {
         name: String,
         error: DifferentInputs,
     },
+    Results(String),
 }
 
 struct WorkDirectory {
@@ -156,7 +157,10 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
     Ok(outcome)
 }
 
-pub fn measure_coverage(settings: &CoverageSettings) -> Result<Vec<SampleCoverage>, RunError> {
+pub fn measure_coverage(
+    settings: &CoverageSettings,
+    mut on_sample: impl FnMut(&SampleCoverage) -> Result<(), String>,
+) -> Result<Vec<SampleCoverage>, RunError> {
     let inputs = Inputs::find(&settings.input).map_err(RunError::Inputs)?;
     let work = WorkDirectory::prepare(&settings.work_directory)?;
     settings
@@ -204,9 +208,8 @@ pub fn measure_coverage(settings: &CoverageSettings) -> Result<Vec<SampleCoverag
         let reference = reference_report
             .as_deref()
             .and_then(|path| read_report(path).ok());
-        let name = relative.display().to_string();
-        let sample = measure_sample(&name, reference.as_ref(), &debar)
-            .map_err(|error| RunError::DifferentInputs { name, error })?;
+        let sample = measure_sample(&relative.display().to_string(), reference.as_ref(), &debar);
+        on_sample(&sample).map_err(RunError::Results)?;
         samples.push(sample);
     }
     Ok(samples)
@@ -358,6 +361,7 @@ impl fmt::Display for RunError {
                 )
             }
             Self::DifferentInputs { name, error } => write!(formatter, "{name}: {error}"),
+            Self::Results(error) => formatter.write_str(error),
         }
     }
 }

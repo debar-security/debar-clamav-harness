@@ -1,10 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::fs::File;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 
 use harness_report::{ObjectId, Report, Sha256};
 use serde::Serialize;
 
-use crate::comparison::{DifferentInputs, compare, every_detection};
+use crate::comparison::{compare, every_detection};
 use crate::difference::{Difference, DifferenceKind, ObjectPath};
 
 const UNTYPED_KIND: &str = "untyped";
@@ -27,8 +30,21 @@ pub struct SampleCoverage {
     pub debar: Option<BTreeSet<String>>,
     pub debar_failure: Option<String>,
     pub debar_only: Vec<String>,
+    pub debar_where_reference_failed: Vec<String>,
+    pub databases_differ: bool,
     pub missing: Option<MissingReason>,
     pub partly_missing: Option<MissingReason>,
+}
+
+pub struct ResultsFile {
+    path: PathBuf,
+    file: File,
+}
+
+#[derive(Debug)]
+pub struct ResultsFileError {
+    path: PathBuf,
+    error: io::Error,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -62,6 +78,8 @@ pub struct KindCoverage {
     pub debar_only: usize,
     pub debar_failed: usize,
     pub reference_failed: usize,
+    pub debar_detects_where_reference_failed: usize,
+    pub other_databases: usize,
 }
 
 #[derive(Debug, Default)]
@@ -100,13 +118,10 @@ impl SampleCoverage {
     }
 }
 
-pub fn measure_sample(
-    name: &str,
-    reference: Option<&Report>,
-    debar: &DebarScan,
-) -> Result<SampleCoverage, DifferentInputs> {
+#[must_use]
+pub fn measure_sample(name: &str, reference: Option<&Report>, debar: &DebarScan) -> SampleCoverage {
     match reference {
-        None => Ok(reference_failed(name, debar)),
+        None => reference_failed(name, debar),
         Some(reference) => measure_against(name, reference, debar),
     }
 }
@@ -126,19 +141,17 @@ fn reference_failed(name: &str, debar: &DebarScan) -> SampleCoverage {
         kind: REFERENCE_FAILED_KIND.to_owned(),
         reference_failed: true,
         reference: BTreeSet::new(),
+        debar_where_reference_failed: debar_names.iter().flatten().cloned().collect(),
         debar: debar_names,
         debar_failure,
         debar_only: Vec::new(),
+        databases_differ: false,
         missing: None,
         partly_missing: None,
     }
 }
 
-fn measure_against(
-    name: &str,
-    reference: &Report,
-    debar: &DebarScan,
-) -> Result<SampleCoverage, DifferentInputs> {
+fn measure_against(name: &str, reference: &Report, debar: &DebarScan) -> SampleCoverage {
     let reference_names = every_detection(reference);
     let kind = reference
         .top_level()
@@ -154,6 +167,8 @@ fn measure_against(
         debar: None,
         debar_failure: None,
         debar_only: Vec::new(),
+        debar_where_reference_failed: Vec::new(),
+        databases_differ: false,
         missing: None,
         partly_missing: None,
     };
@@ -162,13 +177,21 @@ fn measure_against(
             sample.debar_failure = Some(failure.clone());
             Vec::new()
         }
-        DebarScan::Reported(debar) => {
-            let differences = compare(reference, debar)?;
-            let debar_names = every_detection(debar);
-            sample.debar_only = debar_names.difference(&sample.reference).cloned().collect();
-            sample.debar = Some(debar_names);
-            differences
-        }
+        DebarScan::Reported(debar) => match compare(reference, debar) {
+            Err(other_content) => {
+                sample.debar_failure = Some(format!("Debar's report: {other_content}"));
+                Vec::new()
+            }
+            Ok(differences) => {
+                let debar_names = every_detection(debar);
+                sample.debar_only = debar_names.difference(&sample.reference).cloned().collect();
+                sample.debar = Some(debar_names);
+                sample.databases_differ = differences.iter().any(|difference| {
+                    matches!(difference.kind, DifferenceKind::DatabasesDiffer { .. })
+                });
+                differences
+            }
+        },
     };
     if sample.detected_by_reference() && !sample.debar_reports_every_reference_name() {
         let reason = match &sample.debar {
@@ -181,7 +204,7 @@ fn measure_against(
             sample.missing = Some(reason);
         }
     }
-    Ok(sample)
+    sample
 }
 
 fn why_missed(
@@ -329,8 +352,61 @@ impl KindCoverage {
         increment(&mut self.debar_only, !sample.debar_only.is_empty());
         increment(&mut self.debar_failed, sample.debar_failure.is_some());
         increment(&mut self.reference_failed, sample.reference_failed);
+        increment(
+            &mut self.debar_detects_where_reference_failed,
+            !sample.debar_where_reference_failed.is_empty(),
+        );
+        increment(&mut self.other_databases, sample.databases_differ);
     }
 }
+
+impl CoverageTable {
+    #[must_use]
+    pub fn samples_with_other_databases(&self) -> usize {
+        self.all.other_databases
+    }
+}
+
+impl ResultsFile {
+    pub fn create(path: &Path) -> Result<Self, ResultsFileError> {
+        let file = File::create(path).map_err(|error| ResultsFileError {
+            path: path.to_owned(),
+            error,
+        })?;
+        Ok(Self {
+            path: path.to_owned(),
+            file,
+        })
+    }
+
+    pub fn record(&mut self, sample: &SampleCoverage) -> Result<(), ResultsFileError> {
+        let mut line = serde_json::to_vec(sample).map_err(|error| ResultsFileError {
+            path: self.path.clone(),
+            error: error.into(),
+        })?;
+        line.push(b'\n');
+        self.file
+            .write_all(&line)
+            .and_then(|()| self.file.sync_data())
+            .map_err(|error| ResultsFileError {
+                path: self.path.clone(),
+                error,
+            })
+    }
+}
+
+impl fmt::Display for ResultsFileError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "cannot write {}: {}",
+            self.path.display(),
+            self.error
+        )
+    }
+}
+
+impl std::error::Error for ResultsFileError {}
 
 impl fmt::Display for CoverageTable {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -346,14 +422,27 @@ impl fmt::Display for CoverageTable {
             self.all.samples,
             self.all.reference_failed
         )?;
+        if self.all.other_databases > 0 {
+            writeln!(formatter)?;
+            writeln!(
+                formatter,
+                "**Not comparable:** Debar loaded other databases than the reference on {} sample{}, so this measurement does not compare like with like.",
+                self.all.other_databases,
+                if self.all.other_databases == 1 {
+                    ""
+                } else {
+                    "s"
+                }
+            )?;
+        }
         writeln!(formatter)?;
         writeln!(
             formatter,
-            "| Kind (the reference's type) | Samples | Reference detects | Debar, a same name | Share | Debar, every name | Debar only | Debar failed | Reference failed |"
+            "| Kind (the reference's type) | Samples | Reference detects | Debar, a same name | Share | Debar, every name | Debar only | Debar failed | Reference failed | Debar detects, reference failed |"
         )?;
         writeln!(
             formatter,
-            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
         )?;
         let mut kinds: Vec<(&String, &KindCoverage)> = self.kinds.iter().collect();
         kinds.sort_by_key(|(_, coverage)| std::cmp::Reverse(coverage.samples));
@@ -401,7 +490,7 @@ fn write_row(
 ) -> fmt::Result {
     writeln!(
         formatter,
-        "| {kind} | {} | {} | {} | {} | {} | {} | {} | {} |",
+        "| {kind} | {} | {} | {} | {} of {} | {} | {} | {} | {} | {} |",
         coverage.samples,
         coverage.detected_by_reference,
         coverage.debar_reports_a_reference_name,
@@ -409,10 +498,12 @@ fn write_row(
             coverage.debar_reports_a_reference_name,
             coverage.detected_by_reference
         ),
+        coverage.detected_by_reference,
         coverage.debar_reports_every_reference_name,
         coverage.debar_only,
         coverage.debar_failed,
-        coverage.reference_failed
+        coverage.reference_failed,
+        coverage.debar_detects_where_reference_failed
     )
 }
 

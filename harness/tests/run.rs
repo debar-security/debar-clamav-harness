@@ -7,7 +7,9 @@ use std::time::Duration;
 use harness::debar_command::{DebarCommand, DebarCommandError};
 use harness::inputs::Inputs;
 use harness::matching::Matching;
-use harness::observer::{observe_until_settled, observer_container_arguments};
+use harness::observer::{
+    RunUntilStalled, observe_until_settled, observer_container_arguments, run_until_stalled,
+};
 use harness::scan_options::{ScanOptions, ScanOptionsError};
 
 struct Scratch(PathBuf);
@@ -263,7 +265,105 @@ fn an_input_the_observer_fails_on_is_unreported_and_every_other_input_is_still_o
         reported,
         [true, true, true, false, true, true, true, false, true, true]
     );
-    assert_eq!(batches, [vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9], vec![7]]);
+    assert_eq!(batches, [vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9]]);
+}
+
+#[test]
+fn after_a_crash_the_inputs_unreported_before_the_last_report_are_failures_and_the_crash_is_the_first_unreported_after_it()
+ {
+    let failing = 1;
+    let crash_on = 3;
+    let mut written = std::collections::BTreeSet::new();
+    let mut batches = Vec::new();
+
+    let reported = {
+        let written_cell = std::cell::RefCell::new(&mut written);
+        observe_until_settled(
+            6,
+            |batch: &[usize]| {
+                batches.push(batch.to_vec());
+                for &input in batch {
+                    if input == crash_on {
+                        break;
+                    }
+                    if input != failing {
+                        written_cell.borrow_mut().insert(input);
+                    }
+                }
+                Ok::<(), ()>(())
+            },
+            |input| written_cell.borrow().contains(&input),
+        )
+        .unwrap()
+    };
+
+    assert_eq!(reported, [true, false, true, false, true, true]);
+    assert_eq!(batches, [vec![0, 1, 2, 3, 4, 5], vec![4, 5]]);
+}
+
+#[test]
+fn an_observer_that_stops_reporting_for_longer_than_the_limit_per_input_is_stopped() {
+    let scratch = Scratch::new("observer-stalls");
+    let reports = scratch.0.clone();
+    let mut command = std::process::Command::new("sh");
+    command
+        .arg("-c")
+        .arg(r#"touch "$0/0.jsonl"; exec sleep 30"#)
+        .arg(&reports);
+    let started = std::time::Instant::now();
+
+    let outcome = run_until_stalled(
+        command,
+        || fs::read_dir(&reports).unwrap().count(),
+        Duration::from_secs(2),
+        |child| child.kill().unwrap(),
+    )
+    .unwrap();
+
+    assert!(matches!(outcome, RunUntilStalled::Stalled));
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn an_observer_that_keeps_reporting_within_the_limit_per_input_runs_past_it_in_total() {
+    let scratch = Scratch::new("observer-progresses");
+    let reports = scratch.0.clone();
+    let mut command = std::process::Command::new("sh");
+    command
+        .arg("-c")
+        .arg(r#"for input in 0 1 2 3; do sleep 1; touch "$0/$input.jsonl"; done"#)
+        .arg(&reports);
+
+    let outcome = run_until_stalled(
+        command,
+        || fs::read_dir(&reports).unwrap().count(),
+        Duration::from_secs(2),
+        |child| child.kill().unwrap(),
+    )
+    .unwrap();
+
+    assert!(matches!(outcome, RunUntilStalled::Finished(status) if status.success()));
+    assert_eq!(fs::read_dir(&reports).unwrap().count(), 4);
+}
+
+#[test]
+fn a_debar_command_killed_within_its_time_limit_failed_and_did_not_time_out() {
+    let scratch = Scratch::new("killed-within-time-limit");
+    let input = scratch.file("input.txt", b"input");
+    let command = DebarCommand::with_time_limit("exit 137".to_owned(), Duration::from_secs(30));
+
+    let outcome = command.run(
+        &input,
+        Path::new("/databases"),
+        &scratch.0.join("report"),
+        Matching::EveryMatch,
+        &ScanOptions::default(),
+    );
+
+    assert!(
+        matches!(outcome, Err(DebarCommandError::Failed { .. })),
+        "{outcome:?}"
+    );
 }
 
 #[test]
@@ -314,10 +414,11 @@ fn an_observer_that_reports_on_no_input_at_all_is_not_retried() {
 }
 
 #[test]
-fn the_observer_container_runs_as_the_reports_owner_without_a_network_and_reads_the_harness_databases_read_only()
+fn the_observer_container_is_named_and_labelled_and_runs_as_the_reports_owner_without_a_network_reading_the_harness_databases_read_only()
  {
     let arguments = observer_container_arguments(
         "observer-image",
+        "harness-observer-7",
         "1001:1001",
         Path::new("/work/inputs"),
         Path::new("/work/reports"),
@@ -329,6 +430,10 @@ fn the_observer_container_runs_as_the_reports_owner_without_a_network_and_reads_
         [
             "run",
             "--rm",
+            "--name",
+            "harness-observer-7",
+            "--label",
+            "debar-clamav-harness",
             "--network",
             "none",
             "--user",

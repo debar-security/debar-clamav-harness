@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use harness::coverage::{DebarScan, MissingReason, SampleCoverage, tabulate};
+use harness::coverage::{DebarScan, MissingReason, ResultsFile, SampleCoverage, tabulate};
 use harness_report::{DatabaseVersion, Object, ObjectId, Report, Scanner, Sha256, Verdict};
 
 fn sha(fill: u8) -> Sha256 {
@@ -30,6 +30,10 @@ fn detected(mut object: Object, names: &[&str]) -> Object {
 }
 
 fn report(objects: Vec<Object>) -> Report {
+    report_with_daily_version(objects, 1)
+}
+
+fn report_with_daily_version(objects: Vec<Object>, daily_version: u32) -> Report {
     let any_detection = objects.iter().any(|object| !object.detections.is_empty());
     let verdict = if any_detection {
         Verdict::StrongIndicator
@@ -41,7 +45,7 @@ fn report(objects: Vec<Object>) -> Report {
         version: "0".to_owned(),
         databases: vec![DatabaseVersion {
             name: "daily".to_owned(),
-            version: 1,
+            version: daily_version,
         }],
     };
     Report::from_parts(scanner, verdict, objects).unwrap()
@@ -58,20 +62,17 @@ fn reported(report: Report) -> DebarScan {
     DebarScan::Reported(report)
 }
 
-fn measure_sample(
-    reference: &Report,
-    debar: &DebarScan,
-) -> Result<SampleCoverage, harness::comparison::DifferentInputs> {
+fn measure_sample(reference: &Report, debar: &DebarScan) -> SampleCoverage {
     harness::coverage::measure_sample("sample", Some(reference), debar)
 }
 
 #[test]
 fn a_sample_is_of_the_kind_the_reference_typed_its_top_level_object() {
-    let sample = measure_sample(&executable(&[]), &reported(executable(&[]))).unwrap();
+    let sample = measure_sample(&executable(&[]), &reported(executable(&[])));
     assert_eq!(sample.kind, "CL_TYPE_MSEXE");
 
     let untyped = report(vec![object(0, None, None, 1)]);
-    let sample = measure_sample(&untyped, &reported(untyped.clone())).unwrap();
+    let sample = measure_sample(&untyped, &reported(untyped.clone()));
     assert_eq!(sample.kind, "untyped");
 }
 
@@ -80,7 +81,7 @@ fn debar_matches_when_it_reports_a_name_the_reference_reports_anywhere_in_the_sa
     let reference = executable(&["Win.Trojan.Agent-1", "Win.Trojan.Agent-2"]);
     let debar = executable(&["Win.Trojan.Agent-2"]);
 
-    let sample = measure_sample(&reference, &reported(debar)).unwrap();
+    let sample = measure_sample(&reference, &reported(debar));
 
     assert!(sample.detected_by_reference());
     assert!(sample.debar_reports_a_reference_name());
@@ -93,7 +94,7 @@ fn a_name_only_debar_reports_is_counted_apart_and_is_not_a_match() {
     let reference = executable(&["Win.Trojan.Agent-1"]);
     let debar = executable(&["Win.Trojan.Other-9"]);
 
-    let sample = measure_sample(&reference, &reported(debar)).unwrap();
+    let sample = measure_sample(&reference, &reported(debar));
 
     assert!(!sample.debar_reports_a_reference_name());
     assert_eq!(sample.debar_only, ["Win.Trojan.Other-9"]);
@@ -103,7 +104,7 @@ fn a_name_only_debar_reports_is_counted_apart_and_is_not_a_match() {
 fn a_sample_debar_failed_to_scan_is_missed_because_debar_failed() {
     let failed = DebarScan::Failed("exit status: 101".to_owned());
 
-    let sample = measure_sample(&executable(&["Win.Trojan.Agent-1"]), &failed).unwrap();
+    let sample = measure_sample(&executable(&["Win.Trojan.Agent-1"]), &failed);
 
     assert!(!sample.debar_reports_a_reference_name());
     assert_eq!(sample.missing, Some(MissingReason::DebarFailed));
@@ -121,7 +122,7 @@ fn a_detection_inside_an_object_debar_never_reached_is_missed_as_not_reached() {
     ]);
     let debar = report(vec![object(0, None, Some("CL_TYPE_MSEXE"), 1)]);
 
-    let sample = measure_sample(&reference, &reported(debar)).unwrap();
+    let sample = measure_sample(&reference, &reported(debar));
 
     assert_eq!(
         sample.missing,
@@ -137,7 +138,7 @@ fn a_detection_on_an_object_debar_typed_otherwise_is_missed_as_typed_differently
     let reference = executable(&["Win.Trojan.Agent-1"]);
     let debar = report(vec![object(0, None, None, 1)]);
 
-    let sample = measure_sample(&reference, &reported(debar)).unwrap();
+    let sample = measure_sample(&reference, &reported(debar));
 
     assert_eq!(
         sample.missing,
@@ -152,7 +153,7 @@ fn a_detection_on_an_object_debar_typed_otherwise_is_missed_as_typed_differently
 fn a_reference_heuristic_debar_does_not_report_is_missed_by_its_name() {
     let reference = executable(&["Heuristics.Broken.Executable"]);
 
-    let sample = measure_sample(&reference, &reported(executable(&[]))).unwrap();
+    let sample = measure_sample(&reference, &reported(executable(&[])));
 
     assert_eq!(
         sample.missing,
@@ -166,7 +167,7 @@ fn a_reference_heuristic_debar_does_not_report_is_missed_by_its_name() {
 fn a_signature_debar_does_not_match_on_an_object_both_reached_is_missed_as_not_matched() {
     let reference = executable(&["Win.Trojan.Agent-1"]);
 
-    let sample = measure_sample(&reference, &reported(executable(&[]))).unwrap();
+    let sample = measure_sample(&reference, &reported(executable(&[])));
 
     assert_eq!(
         sample.missing,
@@ -178,7 +179,7 @@ fn a_signature_debar_does_not_match_on_an_object_both_reached_is_missed_as_not_m
 
 #[test]
 fn a_sample_the_reference_does_not_detect_has_no_missing_reason() {
-    let sample = measure_sample(&executable(&[]), &reported(executable(&[]))).unwrap();
+    let sample = measure_sample(&executable(&[]), &reported(executable(&[])));
 
     assert!(!sample.detected_by_reference());
     assert_eq!(sample.missing, None);
@@ -194,29 +195,27 @@ fn the_table_counts_each_kind_and_the_overall_share_of_reference_detections_deba
         measure_sample(
             &executable(&["Win.Trojan.Agent-1"]),
             &reported(executable(&["Win.Trojan.Agent-1"])),
-        )
-        .unwrap(),
+        ),
         measure_sample(
             &executable(&["Win.Trojan.Agent-1"]),
             &reported(executable(&[])),
-        )
-        .unwrap(),
-        measure_sample(&executable(&[]), &reported(executable(&["Win.Extra-1"]))).unwrap(),
-        measure_sample(&pdf, &DebarScan::Failed("signal: 11".to_owned())).unwrap(),
+        ),
+        measure_sample(&executable(&[]), &reported(executable(&["Win.Extra-1"]))),
+        measure_sample(&pdf, &DebarScan::Failed("signal: 11".to_owned())),
     ];
 
     let table = tabulate(&samples).to_string();
 
     assert!(
-        table.contains("| CL_TYPE_MSEXE | 3 | 2 | 1 | 50.0% | 1 | 1 | 0 | 0 |"),
+        table.contains("| CL_TYPE_MSEXE | 3 | 2 | 1 | 50.0% of 2 | 1 | 1 | 0 | 0 | 0 |"),
         "{table}"
     );
     assert!(
-        table.contains("| CL_TYPE_PDF | 1 | 1 | 0 | 0.0% | 0 | 0 | 1 | 0 |"),
+        table.contains("| CL_TYPE_PDF | 1 | 1 | 0 | 0.0% of 1 | 0 | 0 | 1 | 0 | 0 |"),
         "{table}"
     );
     assert!(
-        table.contains("| All | 4 | 3 | 1 | 33.3% | 1 | 1 | 1 | 0 |"),
+        table.contains("| All | 4 | 3 | 1 | 33.3% of 3 | 1 | 1 | 1 | 0 | 0 |"),
         "{table}"
     );
     assert!(
@@ -235,28 +234,32 @@ fn a_sample_the_reference_failed_to_scan_is_counted_apart_and_left_out_of_the_sh
         "unscannable",
         None,
         &reported(executable(&["Win.Trojan.Agent-1"])),
-    )
-    .unwrap();
+    );
     assert!(!reference_failed.detected_by_reference());
     assert_eq!(reference_failed.debar_only, Vec::<String>::new());
+    assert_eq!(
+        reference_failed.debar_where_reference_failed,
+        ["Win.Trojan.Agent-1"]
+    );
     assert_eq!(reference_failed.missing, None);
     let samples = [
         measure_sample(
             &executable(&["Win.Trojan.Agent-1"]),
             &reported(executable(&["Win.Trojan.Agent-1"])),
-        )
-        .unwrap(),
+        ),
         reference_failed,
     ];
 
     let table = tabulate(&samples).to_string();
 
     assert!(
-        table.contains("| Debar only | Debar failed | Reference failed |"),
+        table.contains(
+            "| Debar only | Debar failed | Reference failed | Debar detects, reference failed |"
+        ),
         "{table}"
     );
     assert!(
-        table.contains("| All | 2 | 1 | 1 | 100.0% | 1 | 0 | 0 | 1 |"),
+        table.contains("| All | 2 | 1 | 1 | 100.0% of 1 | 1 | 0 | 0 | 1 | 1 |"),
         "{table}"
     );
     assert!(
@@ -277,7 +280,7 @@ fn the_outermost_difference_on_the_path_to_a_detection_is_the_reason_it_was_miss
     ]);
     let debar = report(vec![object(0, None, None, 1)]);
 
-    let sample = measure_sample(&reference, &reported(debar)).unwrap();
+    let sample = measure_sample(&reference, &reported(debar));
 
     assert_eq!(
         sample.missing,
@@ -305,7 +308,7 @@ fn a_reference_name_debar_misses_beside_one_it_reports_has_a_reason_of_its_own()
         &["Win.Trojan.Agent-1"],
     )]);
 
-    let sample = measure_sample(&reference, &reported(debar)).unwrap();
+    let sample = measure_sample(&reference, &reported(debar));
 
     assert_eq!(sample.missing, None);
     assert_eq!(
@@ -329,7 +332,6 @@ fn the_share_is_rounded_to_the_nearest_tenth_of_a_percent() {
             &executable(&["Win.Trojan.Agent-1"]),
             &reported(executable(&["Win.Trojan.Agent-1"])),
         )
-        .unwrap()
     };
     let samples = [
         detected_and_matched(),
@@ -337,11 +339,99 @@ fn the_share_is_rounded_to_the_nearest_tenth_of_a_percent() {
         measure_sample(
             &executable(&["Win.Trojan.Agent-1"]),
             &reported(executable(&[])),
-        )
-        .unwrap(),
+        ),
     ];
 
     let table = tabulate(&samples).to_string();
 
     assert!(table.contains("66.7%"), "{table}");
+}
+
+#[test]
+fn a_debar_report_of_other_content_is_a_debar_failure_on_that_sample_and_the_run_goes_on() {
+    let reference = executable(&["Win.Trojan.Agent-1"]);
+    let other_content = report(vec![object(0, None, Some("CL_TYPE_MSEXE"), 2)]);
+
+    let sample = measure_sample(&reference, &reported(other_content));
+
+    assert!(
+        sample
+            .debar_failure
+            .as_deref()
+            .is_some_and(|failure| failure.contains("different inputs")),
+        "{sample:?}"
+    );
+    assert_eq!(sample.debar, None);
+    assert_eq!(sample.missing, Some(MissingReason::DebarFailed));
+    let table = tabulate(&[sample]).to_string();
+    assert!(
+        table.contains("| All | 1 | 1 | 0 | 0.0% of 1 | 0 | 0 | 1 | 0 | 0 |"),
+        "{table}"
+    );
+}
+
+#[test]
+fn a_sample_debar_scanned_with_other_databases_is_flagged_and_the_table_says_the_run_is_not_comparable()
+ {
+    let reference = executable(&["Win.Trojan.Agent-1"]);
+    let debar = report_with_daily_version(
+        vec![detected(
+            object(0, None, Some("CL_TYPE_MSEXE"), 1),
+            &["Win.Trojan.Agent-1"],
+        )],
+        2,
+    );
+
+    let sample = measure_sample(&reference, &reported(debar));
+
+    assert!(sample.databases_differ);
+    let table = tabulate(&[sample]);
+    assert_eq!(table.samples_with_other_databases(), 1);
+    assert!(
+        table
+            .to_string()
+            .contains("Debar loaded other databases than the reference on 1 sample"),
+        "{table}"
+    );
+}
+
+#[test]
+fn a_sample_scanned_with_the_same_databases_is_not_flagged() {
+    let sample = measure_sample(
+        &executable(&["Win.Trojan.Agent-1"]),
+        &reported(executable(&["Win.Trojan.Agent-1"])),
+    );
+
+    assert!(!sample.databases_differ);
+    assert_eq!(tabulate(&[sample]).samples_with_other_databases(), 0);
+}
+
+#[test]
+fn each_sample_is_on_disk_as_a_json_line_as_soon_as_it_is_recorded() {
+    let path = std::env::temp_dir().join(format!(
+        "harness-coverage-results-{}.jsonl",
+        std::process::id()
+    ));
+    let mut results = ResultsFile::create(&path).unwrap();
+
+    results
+        .record(&measure_sample(
+            &executable(&["Win.Trojan.Agent-1"]),
+            &reported(executable(&["Win.Trojan.Agent-1"])),
+        ))
+        .unwrap();
+    let written = std::fs::read_to_string(&path).unwrap();
+    results
+        .record(&measure_sample(
+            &executable(&[]),
+            &reported(executable(&[])),
+        ))
+        .unwrap();
+    let written_after_two = std::fs::read_to_string(&path).unwrap();
+    drop(results);
+    std::fs::remove_file(&path).unwrap();
+
+    assert_eq!(written.lines().count(), 1, "{written}");
+    assert!(written.contains("Win.Trojan.Agent-1"), "{written}");
+    assert_eq!(written_after_two.lines().count(), 2, "{written_after_two}");
 }

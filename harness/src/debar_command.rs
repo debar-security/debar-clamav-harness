@@ -1,8 +1,9 @@
 use std::fmt;
 use std::io;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
-use std::time::Duration;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::matching::{MATCHING_VARIABLE, Matching};
 use crate::scan_options::{SCAN_OPTIONS_VARIABLE, ScanOptions};
@@ -10,9 +11,9 @@ use crate::scan_options::{SCAN_OPTIONS_VARIABLE, ScanOptions};
 pub const INPUT_VARIABLE: &str = "HARNESS_INPUT";
 pub const REPORT_VARIABLE: &str = "HARNESS_REPORT";
 pub const DATABASES_VARIABLE: &str = "HARNESS_DATABASES";
-const TIMED_OUT_STATUS: i32 = 124;
-const KILLED_AFTER_TIME_LIMIT_STATUS: i32 = 137;
-const GRACE_BEFORE_KILL: &str = "--kill-after=10s";
+const GRACE_BEFORE_KILL: Duration = Duration::from_secs(10);
+const COMPLETION_CHECK_INTERVAL: Duration = Duration::from_millis(50);
+const OWN_PROCESS_GROUP: i32 = 0;
 
 #[derive(Debug)]
 pub struct DebarCommand {
@@ -60,40 +61,34 @@ impl DebarCommand {
         matching: Matching,
         scan_options: &ScanOptions,
     ) -> Result<(), DebarCommandError> {
-        let mut command = match self.time_limit {
-            Some(time_limit) => {
-                let mut limited = Command::new("timeout");
-                limited
-                    .arg(GRACE_BEFORE_KILL)
-                    .arg(format!("{}s", time_limit.as_secs().max(1)))
-                    .arg("sh");
-                limited
-            }
-            None => Command::new("sh"),
-        };
-        let status = command
+        let mut command = Command::new("sh");
+        command
             .arg("-c")
             .arg(&self.shell_command)
             .env(INPUT_VARIABLE, input)
             .env(DATABASES_VARIABLE, databases)
             .env(REPORT_VARIABLE, report)
             .env(MATCHING_VARIABLE, matching.word())
-            .env(SCAN_OPTIONS_VARIABLE, scan_options.as_text())
-            .status()
-            .map_err(|error| DebarCommandError::NotStarted { error })?;
-        let timed_out = self.time_limit.filter(|_| {
-            matches!(
-                status.code(),
-                Some(TIMED_OUT_STATUS | KILLED_AFTER_TIME_LIMIT_STATUS)
-            )
-        });
+            .env(SCAN_OPTIONS_VARIABLE, scan_options.as_text());
+        let status = match self.time_limit {
+            None => command.status(),
+            Some(time_limit) => {
+                let child = command.process_group(OWN_PROCESS_GROUP).spawn();
+                match child.and_then(|child| finish_within(child, time_limit)) {
+                    Ok(Some(status)) => Ok(status),
+                    Ok(None) => {
+                        return Err(DebarCommandError::TimedOut {
+                            input: input.to_owned(),
+                            time_limit,
+                        });
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+        }
+        .map_err(|error| DebarCommandError::NotStarted { error })?;
         if status.success() {
             Ok(())
-        } else if let Some(time_limit) = timed_out {
-            Err(DebarCommandError::TimedOut {
-                input: input.to_owned(),
-                time_limit,
-            })
         } else {
             Err(DebarCommandError::Failed {
                 input: input.to_owned(),
@@ -101,6 +96,44 @@ impl DebarCommand {
             })
         }
     }
+}
+
+fn finish_within(mut child: Child, time_limit: Duration) -> io::Result<Option<ExitStatus>> {
+    if let Some(status) = wait_for(&mut child, time_limit)? {
+        return Ok(Some(status));
+    }
+    signal_process_group(&child, "TERM")?;
+    if wait_for(&mut child, GRACE_BEFORE_KILL)?.is_none() {
+        signal_process_group(&child, "KILL")?;
+        child.wait()?;
+    } else {
+        signal_process_group(&child, "KILL")?;
+    }
+    Ok(None)
+}
+
+fn wait_for(child: &mut Child, time_limit: Duration) -> io::Result<Option<ExitStatus>> {
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if started.elapsed() >= time_limit {
+            return Ok(None);
+        }
+        std::thread::sleep(COMPLETION_CHECK_INTERVAL);
+    }
+}
+
+fn signal_process_group(child: &Child, signal: &str) -> io::Result<()> {
+    Command::new("sh")
+        .arg("-c")
+        .arg(r#"kill -s "$0" -- "-$1" 2>/dev/null || true"#)
+        .arg(signal)
+        .arg(child.id().to_string())
+        .stdin(Stdio::null())
+        .status()
+        .map(|_| ())
 }
 
 impl fmt::Display for DebarCommandError {

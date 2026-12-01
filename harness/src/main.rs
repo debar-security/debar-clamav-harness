@@ -1,12 +1,12 @@
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, BufReader, BufWriter, Write};
+use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use harness::console::print_outcome;
-use harness::coverage::{SampleCoverage, tabulate};
+use harness::coverage::{ResultsFile, tabulate};
 use harness::debar_command::DebarCommand;
 use harness::matching::Matching;
 use harness::observer::Observer;
@@ -43,11 +43,14 @@ them as they are, and COMMAND finds them in HARNESS_SCAN_OPTIONS.
 harness coverage scans every file of the input with both scanners, with all-match and the
 default settings, and prints, per the reference's type of each file, how many files the
 reference detects and of those how many Debar detects under a name the reference reports.
-A file COMMAND fails on, or does not finish within five minutes, counts as one Debar failed
-to scan, and a file the reference fails on counts as one the reference failed to scan, left
-out of the share; either way the measurement goes on.
-With --results it also writes one JSON line per file: its kind, both scanners' names and,
-for a file on which Debar misses a name the reference reports, the inferred reason.
+A file COMMAND fails on, does not finish within five minutes of wall-clock time, or reports
+as other content, counts as one Debar failed to scan. A file the reference fails on, or on
+which the observer reports nothing for five minutes, counts as one the reference failed to
+scan, left out of the share; either way the measurement goes on.
+With --results it also writes one JSON line per file as soon as the file is measured: its
+kind, both scanners' names and, for a file on which Debar misses a name the reference
+reports, the inferred reason. It exits 1 when Debar loaded other databases than the
+reference on any file, since the table then does not compare like with like.
 
 Exit status: 0 when every difference is a known one, 1 when a new difference was found,
 2 when the comparison could not be made.";
@@ -109,15 +112,25 @@ fn perform(task: Task) -> Result<bool, String> {
                     debar_command,
                     COVERAGE_TIME_LIMIT_PER_SAMPLE,
                 ),
-                observer: observer(observer_image),
+                observer: observer(observer_image)
+                    .with_time_limit_per_input(COVERAGE_TIME_LIMIT_PER_SAMPLE),
                 work_directory: work_directory_or_default(work_directory),
             };
-            let samples = measure_coverage(&settings).map_err(|error| error.to_string())?;
-            if let Some(path) = results {
-                write_results(&path, &samples)?;
-            }
-            print!("{}", tabulate(&samples));
-            return Ok(true);
+            let mut results = results
+                .as_deref()
+                .map(ResultsFile::create)
+                .transpose()
+                .map_err(|error| error.to_string())?;
+            let samples = measure_coverage(&settings, |sample| {
+                results
+                    .as_mut()
+                    .map_or(Ok(()), |results| results.record(sample))
+                    .map_err(|error| error.to_string())
+            })
+            .map_err(|error| error.to_string())?;
+            let table = tabulate(&samples);
+            print!("{table}");
+            return Ok(table.samples_with_other_databases() == 0);
         }
         Task::Compare {
             reference,
@@ -168,16 +181,6 @@ fn observer(image: Option<String>) -> Observer {
 
 fn work_directory_or_default(work_directory: Option<PathBuf>) -> PathBuf {
     work_directory.unwrap_or_else(|| std::env::temp_dir().join(DEFAULT_WORK_DIRECTORY_NAME))
-}
-
-fn write_results(path: &Path, samples: &[SampleCoverage]) -> Result<(), String> {
-    let unwritable = |error: io::Error| format!("cannot write {}: {error}", path.display());
-    let mut output = BufWriter::new(File::create(path).map_err(unwritable)?);
-    for sample in samples {
-        serde_json::to_writer(&mut output, sample).map_err(|error| unwritable(error.into()))?;
-        writeln!(output).map_err(unwritable)?;
-    }
-    output.flush().map_err(unwritable)
 }
 
 fn read_known_differences(path: Option<&Path>) -> Result<KnownDifferences, String> {
