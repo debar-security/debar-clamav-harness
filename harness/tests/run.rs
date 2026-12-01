@@ -396,13 +396,14 @@ fn an_observer_crash_part_way_through_is_retried_after_the_input_it_crashed_on()
 }
 
 #[test]
-fn an_observer_that_reports_on_no_input_at_all_is_not_retried() {
-    let mut runs = 0;
+fn an_observer_that_reports_on_no_input_at_all_is_retried_once_after_the_first_input_and_then_given_up()
+ {
+    let mut batches = Vec::new();
 
     let reported = observe_until_settled(
         4,
-        |_: &[usize]| {
-            runs += 1;
+        |batch: &[usize]| {
+            batches.push(batch.to_vec());
             Ok::<(), ()>(())
         },
         |_| false,
@@ -410,11 +411,89 @@ fn an_observer_that_reports_on_no_input_at_all_is_not_retried() {
     .unwrap();
 
     assert_eq!(reported, [false; 4]);
-    assert_eq!(runs, 1);
+    assert_eq!(batches, [vec![0, 1, 2, 3], vec![1, 2, 3]]);
 }
 
 #[test]
-fn the_observer_container_is_named_and_labelled_and_runs_as_the_reports_owner_without_a_network_reading_the_harness_databases_read_only()
+fn an_observer_crash_on_the_first_input_is_retried_from_the_second() {
+    let crash_on = 0;
+    let mut written = std::collections::BTreeSet::new();
+    let mut batches = Vec::new();
+
+    let reported = {
+        let written_cell = std::cell::RefCell::new(&mut written);
+        observe_until_settled(
+            5,
+            |batch: &[usize]| {
+                batches.push(batch.to_vec());
+                for &input in batch {
+                    if input == crash_on {
+                        break;
+                    }
+                    written_cell.borrow_mut().insert(input);
+                }
+                Ok::<(), ()>(())
+            },
+            |input| written_cell.borrow().contains(&input),
+        )
+        .unwrap()
+    };
+
+    assert_eq!(reported, [false, true, true, true, true]);
+    assert_eq!(batches, [vec![0, 1, 2, 3, 4], vec![1, 2, 3, 4]]);
+}
+
+#[test]
+fn the_debar_command_output_never_reaches_the_harness_output() {
+    const CHILD: &str = "HARNESS_TEST_DEBAR_COMMAND_OUTPUT_CHILD";
+    const FORGED_ROW: &str = "| CL_TYPE_FORGED | 1 | 1 | 1 | 100.0% of 1 |";
+    if std::env::var_os(CHILD).is_some() {
+        let scratch = Scratch::new("output-child");
+        let input = scratch.file("input.txt", b"input");
+        for command in [
+            DebarCommand::new(format!("printf '%s\\n' '{FORGED_ROW}'")),
+            DebarCommand::with_time_limit(
+                format!("printf '%s\\n' '{FORGED_ROW}'"),
+                Duration::from_secs(30),
+            ),
+        ] {
+            command
+                .run(
+                    &input,
+                    Path::new("/databases"),
+                    &scratch.0.join("report"),
+                    Matching::EveryMatch,
+                    &ScanOptions::default(),
+                )
+                .unwrap();
+        }
+        return;
+    }
+
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "the_debar_command_output_never_reaches_the_harness_output",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+
+    assert!(child.status.success(), "{child:?}");
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(!stdout.contains(FORGED_ROW), "{stdout}");
+    assert_eq!(
+        String::from_utf8_lossy(&child.stderr)
+            .matches(FORGED_ROW)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn the_observer_container_is_named_labelled_and_locked_down_and_runs_as_the_reports_owner_reading_the_harness_databases_read_only()
  {
     let arguments = observer_container_arguments(
         "observer-image",
@@ -436,6 +515,19 @@ fn the_observer_container_is_named_and_labelled_and_runs_as_the_reports_owner_wi
             "debar-clamav-harness",
             "--network",
             "none",
+            "--read-only",
+            "--tmpfs",
+            "/tmp:size=4g",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--memory",
+            "8g",
+            "--memory-swap",
+            "8g",
+            "--pids-limit",
+            "256",
             "--user",
             "1001:1001",
             "--volume",

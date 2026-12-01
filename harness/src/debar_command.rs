@@ -69,7 +69,8 @@ impl DebarCommand {
             .env(DATABASES_VARIABLE, databases)
             .env(REPORT_VARIABLE, report)
             .env(MATCHING_VARIABLE, matching.word())
-            .env(SCAN_OPTIONS_VARIABLE, scan_options.as_text());
+            .env(SCAN_OPTIONS_VARIABLE, scan_options.as_text())
+            .stdout(io::stderr());
         let status = match self.time_limit {
             None => command.status(),
             Some(time_limit) => {

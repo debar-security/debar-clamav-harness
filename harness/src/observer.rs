@@ -21,6 +21,9 @@ const INPUTS_PER_CONTAINER: usize = 2000;
 const FIRST_MATCH_OPTION: &str = "--first-match";
 const DOCKER_COULD_NOT_RUN_THE_CONTAINER: [i32; 3] = [125, 126, 127];
 pub const CONTAINER_LABEL: &str = "debar-clamav-harness";
+const OBSERVER_TEMPORARY_SPACE: &str = "/tmp:size=4g";
+const OBSERVER_MEMORY: &str = "8g";
+const OBSERVER_PROCESSES: &str = "256";
 const STALL_CHECK_INTERVAL: Duration = Duration::from_millis(200);
 const OBSERVER_ERROR_LOG: &str = "observer-errors.log";
 
@@ -331,6 +334,19 @@ pub fn observer_container_arguments(
         CONTAINER_LABEL.to_owned(),
         "--network".to_owned(),
         "none".to_owned(),
+        "--read-only".to_owned(),
+        "--tmpfs".to_owned(),
+        OBSERVER_TEMPORARY_SPACE.to_owned(),
+        "--cap-drop".to_owned(),
+        "ALL".to_owned(),
+        "--security-opt".to_owned(),
+        "no-new-privileges".to_owned(),
+        "--memory".to_owned(),
+        OBSERVER_MEMORY.to_owned(),
+        "--memory-swap".to_owned(),
+        OBSERVER_MEMORY.to_owned(),
+        "--pids-limit".to_owned(),
+        OBSERVER_PROCESSES.to_owned(),
         "--user".to_owned(),
         owner.to_owned(),
         "--volume".to_owned(),
@@ -365,14 +381,16 @@ pub fn observe_until_settled<E>(
     reported: impl Fn(usize) -> bool,
 ) -> Result<Vec<bool>, E> {
     let mut pending: Vec<usize> = (0..count).collect();
-    let mut first_round = true;
+    let mut rounds_without_any_report = 0_usize;
     while !pending.is_empty() {
         observe(&pending)?;
         let last_reported = pending.iter().rposition(|input| reported(*input));
-        if first_round && last_reported.is_none() {
-            break;
+        if last_reported.is_none() && (0..count).all(|input| !reported(input)) {
+            rounds_without_any_report = rounds_without_any_report.saturating_add(1);
+            if rounds_without_any_report >= ROUNDS_WITHOUT_ANY_REPORT_BEFORE_GIVING_UP {
+                break;
+            }
         }
-        first_round = false;
         let crashed_on = last_reported.map_or(0, |last| last.saturating_add(1));
         pending = pending
             .get(crashed_on.saturating_add(1)..)
@@ -381,6 +399,8 @@ pub fn observe_until_settled<E>(
     }
     Ok((0..count).map(reported).collect())
 }
+
+const ROUNDS_WITHOUT_ANY_REPORT_BEFORE_GIVING_UP: usize = 2;
 
 fn owner_of(directory: &Path) -> Result<String, ObserverError> {
     let metadata = directory
