@@ -1,10 +1,12 @@
 pub mod clean;
 pub mod comparison;
 pub mod console;
+pub mod coverage;
 pub mod debar_command;
 pub mod difference;
 pub mod inputs;
 pub mod matching;
+pub mod no_follow;
 pub mod observer;
 mod printable_name;
 pub mod proof;
