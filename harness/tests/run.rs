@@ -7,7 +7,7 @@ use std::time::Duration;
 use harness::debar_command::{DebarCommand, DebarCommandError};
 use harness::inputs::Inputs;
 use harness::matching::Matching;
-use harness::observer::observe_until_settled;
+use harness::observer::{observe_until_settled, observer_container_arguments};
 use harness::scan_options::{ScanOptions, ScanOptionsError};
 
 struct Scratch(PathBuf);
@@ -311,4 +311,35 @@ fn an_observer_that_reports_on_no_input_at_all_is_not_retried() {
 
     assert_eq!(reported, [false; 4]);
     assert_eq!(runs, 1);
+}
+
+#[test]
+fn the_observer_container_runs_as_the_reports_owner_without_a_network_and_reads_the_harness_databases_read_only()
+ {
+    let arguments = observer_container_arguments(
+        "observer-image",
+        "1001:1001",
+        Path::new("/work/inputs"),
+        Path::new("/work/reports"),
+        Path::new("/work/databases"),
+    );
+
+    assert_eq!(
+        arguments,
+        [
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--user",
+            "1001:1001",
+            "--volume",
+            "/work/inputs:/input:ro",
+            "--volume",
+            "/work/reports:/reports",
+            "--volume",
+            "/work/databases:/var/lib/clamav:ro",
+            "observer-image",
+        ]
+    );
 }

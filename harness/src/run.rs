@@ -102,6 +102,7 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
         .observe(
             &inputs,
             &work.reference,
+            &work.databases,
             settings.matching,
             &settings.scan_options,
         )
@@ -114,6 +115,7 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
                 .observe(
                     &inputs,
                     &work.reference_every_match,
+                    &work.databases,
                     Matching::EveryMatch,
                     &settings.scan_options,
                 )
@@ -166,6 +168,7 @@ pub fn measure_coverage(settings: &CoverageSettings) -> Result<Vec<SampleCoverag
         .observe_each(
             &inputs,
             &work.reference,
+            &work.databases,
             Matching::EveryMatch,
             &ScanOptions::default(),
         )

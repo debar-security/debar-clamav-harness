@@ -10,6 +10,7 @@ use crate::scan_options::ScanOptions;
 
 pub const PINNED_IMAGE: &str = include_str!("../../observer-image");
 const DATABASE_DIRECTORY_IN_IMAGE: &str = "/var/lib/clamav/.";
+const DATABASE_MOUNT: &str = "/var/lib/clamav";
 const INPUT_MOUNT: &str = "/input";
 const REPORT_MOUNT: &str = "/reports";
 const INPUTS_PER_CONTAINER: usize = 2000;
@@ -70,11 +71,19 @@ impl Observer {
         &self,
         inputs: &Inputs,
         reports: &Path,
+        databases: &Path,
         matching: Matching,
         scan_options: &ScanOptions,
     ) -> Result<Vec<PathBuf>, ObserverError> {
         let every_input: Vec<usize> = (0..inputs.relative_paths().len()).collect();
-        let outcome = self.observe_batch(inputs, reports, matching, scan_options, &every_input)?;
+        let outcome = self.observe_batch(
+            inputs,
+            reports,
+            databases,
+            matching,
+            scan_options,
+            &every_input,
+        )?;
         match outcome {
             BatchOutcome::EveryInputObserved => Ok(every_input
                 .iter()
@@ -91,13 +100,14 @@ impl Observer {
         &self,
         inputs: &Inputs,
         reports: &Path,
+        databases: &Path,
         matching: Matching,
         scan_options: &ScanOptions,
     ) -> Result<Vec<Option<PathBuf>>, ObserverError> {
         let observed = observe_until_settled(
             inputs.relative_paths().len(),
             |batch| {
-                self.observe_batch(inputs, reports, matching, scan_options, batch)
+                self.observe_batch(inputs, reports, databases, matching, scan_options, batch)
                     .map(|_| ())
             },
             |index| report_path(reports, index).is_file(),
@@ -116,13 +126,12 @@ impl Observer {
         &self,
         inputs: &Inputs,
         reports: &Path,
+        databases: &Path,
         matching: Matching,
         scan_options: &ScanOptions,
         batch: &[usize],
     ) -> Result<BatchOutcome, ObserverError> {
         let owner = owner_of(reports)?;
-        let input_volume = format!("{}:{INPUT_MOUNT}:ro", inputs.root().display());
-        let report_volume = format!("{}:{REPORT_MOUNT}", reports.display());
         let pairs: Vec<(String, String)> = batch
             .iter()
             .filter_map(|index| {
@@ -135,22 +144,13 @@ impl Observer {
             .collect();
         let mut outcome = BatchOutcome::EveryInputObserved;
         for chunk in pairs.chunks(INPUTS_PER_CONTAINER) {
-            let mut arguments: Vec<String> = [
-                "run",
-                "--rm",
-                "--network",
-                "none",
-                "--user",
-                &owner,
-                "--volume",
-                &input_volume,
-                "--volume",
-                &report_volume,
+            let mut arguments = observer_container_arguments(
                 &self.image,
-            ]
-            .iter()
-            .map(|argument| (*argument).to_owned())
-            .collect();
+                &owner,
+                inputs.root(),
+                reports,
+                databases,
+            );
             if matching == Matching::FirstMatch {
                 arguments.push(FIRST_MATCH_OPTION.to_owned());
             }
@@ -175,6 +175,32 @@ impl Observer {
         }
         Ok(outcome)
     }
+}
+
+#[must_use]
+pub fn observer_container_arguments(
+    image: &str,
+    owner: &str,
+    inputs: &Path,
+    reports: &Path,
+    databases: &Path,
+) -> Vec<String> {
+    [
+        "run".to_owned(),
+        "--rm".to_owned(),
+        "--network".to_owned(),
+        "none".to_owned(),
+        "--user".to_owned(),
+        owner.to_owned(),
+        "--volume".to_owned(),
+        format!("{}:{INPUT_MOUNT}:ro", inputs.display()),
+        "--volume".to_owned(),
+        format!("{}:{REPORT_MOUNT}", reports.display()),
+        "--volume".to_owned(),
+        format!("{}:{DATABASE_MOUNT}:ro", databases.display()),
+        image.to_owned(),
+    ]
+    .to_vec()
 }
 
 enum BatchOutcome {
