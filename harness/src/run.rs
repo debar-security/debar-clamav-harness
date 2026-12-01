@@ -163,7 +163,7 @@ pub fn measure_coverage(settings: &CoverageSettings) -> Result<Vec<SampleCoverag
         .map_err(RunError::Observer)?;
     let reference_reports = settings
         .observer
-        .observe(
+        .observe_each(
             &inputs,
             &work.reference,
             Matching::EveryMatch,
@@ -191,10 +191,18 @@ pub fn measure_coverage(settings: &CoverageSettings) -> Result<Vec<SampleCoverag
                 Err(unreadable) => DebarScan::Failed(unreadable.to_string()),
             },
             Err(DebarCommandError::Failed { status, .. }) => DebarScan::Failed(status.to_string()),
-            Err(not_started) => return Err(RunError::DebarCommand(not_started)),
+            Err(timed_out @ DebarCommandError::TimedOut { .. }) => {
+                DebarScan::Failed(timed_out.to_string())
+            }
+            Err(not_started @ DebarCommandError::NotStarted { .. }) => {
+                return Err(RunError::DebarCommand(not_started));
+            }
         };
+        let reference = reference_report
+            .as_deref()
+            .and_then(|path| read_report(path).ok());
         let name = relative.display().to_string();
-        let sample = measure_sample(&read_report(reference_report)?, &debar)
+        let sample = measure_sample(&name, reference.as_ref(), &debar)
             .map_err(|error| RunError::DifferentInputs { name, error })?;
         samples.push(sample);
     }

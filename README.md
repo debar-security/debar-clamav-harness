@@ -194,12 +194,13 @@ The ratchets judge Debar on built inputs and fixtures; the speed race's corpus i
 | Samples | of that kind |
 | Reference detects | on which the reference reports any name |
 | Debar, a same name | of those, on which Debar reports a name the reference reports for the sample |
-| Share | the one before as a share of those the reference detects: the "how close to release" number |
+| Share | the one before as a share of those the reference detects, rounded to the nearest tenth of a percent: the "how close to release" number |
 | Debar, every name | of those the reference detects, on which Debar reports every name the reference reports (Debar's parity) |
 | Debar only | on which Debar reports a name the reference does not report for the sample. Each must be proved before it counts as a detection: a detection only Debar makes is never a false positive |
-| Debar failed | on which the Debar command exited with an error or wrote no valid report; the measurement goes on |
+| Debar failed | on which the Debar command exited with an error, wrote no valid report or did not finish within five minutes; the measurement goes on |
+| Reference failed | on which the reference observer failed or wrote no valid report. They have no kind of their own (their row is "not typed: the reference failed"), are left out of the share, and the measurement goes on |
 
-Under the table, the most common reasons Debar missed a sample the reference detects, inferred from the comparison at the first object the reference detected on: Debar failed, an object inside another not reached (`a CL_TYPE_ZIP inside a CL_TYPE_MSEXE not reached`), the top-level or a containing object typed differently, an object extracted with other content, a reference heuristic (`Heuristics.…`), or a signature not matched on an object both reached. `--results FILE` writes one JSON line per sample with the same facts.
+Under the table, the most common reasons Debar missed reference names, counted apart for samples where it missed every name and samples where it missed only some. Each is inferred at the first object holding a name Debar does not report, from the outermost difference on the way to that object, so a top-level object typed differently wins over the objects not reached below it: Debar failed, an object inside another not reached (`a CL_TYPE_ZIP inside a CL_TYPE_MSEXE not reached`), an object typed differently, an object extracted with other content, a reference heuristic (`Heuristics.…`), or a signature not matched on an object both reached. `--results FILE` writes one JSON line per sample with the same facts.
 
 ```text
 harness coverage --input DIRECTORY --debar-command COMMAND [--results FILE]
@@ -208,12 +209,29 @@ harness coverage --input DIRECTORY --debar-command COMMAND [--results FILE]
 
 **The samples.** `malware-coverage/sample-list.tsv` pins the set: the SHA-256 of each sample, with MalwareBazaar's file type, signature and first-seen time, and the date it was drawn on its first line. `malware-coverage/draw-samples` draws it from the latest samples of 26 file types, about 1,500 in all, within MalwareBazaar's 2,000 downloads per address a day; a new list is a change of its own, so two runs on the same list compare.
 
-**Safety.** The samples are live malware.
-- They are fetched at run time from MalwareBazaar's API (`malware-coverage/fetch-samples`, with the abuse.ch Auth-Key from `MALWAREBAZAAR_AUTH_KEY`, sent from a file so it never appears in a command line or a log), checked against their SHA-256, made read-only, and deleted when the run ends, whether it passed or not.
-- They never enter a git repository, an artifact or a cache: only the table, the per-sample results (hashes and signature names) and the list of samples no longer available are kept.
-- They are never executed. Both scanners read them in containers with no network: the observer as always, and `run-harness` runs the harness and the Debar command with `--network none`.
+**Fetching.** `malware-coverage/fetch-samples SAMPLE_LIST RUN_DIRECTORY` fetches the samples into `RUN_DIRECTORY/samples`, with the abuse.ch Auth-Key from `MALWAREBAZAAR_AUTH_KEY`, sent from a file so it never appears in a command line or a log.
+- One request at a time, two seconds apart: no more than 1,800 requests an hour from one address, so the fetch never looks like the high-volume harvesting abuse.ch's terms forbid, while 1,500 samples still arrive in about an hour.
+- A timeout, a refused connection or an HTTP 408, 429, 500, 502, 503 or 504 is retried up to five times, with pauses doubling from one second (curl's `--retry`, which also honours `Retry-After`).
+- Only MalwareBazaar's `file_not_found` makes a sample unavailable: it is listed in `RUN_DIRECTORY/unavailable`. Any other answer that is not a sample (a wrong Auth-Key, a rate limit, the daily cap) stops the fetch with that answer named.
+- Each sample is checked against its SHA-256 and made read-only. An archive holding a link or anything but regular files is refused before anything in it is touched.
+- Samples already in `RUN_DIRECTORY/samples` that still match their SHA-256 are kept, so running it again on the same run directory resumes instead of downloading again.
+- It counts every download per UTC day in `${XDG_STATE_HOME:-~/.local/state}/debar-malware-coverage/`, outside any repository, and refuses a fetch that would take the day past 2,000.
 
-**Running it.** `malware-coverage/measure DEBAR_CHECKOUT RUN_DIRECTORY` fetches the pinned samples into `RUN_DIRECTORY/samples`, measures the Debar built in `DEBAR_CHECKOUT` (`./in-toolchain cargo build --release --locked --bin debar --bin debar-compiler`), writes `RUN_DIRECTORY/coverage.md` with the run's provenance (the list's date, the Debar and harness commits, the observer image) and removes the samples. Both paths lie under the current directory. The `Measure Debar's coverage of the reference on malware` workflow (`malware-coverage.yml`) runs it on demand on a self-hosted runner labelled `malware-coverage`, never on a GitHub-hosted one: GitHub allows Actions only for developing and testing a project and abuse.ch forbids automated harvesting, so the samples are fetched from one machine the owner chooses, on demand. It publishes the table in the run's summary and keeps it, with the results, as the run's artifact.
+**Safety.** The samples are live malware.
+- They are fetched at run time and deleted when the run ends, whether it passed or not, and again at the start of every run, in case an earlier one was stopped hard.
+- They never enter a git repository, an artifact or a cache: only the table, the per-sample results (hashes and signature names) and the list of samples no longer available are kept.
+- They are never executed. The observer reads them in a container with no network. `run-harness` runs the harness, and so the Debar command, in a container with `--network none`, as the invoking user so that the run's files can be removed. That container holds the Docker socket, which could start a container with a network, so the no-network rule holds only because the Debar command is trusted: measure only Debar code you trust.
+
+**Running it.** `malware-coverage/measure DEBAR_CHECKOUT RUN_DIRECTORY` removes anything an earlier run left in `RUN_DIRECTORY`, fetches the pinned samples, and runs `malware-coverage/scan-samples`. That compiles the reference's databases into Debar's image once with the Debar built in `DEBAR_CHECKOUT` (`./in-toolchain cargo build --release --locked --bin debar --bin debar-compiler`), and stops with nothing measured if the build is missing or the compile fails, so a broken Debar never publishes 0 %. It then measures and writes `RUN_DIRECTORY/coverage.md` with the run's provenance (the list's date, the Debar and harness commits, the observer image). Both paths lie under the current directory.
+
+**The workflow.** `Measure Debar's coverage of the reference on malware` (`malware-coverage.yml`) runs on demand only, on a self-hosted runner labelled `malware-coverage`, never on a GitHub-hosted one: GitHub allows Actions only for developing and testing a project, and abuse.ch forbids automated harvesting, so the samples are fetched from one machine the owner chooses. It runs only on `workflow_dispatch` from `main` of this repository, and its job refuses anything else; it has no `pull_request` trigger and reads the repository only. Only the fetch step sees the Auth-Key. It publishes the table in the run's summary and keeps it, with the results, as the run's artifact.
+
+Before its first run, both of these must hold:
+- **abuse.ch is told.** Write to abuse.ch through https://contact.abuse.ch/ about a periodic, on-demand fetch of about 1,500 samples for testing an open-source scanner, and run it only once they have not objected.
+- **The runner is locked down.** This repository is public, so a pull request from a fork must never reach the runner:
+  - the runner sits in a runner group that only this repository may use, limited to the workflow `.github/workflows/malware-coverage.yml` on `refs/heads/main`;
+  - the repository requires approval before running workflows from all outside collaborators (Settings, Actions, "Require approval for all outside collaborators");
+  - the runner is ephemeral (`--ephemeral`, one job and then gone) on a dedicated virtual machine with Docker and nothing else of value, rebuilt for every run.
 
 ## The speed race
 

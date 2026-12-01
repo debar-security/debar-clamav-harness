@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use harness::coverage::{DebarScan, MissingReason, measure_sample, tabulate};
+use harness::coverage::{DebarScan, MissingReason, SampleCoverage, tabulate};
 use harness_report::{DatabaseVersion, Object, ObjectId, Report, Scanner, Sha256, Verdict};
 
 fn sha(fill: u8) -> Sha256 {
@@ -56,6 +56,13 @@ fn executable(names: &[&str]) -> Report {
 
 fn reported(report: Report) -> DebarScan {
     DebarScan::Reported(report)
+}
+
+fn measure_sample(
+    reference: &Report,
+    debar: &DebarScan,
+) -> Result<SampleCoverage, harness::comparison::DifferentInputs> {
+    harness::coverage::measure_sample("sample", Some(reference), debar)
 }
 
 #[test]
@@ -201,23 +208,140 @@ fn the_table_counts_each_kind_and_the_overall_share_of_reference_detections_deba
     let table = tabulate(&samples).to_string();
 
     assert!(
-        table.contains("| CL_TYPE_MSEXE | 3 | 2 | 1 | 50.0% | 1 | 1 | 0 |"),
+        table.contains("| CL_TYPE_MSEXE | 3 | 2 | 1 | 50.0% | 1 | 1 | 0 | 0 |"),
         "{table}"
     );
     assert!(
-        table.contains("| CL_TYPE_PDF | 1 | 1 | 0 | 0.0% | 0 | 0 | 1 |"),
+        table.contains("| CL_TYPE_PDF | 1 | 1 | 0 | 0.0% | 0 | 0 | 1 | 0 |"),
         "{table}"
     );
     assert!(
-        table.contains("| All | 4 | 3 | 1 | 33.3% | 1 | 1 | 1 |"),
+        table.contains("| All | 4 | 3 | 1 | 33.3% | 1 | 1 | 1 | 0 |"),
         "{table}"
     );
     assert!(
-        table.contains("| 1 | signature not matched on a CL_TYPE_MSEXE both reached |"),
+        table.contains("| 1 | 0 | signature not matched on a CL_TYPE_MSEXE both reached |"),
         "{table}"
     );
     assert!(
-        table.contains("| 1 | Debar failed to scan the sample |"),
+        table.contains("| 1 | 0 | Debar failed to scan the sample |"),
         "{table}"
     );
+}
+
+#[test]
+fn a_sample_the_reference_failed_to_scan_is_counted_apart_and_left_out_of_the_share() {
+    let reference_failed = harness::coverage::measure_sample(
+        "unscannable",
+        None,
+        &reported(executable(&["Win.Trojan.Agent-1"])),
+    )
+    .unwrap();
+    assert!(!reference_failed.detected_by_reference());
+    assert_eq!(reference_failed.debar_only, Vec::<String>::new());
+    assert_eq!(reference_failed.missing, None);
+    let samples = [
+        measure_sample(
+            &executable(&["Win.Trojan.Agent-1"]),
+            &reported(executable(&["Win.Trojan.Agent-1"])),
+        )
+        .unwrap(),
+        reference_failed,
+    ];
+
+    let table = tabulate(&samples).to_string();
+
+    assert!(
+        table.contains("| Debar only | Debar failed | Reference failed |"),
+        "{table}"
+    );
+    assert!(
+        table.contains("| All | 2 | 1 | 1 | 100.0% | 1 | 0 | 0 | 1 |"),
+        "{table}"
+    );
+    assert!(
+        table.contains("across 2 samples, 1 of which the reference failed to scan"),
+        "{table}"
+    );
+}
+
+#[test]
+fn the_outermost_difference_on_the_path_to_a_detection_is_the_reason_it_was_missed() {
+    let reference = report(vec![
+        object(0, None, Some("CL_TYPE_MSEXE"), 1),
+        object(1, Some(0), Some("CL_TYPE_ZIP"), 2),
+        detected(
+            at_depth(object(2, Some(1), Some("CL_TYPE_MSEXE"), 3), 2),
+            &["Win.Trojan.Agent-1"],
+        ),
+    ]);
+    let debar = report(vec![object(0, None, None, 1)]);
+
+    let sample = measure_sample(&reference, &reported(debar)).unwrap();
+
+    assert_eq!(
+        sample.missing,
+        Some(MissingReason::TypedDifferently {
+            reference: Some("CL_TYPE_MSEXE".to_owned()),
+            debar: None,
+        })
+    );
+}
+
+#[test]
+fn a_reference_name_debar_misses_beside_one_it_reports_has_a_reason_of_its_own() {
+    let reference = report(vec![
+        detected(
+            object(0, None, Some("CL_TYPE_MSEXE"), 1),
+            &["Win.Trojan.Agent-1"],
+        ),
+        detected(
+            object(1, Some(0), Some("CL_TYPE_ZIP"), 2),
+            &["Win.Trojan.Agent-2"],
+        ),
+    ]);
+    let debar = report(vec![detected(
+        object(0, None, Some("CL_TYPE_MSEXE"), 1),
+        &["Win.Trojan.Agent-1"],
+    )]);
+
+    let sample = measure_sample(&reference, &reported(debar)).unwrap();
+
+    assert_eq!(sample.missing, None);
+    assert_eq!(
+        sample.partly_missing,
+        Some(MissingReason::NotReached {
+            file_type: Some("CL_TYPE_ZIP".to_owned()),
+            inside: Some("CL_TYPE_MSEXE".to_owned()),
+        })
+    );
+    let table = tabulate(&[sample]).to_string();
+    assert!(
+        table.contains("| 0 | 1 | a CL_TYPE_ZIP inside a CL_TYPE_MSEXE not reached |"),
+        "{table}"
+    );
+}
+
+#[test]
+fn the_share_is_rounded_to_the_nearest_tenth_of_a_percent() {
+    let detected_and_matched = || {
+        measure_sample(
+            &executable(&["Win.Trojan.Agent-1"]),
+            &reported(executable(&["Win.Trojan.Agent-1"])),
+        )
+        .unwrap()
+    };
+    let samples = [
+        detected_and_matched(),
+        detected_and_matched(),
+        measure_sample(
+            &executable(&["Win.Trojan.Agent-1"]),
+            &reported(executable(&[])),
+        )
+        .unwrap(),
+    ];
+
+    let table = tabulate(&samples).to_string();
+
+    assert!(table.contains("66.7%"), "{table}");
 }

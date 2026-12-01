@@ -14,6 +14,7 @@ const INPUT_MOUNT: &str = "/input";
 const REPORT_MOUNT: &str = "/reports";
 const INPUTS_PER_CONTAINER: usize = 2000;
 const FIRST_MATCH_OPTION: &str = "--first-match";
+const DOCKER_COULD_NOT_RUN_THE_CONTAINER: [i32; 3] = [125, 126, 127];
 
 #[derive(Debug)]
 pub struct Observer {
@@ -34,6 +35,7 @@ pub enum ObserverError {
         path: PathBuf,
         error: io::Error,
     },
+    NothingObserved,
 }
 
 impl Observer {
@@ -71,19 +73,68 @@ impl Observer {
         matching: Matching,
         scan_options: &ScanOptions,
     ) -> Result<Vec<PathBuf>, ObserverError> {
+        let every_input: Vec<usize> = (0..inputs.relative_paths().len()).collect();
+        let outcome = self.observe_batch(inputs, reports, matching, scan_options, &every_input)?;
+        match outcome {
+            BatchOutcome::EveryInputObserved => Ok(every_input
+                .iter()
+                .map(|index| report_path(reports, *index))
+                .collect()),
+            BatchOutcome::SomeInputsNotObserved(output) => Err(ObserverError::DockerFailed {
+                step: RUN_STEP,
+                output,
+            }),
+        }
+    }
+
+    pub fn observe_each(
+        &self,
+        inputs: &Inputs,
+        reports: &Path,
+        matching: Matching,
+        scan_options: &ScanOptions,
+    ) -> Result<Vec<Option<PathBuf>>, ObserverError> {
+        let observed = observe_until_settled(
+            inputs.relative_paths().len(),
+            |batch| {
+                self.observe_batch(inputs, reports, matching, scan_options, batch)
+                    .map(|_| ())
+            },
+            |index| report_path(reports, index).is_file(),
+        )?;
+        if !observed.iter().any(|observed| *observed) {
+            return Err(ObserverError::NothingObserved);
+        }
+        Ok(observed
+            .iter()
+            .enumerate()
+            .map(|(index, observed)| observed.then(|| report_path(reports, index)))
+            .collect())
+    }
+
+    fn observe_batch(
+        &self,
+        inputs: &Inputs,
+        reports: &Path,
+        matching: Matching,
+        scan_options: &ScanOptions,
+        batch: &[usize],
+    ) -> Result<BatchOutcome, ObserverError> {
         let owner = owner_of(reports)?;
         let input_volume = format!("{}:{INPUT_MOUNT}:ro", inputs.root().display());
         let report_volume = format!("{}:{REPORT_MOUNT}", reports.display());
-        let report_names: Vec<String> = (0..inputs.relative_paths().len())
-            .map(|index| format!("{index}.jsonl"))
-            .collect();
-        let pairs: Vec<(String, &String)> = inputs
-            .relative_paths()
+        let pairs: Vec<(String, String)> = batch
             .iter()
-            .map(|relative| format!("{INPUT_MOUNT}/{}", relative.display()))
-            .zip(&report_names)
+            .filter_map(|index| {
+                let relative = inputs.relative_paths().get(*index)?;
+                Some((
+                    format!("{INPUT_MOUNT}/{}", relative.display()),
+                    format!("{REPORT_MOUNT}/{}", report_name(*index)),
+                ))
+            })
             .collect();
-        for batch in pairs.chunks(INPUTS_PER_CONTAINER) {
+        let mut outcome = BatchOutcome::EveryInputObserved;
+        for chunk in pairs.chunks(INPUTS_PER_CONTAINER) {
             let mut arguments: Vec<String> = [
                 "run",
                 "--rm",
@@ -104,15 +155,64 @@ impl Observer {
                 arguments.push(FIRST_MATCH_OPTION.to_owned());
             }
             arguments.extend(scan_options.words().iter().cloned());
-            for (input, report) in batch {
+            for (input, report) in chunk {
                 arguments.push(input.clone());
-                arguments.push(format!("{REPORT_MOUNT}/{report}"));
+                arguments.push(report.clone());
             }
             let borrowed: Vec<&str> = arguments.iter().map(String::as_str).collect();
-            docker("run the reference observer", &borrowed)?;
+            match docker(RUN_STEP, &borrowed) {
+                Ok(_) => {}
+                Err(ObserverError::DockerFailed { output, .. })
+                    if output
+                        .status
+                        .code()
+                        .is_none_or(|code| !DOCKER_COULD_NOT_RUN_THE_CONTAINER.contains(&code)) =>
+                {
+                    outcome = BatchOutcome::SomeInputsNotObserved(output);
+                }
+                Err(error) => return Err(error),
+            }
         }
-        Ok(report_names.iter().map(|name| reports.join(name)).collect())
+        Ok(outcome)
     }
+}
+
+enum BatchOutcome {
+    EveryInputObserved,
+    SomeInputsNotObserved(Output),
+}
+
+const RUN_STEP: &str = "run the reference observer";
+
+fn report_name(index: usize) -> String {
+    format!("{index}.jsonl")
+}
+
+fn report_path(reports: &Path, index: usize) -> PathBuf {
+    reports.join(report_name(index))
+}
+
+pub fn observe_until_settled<E>(
+    count: usize,
+    mut observe: impl FnMut(&[usize]) -> Result<(), E>,
+    reported: impl Fn(usize) -> bool,
+) -> Result<Vec<bool>, E> {
+    let mut pending: Vec<usize> = (0..count).collect();
+    let mut first_round = true;
+    while !pending.is_empty() {
+        observe(&pending)?;
+        let unreported: Vec<usize> = pending
+            .iter()
+            .copied()
+            .filter(|input| !reported(*input))
+            .collect();
+        if first_round && unreported.len() == pending.len() {
+            break;
+        }
+        first_round = false;
+        pending = unreported.into_iter().skip(1).collect();
+    }
+    Ok((0..count).map(reported).collect())
 }
 
 fn owner_of(directory: &Path) -> Result<String, ObserverError> {
@@ -158,6 +258,9 @@ impl fmt::Display for ObserverError {
                     "cannot use the work directory {}: {error}",
                     path.display()
                 )
+            }
+            Self::NothingObserved => {
+                formatter.write_str("the reference observer reported on none of the inputs")
             }
         }
     }

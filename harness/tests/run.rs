@@ -2,10 +2,12 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use harness::debar_command::{DebarCommand, DebarCommandError};
 use harness::inputs::Inputs;
 use harness::matching::Matching;
+use harness::observer::observe_until_settled;
 use harness::scan_options::{ScanOptions, ScanOptionsError};
 
 struct Scratch(PathBuf);
@@ -194,4 +196,119 @@ fn a_raw_only_scan_cannot_be_asked_to_alert_on_limits() {
         ScanOptions::parse("--alert-exceeds-max --raw-only"),
         Err(ScanOptionsError::RawOnlyRaisesNoAlerts)
     );
+}
+
+#[test]
+fn a_debar_command_that_outlives_its_time_limit_is_stopped_with_everything_it_started() {
+    let scratch = Scratch::new("time-limit");
+    let input = scratch.file("input.txt", b"input");
+    let report = scratch.0.join("report.txt");
+    let command = DebarCommand::with_time_limit(
+        r#"(sleep 3; touch "$HARNESS_REPORT") & wait"#.to_owned(),
+        Duration::from_secs(1),
+    );
+
+    let outcome = command.run(
+        &input,
+        Path::new("/databases"),
+        &report,
+        Matching::EveryMatch,
+        &ScanOptions::default(),
+    );
+
+    assert!(matches!(outcome, Err(DebarCommandError::TimedOut { .. })));
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!report.exists());
+}
+
+#[test]
+fn a_debar_command_within_its_time_limit_runs_as_without_one() {
+    let scratch = Scratch::new("within-time-limit");
+    let input = scratch.file("input.txt", b"input");
+    let report = scratch.0.join("report.txt");
+    let command = DebarCommand::with_time_limit(
+        r#"printf done > "$HARNESS_REPORT""#.to_owned(),
+        Duration::from_secs(30),
+    );
+
+    command
+        .run(
+            &input,
+            Path::new("/databases"),
+            &report,
+            Matching::EveryMatch,
+            &ScanOptions::default(),
+        )
+        .unwrap();
+
+    assert_eq!(fs::read_to_string(&report).unwrap(), "done");
+}
+
+#[test]
+fn an_input_the_observer_fails_on_is_unreported_and_every_other_input_is_still_observed() {
+    let failing = [3, 7];
+    let mut batches = Vec::new();
+
+    let reported = observe_until_settled(
+        10,
+        |batch: &[usize]| {
+            batches.push(batch.to_vec());
+            Ok::<(), ()>(())
+        },
+        |input| !failing.contains(&input),
+    )
+    .unwrap();
+
+    assert_eq!(
+        reported,
+        [true, true, true, false, true, true, true, false, true, true]
+    );
+    assert_eq!(batches, [vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9], vec![7]]);
+}
+
+#[test]
+fn an_observer_crash_part_way_through_is_retried_after_the_input_it_crashed_on() {
+    let crash_on = 2;
+    let mut written = std::collections::BTreeSet::new();
+    let mut batches = Vec::new();
+
+    let reported = {
+        let written_cell = std::cell::RefCell::new(&mut written);
+        observe_until_settled(
+            5,
+            |batch: &[usize]| {
+                batches.push(batch.to_vec());
+                for &input in batch {
+                    if input == crash_on {
+                        break;
+                    }
+                    written_cell.borrow_mut().insert(input);
+                }
+                Ok::<(), ()>(())
+            },
+            |input| written_cell.borrow().contains(&input),
+        )
+        .unwrap()
+    };
+
+    assert_eq!(reported, [true, true, false, true, true]);
+    assert_eq!(batches, [vec![0, 1, 2, 3, 4], vec![3, 4]]);
+}
+
+#[test]
+fn an_observer_that_reports_on_no_input_at_all_is_not_retried() {
+    let mut runs = 0;
+
+    let reported = observe_until_settled(
+        4,
+        |_: &[usize]| {
+            runs += 1;
+            Ok::<(), ()>(())
+        },
+        |_| false,
+    )
+    .unwrap();
+
+    assert_eq!(reported, [false; 4]);
+    assert_eq!(runs, 1);
 }

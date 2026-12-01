@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use harness::console::print_outcome;
 use harness::coverage::{SampleCoverage, tabulate};
@@ -42,9 +43,11 @@ them as they are, and COMMAND finds them in HARNESS_SCAN_OPTIONS.
 harness coverage scans every file of the input with both scanners, with all-match and the
 default settings, and prints, per the reference's type of each file, how many files the
 reference detects and of those how many Debar detects under a name the reference reports.
-A file COMMAND fails on counts as one Debar failed to scan, and the measurement goes on.
+A file COMMAND fails on, or does not finish within five minutes, counts as one Debar failed
+to scan, and a file the reference fails on counts as one the reference failed to scan, left
+out of the share; either way the measurement goes on.
 With --results it also writes one JSON line per file: its kind, both scanners' names and,
-for a file the reference detects and Debar misses, the inferred reason.
+for a file on which Debar misses a name the reference reports, the inferred reason.
 
 Exit status: 0 when every difference is a known one, 1 when a new difference was found,
 2 when the comparison could not be made.";
@@ -52,6 +55,7 @@ Exit status: 0 when every difference is a known one, 1 when a new difference was
 const EXIT_NEW_DIFFERENCES: u8 = 1;
 const EXIT_NOT_COMPARED: u8 = 2;
 const DEFAULT_WORK_DIRECTORY_NAME: &str = "debar-clamav-harness";
+const COVERAGE_TIME_LIMIT_PER_SAMPLE: Duration = Duration::from_secs(300);
 
 enum Task {
     Compare {
@@ -101,7 +105,10 @@ fn perform(task: Task) -> Result<bool, String> {
         } => {
             let settings = CoverageSettings {
                 input,
-                debar_command: DebarCommand::new(debar_command),
+                debar_command: DebarCommand::with_time_limit(
+                    debar_command,
+                    COVERAGE_TIME_LIMIT_PER_SAMPLE,
+                ),
                 observer: observer(observer_image),
                 work_directory: work_directory_or_default(work_directory),
             };
