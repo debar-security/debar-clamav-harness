@@ -9,6 +9,14 @@ docker_cli="$repository/target/docker-cli/docker"
 temporary_directory="$repository/target/tmp"
 
 could_not_start=2
+run_label=
+previous=
+for argument in "$@"; do
+    if [ "$previous" = --container-label ]; then
+        run_label="$argument"
+    fi
+    previous="$argument"
+done
 
 mkdir -p "$(dirname "$docker_cli")" "$temporary_directory" || exit "$could_not_start"
 "$repository/in-toolchain" cargo build --release --locked --workspace >&2 || exit "$could_not_start"
@@ -20,10 +28,17 @@ if [ ! -x "$docker_cli" ]; then
 fi
 
 docker_socket_group="$(docker run --rm --network none \
+    --label debar-clamav-harness ${run_label:+--label "$run_label"} \
     --volume /var/run/docker.sock:/var/run/docker.sock \
     "$runtime_image" stat -c %g /var/run/docker.sock)"
 
+set -- "$runtime_image" "$repository/target/release/harness" "$@"
+if [ -n "$run_label" ]; then
+    set -- --label "$run_label" "$@"
+fi
+
 exec docker run --rm --network none \
+    --label debar-clamav-harness \
     --user "$(id -u):$(id -g)" \
     --group-add "$docker_socket_group" \
     --volume /var/run/docker.sock:/var/run/docker.sock \
@@ -34,4 +49,4 @@ exec docker run --rm --network none \
     --env TMPDIR="$temporary_directory" \
     --env HOME="$temporary_directory" \
     --env PATH="$repository/target/release:/usr/local/bin:/usr/bin:/bin" \
-    "$runtime_image" "$repository/target/release/harness" "$@"
+    "$@"
