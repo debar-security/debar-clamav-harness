@@ -194,30 +194,30 @@ fn a_listed_cause_never_passes_a_detection_only_debar_makes() {
 }
 
 #[test]
-fn a_persons_decision_passes_one_unconfirmed_detection_under_an_admitted_kind_of_object_only_debar_reached()
+fn a_persons_decision_passes_one_unconfirmed_detection_in_an_admitted_object_whose_cause_an_extractor_verified()
  {
     let listed = additions(&format!(
         "{}\n{}",
         zip64_admission(),
-        decided_line(&added_below(1, 7, "Html.Big"))
+        decided_line(&added_inside(1, 7, 8, "Html.Big"))
     ));
 
     let judgement = judge(
         &KnownDifferences::default(),
         &listed,
-        &unextracted_below(&[(1, 7), (2, 7)], "Html.Big"),
+        &unextracted_inside(&[(1, 7, 8), (2, 7, 8)], "Html.Big"),
         &inputs(&[1, 2]),
         vec![
             zip64_entry(1, 7),
-            added_below(1, 7, "Html.Big"),
-            added_below(1, 7, "Html.Big"),
+            added_inside(1, 7, 8, "Html.Big"),
+            added_inside(1, 7, 8, "Html.Big"),
             zip64_entry(2, 7),
-            added_below(2, 7, "Html.Big"),
+            added_inside(2, 7, 8, "Html.Big"),
         ],
     );
 
     assert!(judgement.additions.passing.contains(&PassingAddition {
-        difference: added_below(1, 7, "Html.Big"),
+        difference: added_inside(1, 7, 8, "Html.Big"),
         ground: PassingGround::Decided(Decision {
             decision: "Kept by a person on 2026-12-01".to_owned(),
             evidence: "No independent extractor reads this entry".to_owned(),
@@ -227,16 +227,109 @@ fn a_persons_decision_passes_one_unconfirmed_detection_under_an_admitted_kind_of
         judgement.additions.failing,
         [
             failing(
-                added_below(1, 7, "Html.Big"),
-                AdditionFailure::NotConfirmed(not_extracted(1, 7))
+                added_inside(1, 7, 8, "Html.Big"),
+                AdditionFailure::NotConfirmed(not_extracted_inside(7, 8))
             ),
             failing(
-                added_below(2, 7, "Html.Big"),
-                AdditionFailure::NotConfirmed(not_extracted(2, 7))
+                added_inside(2, 7, 8, "Html.Big"),
+                AdditionFailure::NotConfirmed(not_extracted_inside(7, 8))
             ),
         ]
     );
     assert!(judgement.fails());
+}
+
+#[test]
+fn a_persons_decision_passes_only_a_detection_whose_own_container_is_the_admitted_object_with_its_cause_verified()
+ {
+    let unverified_containers = [
+        (
+            ObjectPath(vec![sha(7)]),
+            Unconfirmed::NotIndependentlyExtracted {
+                container: sha(1),
+                object: sha(7),
+                verified_links: vec![],
+            },
+        ),
+        (
+            ObjectPath(vec![sha(7), sha(8)]),
+            Unconfirmed::NotIndependentlyExtracted {
+                container: sha(7),
+                object: sha(8),
+                verified_links: vec![link_to(7, Extractor::Zip)],
+            },
+        ),
+        (
+            ObjectPath(vec![sha(7), sha(8)]),
+            Unconfirmed::NotIndependentlyExtracted {
+                container: sha(7),
+                object: sha(8),
+                verified_links: vec![],
+            },
+        ),
+        (
+            ObjectPath(vec![sha(7), sha(8), sha(9)]),
+            Unconfirmed::NotIndependentlyExtracted {
+                container: sha(7),
+                object: sha(8),
+                verified_links: vec![link_to(7, Extractor::Zip64Entries)],
+            },
+        ),
+        (
+            ObjectPath(vec![sha(7), sha(8), sha(9)]),
+            Unconfirmed::NotIndependentlyExtracted {
+                container: sha(8),
+                object: sha(9),
+                verified_links: vec![
+                    link_to(7, Extractor::Zip64Entries),
+                    ExtractedLink {
+                        debar_path: ObjectPath(vec![sha(7), sha(8)]),
+                        extractors: BTreeSet::from([Extractor::Zip]),
+                    },
+                ],
+            },
+        ),
+    ];
+
+    for (debar_path, reason) in unverified_containers {
+        let detected = Difference {
+            input: sha(1),
+            kind: DifferenceKind::DetectionOnlyInDebar {
+                path: debar_path.clone(),
+                debar_path: debar_path.clone(),
+                signature: "Html.Big".to_owned(),
+            },
+        };
+        let listed = additions(&format!(
+            "{}\n{}",
+            zip64_admission(),
+            decided_line(&detected)
+        ));
+        let proofs: Proofs = [(
+            AddedDetection {
+                input: sha(1),
+                debar_path,
+                signature: "Html.Big".to_owned(),
+            },
+            Proof::NotConfirmed(reason.clone()),
+        )]
+        .into_iter()
+        .collect();
+
+        let judgement = judge(
+            &KnownDifferences::default(),
+            &listed,
+            &proofs,
+            &inputs(&[1]),
+            vec![zip64_entry(1, 7), detected.clone()],
+        );
+
+        assert_eq!(
+            judgement.additions.failing,
+            [failing(detected, AdditionFailure::NotConfirmed(reason))]
+        );
+        assert!(judgement.fails());
+    }
 }
 
 #[test]
@@ -341,24 +434,36 @@ fn link_to(object: u8, extractor: Extractor) -> ExtractedLink {
     }
 }
 
-fn not_extracted(input: u8, object: u8) -> Unconfirmed {
-    Unconfirmed::NotIndependentlyExtracted {
-        container: sha(input),
-        object: sha(object),
+fn added_inside(input: u8, container: u8, object: u8, signature: &str) -> Difference {
+    Difference {
+        input: sha(input),
+        kind: DifferenceKind::DetectionOnlyInDebar {
+            path: ObjectPath(vec![sha(container), sha(object)]),
+            debar_path: ObjectPath(vec![sha(container), sha(object)]),
+            signature: signature.to_owned(),
+        },
     }
 }
 
-fn unextracted_below(detections: &[(u8, u8)], signature: &str) -> Proofs {
+fn not_extracted_inside(container: u8, object: u8) -> Unconfirmed {
+    Unconfirmed::NotIndependentlyExtracted {
+        container: sha(container),
+        object: sha(object),
+        verified_links: vec![link_to(container, Extractor::Zip64Entries)],
+    }
+}
+
+fn unextracted_inside(detections: &[(u8, u8, u8)], signature: &str) -> Proofs {
     detections
         .iter()
-        .map(|(input, object)| {
+        .map(|(input, container, object)| {
             (
                 AddedDetection {
                     input: sha(*input),
-                    debar_path: ObjectPath(vec![sha(*object)]),
+                    debar_path: ObjectPath(vec![sha(*container), sha(*object)]),
                     signature: signature.to_owned(),
                 },
-                Proof::NotConfirmed(not_extracted(*input, *object)),
+                Proof::NotConfirmed(not_extracted_inside(*container, *object)),
             )
         })
         .collect()

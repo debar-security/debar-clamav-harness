@@ -57,10 +57,12 @@ to its container; and every scan alone that reaches the object makes the detecti
 ancestor shown to be in the input is scanned alone, and the object's own scan is skipped only for
 a signature bound to its container). Otherwise it passes only by a person's decision on that one
 detection, under an admitted kind, listed in --additions with its decision and evidence, and only
-when no extractor could open the container of the link no extractor finds, every ancestor shown to
-be in the input was probed untrusted and scanned alone, and nothing in the reference's runs
-contradicted it. An extractor that opened the container and did not extract the object is
-evidence against the detection, which no decision passes. An object only
+when the object's own container is the admitted object, found by extractors with the admitted
+cause verified on every link to it, no extractor could open that container, every ancestor shown
+to be in the input was probed untrusted and scanned alone, and nothing in the reference's runs
+contradicted it. An extractor that opened the container (including one that refused every
+member) and did not extract the object is evidence against the detection, which no decision
+passes, and an extraction that did not finish stops the proof with an error. An object only
 Debar reached passes when --additions admits its kind, and a stronger verdict when a passing
 detection of its class on the same input explains it. harness compare makes no proof, so every
 detection only Debar makes fails there, and no decision passes one: a decision passes only what a

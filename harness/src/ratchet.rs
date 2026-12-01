@@ -277,8 +277,7 @@ fn judge_detections(
             .map(|position| decisions.remove(position).1);
         match decision {
             Some(decision)
-                if under_admitted_kind(admitted, &detection)
-                    && no_independent_check_reaches(&reason) =>
+                if decided_inside_a_verified_admitted_container(admitted, &detection, &reason) =>
             {
                 judgement.passing.push(PassingAddition {
                     difference,
@@ -340,27 +339,29 @@ fn extracted_by_admitted_extractors(
     Ok(())
 }
 
-fn no_independent_check_reaches(reason: &Unconfirmed) -> bool {
-    match reason {
-        Unconfirmed::NotIndependentlyExtracted { .. } => true,
-        Unconfirmed::NoProofScan
-        | Unconfirmed::ProofScanCannotShowItFinished
-        | Unconfirmed::ProofScanReachedALimit { .. }
-        | Unconfirmed::ReachedElsewhereWithoutIt { .. }
-        | Unconfirmed::ObjectNotExported { .. }
-        | Unconfirmed::NotAmongExtractedMembers { .. }
-        | Unconfirmed::NotReportedForTheFile { .. }
-        | Unconfirmed::ObjectTrusted { .. }
-        | Unconfirmed::InputTrusted { .. }
-        | Unconfirmed::NotReportedInWholeInput { .. }
-        | Unconfirmed::ExportedContentDiffers { .. }
-        | Unconfirmed::AncestorTrusted { .. }
-        | Unconfirmed::TrustNotShown { .. }
-        | Unconfirmed::NeedsItsContext { .. }
-        | Unconfirmed::NotReportedAlone { .. }
-        | Unconfirmed::NotReportedInContext { .. }
-        | Unconfirmed::ContextBoundSignaturesUnknown => false,
-    }
+fn decided_inside_a_verified_admitted_container(
+    admitted: &[AdmittedObject],
+    detection: &AddedDetection,
+    reason: &Unconfirmed,
+) -> bool {
+    let Unconfirmed::NotIndependentlyExtracted {
+        container,
+        object,
+        verified_links,
+    } = reason
+    else {
+        return false;
+    };
+    let Some((detected, container_path)) = detection.debar_path.0.split_last() else {
+        return false;
+    };
+    let Some(link_to_container) = verified_links.last() else {
+        return false;
+    };
+    object == detected
+        && container_path.last() == Some(container)
+        && link_to_container.debar_path.0 == container_path
+        && extracted_by_admitted_extractors(admitted, detection.input, verified_links).is_ok()
 }
 
 fn verdict_ground(verdict: &Difference, passing: &[PassingAddition]) -> Option<PassingGround> {

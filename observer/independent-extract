@@ -29,12 +29,20 @@ zip_starts_at_its_first_byte() {
 }
 
 zip_members() {
-    printf '%s\n' "$1" | awk '
+    printf '%s\n' "$1" | LC_ALL=C awk '
         function or_dash(value) { return value == "" ? "-" : value }
+        function is_unsafe(name,   parts, count, part) {
+            if (name ~ /[^ -~]/ || index(name, "\\") > 0) return 1
+            count = split(name, parts, "/")
+            for (part = 1; part <= count; part++)
+                if (parts[part] == "" || parts[part] == "." || parts[part] == "..") return 1
+            return 0
+        }
         function finish() {
             if (path == "") return
-            count[path]++
             entries++
+            if (is_unsafe(path)) { unsafe[entries] = 1; archive_has_an_unsafe_name = 1 }
+            if (++folded[tolower(path)] > 1) archive_has_colliding_names = 1
             paths[entries] = path
             folders[entries] = folder
             encrypted[entries] = secret
@@ -62,9 +70,13 @@ zip_members() {
         END {
             finish()
             for (number = 1; number <= entries; number++) {
-                if (folders[number] == "+") continue
-                if (encrypted[number] != "-") refusal = "encrypted"
-                else if (count[paths[number]] != 1) refusal = "listed-twice"
+                if (folders[number] == "+" && !archive_has_an_unsafe_name && !archive_has_colliding_names) continue
+                if (unsafe[number]) refusal = "unsafe-name"
+                else if (archive_has_an_unsafe_name) refusal = "another-entry-has-an-unsafe-name"
+                else if (folded[tolower(paths[number])] > 1) refusal = "colliding-name"
+                else if (archive_has_colliding_names) refusal = "another-entry-has-a-colliding-name"
+                else if (folders[number] == "+") continue
+                else if (encrypted[number] != "-") refusal = "encrypted"
                 else if (paths[number] in ancestor) refusal = "prefix-of-another-entry"
                 else if (sizes[number] !~ /^[0-9]+$/ || crcs[number] !~ /^[0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]$/) refusal = "no-size-or-crc"
                 else refusal = "-"
@@ -92,38 +104,53 @@ is_extracted_member() {
     [ "$(7z h -scrcCRC32 -ba -- "$1" < /dev/null 2> /dev/null | awk 'NR == 1 { print $1 }')" = "$3" ]
 }
 
+is_the_listed_file() {
+    [ "$(realpath -e -- "$1/$2" 2> /dev/null)" = "$1/$2" ]
+}
+
 extract_zip() {
-    mkdir -p "$2/zip" "$2/zip64-entries"
+    mkdir -p "$2/zip" "$2/zip64-entries" || exit 1
     listing="$(zip_listing "$1")"
     zip_was_listed "$listing" || return 0
-    : > "$2/zip.opened"
-    : > "$2/zip64-entries.opened"
-    : > "$2/zip.failed"
+    archive="$(realpath -e -- "$1")" || exit 1
+    private="$(realpath -e -- "$(mktemp -d)")" || exit 1
+    work="$private/work"
+    mkdir "$work" "$private/zip" "$private/zip64-entries" || exit 1
+    : > "$private/zip.failed" || exit 1
     verifies_zip64_entries=no
     zip_starts_at_its_first_byte "$listing" "$1" && verifies_zip64_entries=yes
-    work="$2/zip-work"
-    mkdir -p "$work"
     (
+        cd "$work" || exit 1
         ulimit -f "$largest_extracted_file_kib"
         timeout --kill-after=10 "$seconds_per_object" \
-            7z x -tzip -y "$unmatchable_password" -bso0 -bse0 -bsp0 -o"$work" -- "$1" < /dev/null
+            7z x -tzip -y "$unmatchable_password" -bso0 -bse0 -bsp0 -o"$work" -- "$archive" < /dev/null
     )
-    zip_members "$listing" > "$2/zip-members"
+    zip_members "$listing" > "$private/zip-members" || exit 1
     while IFS="$(printf '\t')" read -r number refusal size crc offset path; do
         if [ "$refusal" != "-" ]; then
-            printf '%s\t%s\t%s\n' "$number" "$refusal" "$path" >> "$2/zip.failed"
+            printf '%s\t%s\t%s\n' "$number" "$refusal" "$path" >> "$private/zip.failed" || exit 1
+            continue
+        fi
+        if ! is_the_listed_file "$work" "$path"; then
+            printf '%s\t%s\t%s\n' "$number" "not-extracted-where-listed" "$path" >> "$private/zip.failed" || exit 1
             continue
         fi
         if ! is_extracted_member "$work/$path" "$size" "$crc"; then
-            printf '%s\t%s\t%s\n' "$number" "not-extracted-or-not-verified" "$path" >> "$2/zip.failed"
+            printf '%s\t%s\t%s\n' "$number" "not-extracted-or-not-verified" "$path" >> "$private/zip.failed" || exit 1
             continue
         fi
-        mv -- "$work/$path" "$2/zip/$number"
+        mv -- "$work/$path" "$private/zip/$number" || exit 1
         if [ "$verifies_zip64_entries" = yes ] && [ "$offset" != "-" ] && is_zip64_local_header "$1" "$offset" "$path"; then
-            cp -- "$2/zip/$number" "$2/zip64-entries/$number" || rm -f -- "$2/zip64-entries/$number"
+            cp -- "$private/zip/$number" "$private/zip64-entries/$number" || exit 1
         fi
-    done < "$2/zip-members"
-    rm -rf -- "$work" "$2/zip-members"
+    done < "$private/zip-members"
+    rmdir -- "$2/zip" "$2/zip64-entries" || exit 1
+    mv -- "$private/zip" "$2/zip" || exit 1
+    mv -- "$private/zip64-entries" "$2/zip64-entries" || exit 1
+    mv -- "$private/zip.failed" "$2/zip.failed" || exit 1
+    : > "$2/zip.opened" || exit 1
+    : > "$2/zip64-entries.opened" || exit 1
+    rm -rf -- "$private"
 }
 
 extract_pdf_attachments() {
@@ -149,4 +176,5 @@ while [ $# -ge 2 ]; do
     mkdir -p "$directory" || exit 2
     extract_zip "$object" "$directory"
     extract_pdf_attachments "$object" "$directory"
+    : > "$directory/extraction.finished" || exit 1
 done

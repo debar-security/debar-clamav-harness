@@ -190,6 +190,57 @@ jobs:
           grep --quiet "large.bin" "$RUNNER_TEMP/bounded/bounded/zip.failed"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Refuse entry names that reach outside the extraction, collide, or remove its markers, so no entry is credited from elsewhere
+        run: |
+          mkdir -p "$RUNNER_TEMP/hostile-input" "$RUNNER_TEMP/hostile"
+          chmod 777 "$RUNNER_TEMP/hostile-input" "$RUNNER_TEMP/hostile"
+          printf '<html>a stolen input</html>' > "$RUNNER_TEMP/hostile-input/stolen"
+          stolen="$(sha256sum < "$RUNNER_TEMP/hostile-input/stolen" | cut -d ' ' -f 1)"
+          mv "$RUNNER_TEMP/hostile-input/stolen" "$RUNNER_TEMP/hostile-input/$stolen"
+          python3 -I -c 'import io, sys, zipfile
+          directory, stolen = sys.argv[1], sys.argv[2]
+          entry = b"<html>an entry</html>"
+          def archive(name, members):
+              with zipfile.ZipFile(directory + "/" + name, "w") as written:
+                  for member, data in members:
+                      with written.open(member, "w", force_zip64=True) as opened:
+                          opened.write(data)
+          archive("plain.zip", [("entry.html", entry)])
+          archive("cross.zip", [("../../0/zip/1", entry)])
+          archive("input-thief.zip", [("../../../input/" + stolen, open(directory + "/" + stolen, "rb").read())])
+          archive("markers.zip", [("entry.html", entry), ("../zip.opened", b""), ("../zip64-entries.opened", b""), ("../extraction.finished", b"")])
+          archive("shadowed.zip", [("a", b"AAAA"), ("../a", b"BBBB")])
+          archive("cased.zip", [("a.html", entry), ("A.html", b"<html>another</html>")])
+          archive("absolute.zip", [("/a.html", entry)])
+          archive("backslash.zip", [("..\\a.html", entry)])
+          archive("control.zip", [("a\tb.html", entry)])
+          archive("non-ascii.zip", [("café.html", entry)])' "$RUNNER_TEMP/hostile-input" "$stolen"
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/hostile-input:/input:ro" \
+            --volume "$RUNNER_TEMP/hostile:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            /input/plain.zip /extracted/0 /input/cross.zip /extracted/1 /input/input-thief.zip /extracted/2 \
+            /input/markers.zip /extracted/3 /input/shadowed.zip /extracted/4 /input/cased.zip /extracted/5 \
+            /input/absolute.zip /extracted/6 /input/backslash.zip /extracted/7 /input/control.zip /extracted/8 \
+            /input/non-ascii.zip /extracted/9
+          entry="$(printf '<html>an entry</html>' | sha256sum | cut -d ' ' -f 1)"
+          test "$(sha256sum < "$RUNNER_TEMP/hostile/0/zip/1" | cut -d ' ' -f 1)" = "$entry"
+          test "$(sha256sum < "$RUNNER_TEMP/hostile/0/zip64-entries/1" | cut -d ' ' -f 1)" = "$entry"
+          for refused in 1 2 3 4 6 7 8 9; do
+            test -z "$(find "$RUNNER_TEMP/hostile/$refused/zip" "$RUNNER_TEMP/hostile/$refused/zip64-entries" -type f)"
+            grep --quiet "unsafe-name" "$RUNNER_TEMP/hostile/$refused/zip.failed"
+          done
+          test -z "$(find "$RUNNER_TEMP/hostile/5/zip" "$RUNNER_TEMP/hostile/5/zip64-entries" -type f)"
+          grep --quiet "colliding-name" "$RUNNER_TEMP/hostile/5/zip.failed"
+          grep --quiet "another-entry-has-an-unsafe-name.*entry.html" "$RUNNER_TEMP/hostile/3/zip.failed"
+          for directory in 0 1 2 3 4 5 6 7 8 9; do
+            test -f "$RUNNER_TEMP/hostile/$directory/zip.opened"
+            test -f "$RUNNER_TEMP/hostile/$directory/zip64-entries.opened"
+            test -f "$RUNNER_TEMP/hostile/$directory/extraction.finished"
+          done
+          test -z "$(find "$RUNNER_TEMP/hostile" -mindepth 1 -maxdepth 1 ! -name '[0-9]')"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
       - name: Log in to the GitHub container registry
         run: echo "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
         env:

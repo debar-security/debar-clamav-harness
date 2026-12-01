@@ -14,8 +14,8 @@ use harness::difference::{Difference, DifferenceKind, ObjectPath};
 use harness::inputs::Inputs;
 use harness::observer::ObserverError;
 use harness::proof::{
-    AddedDetection, Confirmation, ExtractedLink, Extractor, Proof, ProofReference, ProofRequest,
-    Proofs, ProvableIn, ReachedElsewhere, Unconfirmed, proof_requests, prove,
+    AddedDetection, Confirmation, ExtractedLink, Extractor, Proof, ProofError, ProofReference,
+    ProofRequest, Proofs, ProvableIn, ReachedElsewhere, Unconfirmed, proof_requests, prove,
 };
 use harness::ratchet::{Additions, KnownDifferences, judge};
 use harness::run::ComparedInput;
@@ -95,6 +95,8 @@ struct ReferenceStandIn {
     scans: BTreeMap<Sha256, Seen>,
     extractions: BTreeMap<Sha256, Vec<(Extractor, &'static [u8])>>,
     opened: BTreeSet<(Sha256, Extractor)>,
+    refused_every_member: BTreeSet<Sha256>,
+    unfinished_extractions: BTreeSet<Sha256>,
     unreadable_extractions: BTreeSet<Sha256>,
     trusted: BTreeSet<Sha256>,
     probes_reaching_a_limit: BTreeSet<Sha256>,
@@ -110,6 +112,8 @@ impl Default for ReferenceStandIn {
             scans: BTreeMap::new(),
             extractions: BTreeMap::new(),
             opened: BTreeSet::new(),
+            refused_every_member: BTreeSet::new(),
+            unfinished_extractions: BTreeSet::new(),
             unreadable_extractions: BTreeSet::new(),
             trusted: BTreeSet::new(),
             probes_reaching_a_limit: BTreeSet::new(),
@@ -151,6 +155,16 @@ impl ReferenceStandIn {
 
     fn opening_without_extracting(mut self, content: &[u8], extractor: Extractor) -> Self {
         self.opened.insert((content_of(content), extractor));
+        self
+    }
+
+    fn listing_members_and_refusing_them_all(mut self, content: &[u8]) -> Self {
+        self.refused_every_member.insert(content_of(content));
+        self
+    }
+
+    fn leaving_the_extraction_unfinished(mut self, content: &[u8]) -> Self {
+        self.unfinished_extractions.insert(content_of(content));
         self
     }
 
@@ -363,6 +377,16 @@ impl ProofReference for ReferenceStandIn {
                         fs::write(members.join(format!("{}.opened", extractor.name())), b"")
                             .unwrap();
                     }
+                }
+                if self.refused_every_member.contains(&content) {
+                    fs::write(
+                        members.join("zip.failed"),
+                        b"1\tunsafe-name\t../zip.opened\n",
+                    )
+                    .unwrap();
+                }
+                if !self.unfinished_extractions.contains(&content) {
+                    fs::write(members.join("extraction.finished"), b"").unwrap();
                 }
                 if self.unreadable_extractions.contains(&content) {
                     std::os::unix::fs::symlink(
@@ -903,6 +927,7 @@ fn an_object_the_whole_input_run_reaches_only_at_another_position_is_not_reached
         Proof::NotConfirmed(Unconfirmed::NotIndependentlyExtracted {
             container: content_of(ARCHIVE),
             object: content_of(ENTRY),
+            verified_links: vec![],
         })
     );
     assert_eq!(reference.scanned(), BTreeSet::from([content_of(ARCHIVE)]));
@@ -1452,6 +1477,57 @@ fn a_container_an_extractor_opened_without_extracting_anything_is_evidence_again
 }
 
 #[test]
+fn a_container_whose_extractor_refused_every_member_was_opened_and_is_evidence_against_the_detection()
+ {
+    let scratch = Scratch::new("refused-every-member");
+    let request = scratch.request(ARCHIVE, &[VERIFIED_ENTRY, MEMBER], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ARCHIVE,
+            sees(Verdict::NothingFound, &[(ARCHIVE, None, &[])]),
+        )
+        .extracting_with(Extractor::Zip64Entries, ARCHIVE, &[VERIFIED_ENTRY])
+        .listing_members_and_refusing_them_all(VERIFIED_ENTRY);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::NotAmongExtractedMembers {
+            container: content_of(VERIFIED_ENTRY),
+            object: content_of(MEMBER),
+        })
+    );
+    assert!(no_detection_passes(
+        &judged_with_an_admission_and_a_decision(&request, proof)
+    ));
+}
+
+#[test]
+fn an_extraction_that_did_not_finish_fails_the_proof_loudly_rather_than_count_as_unopened() {
+    let scratch = Scratch::new("extraction-unfinished");
+    let request = scratch.request(ARCHIVE, &[VERIFIED_ENTRY, MEMBER], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ARCHIVE,
+            sees(Verdict::NothingFound, &[(ARCHIVE, None, &[])]),
+        )
+        .extracting_with(Extractor::Zip64Entries, ARCHIVE, &[VERIFIED_ENTRY])
+        .leaving_the_extraction_unfinished(VERIFIED_ENTRY);
+
+    let proved = prove(
+        std::slice::from_ref(&request),
+        &scratch.0.join("work"),
+        &reference,
+    );
+
+    assert!(matches!(
+        proved,
+        Err(ProofError::ExtractionUnfinished { .. })
+    ));
+}
+
+#[test]
 fn a_decision_passes_only_a_member_of_a_container_no_extractor_could_open_and_no_scan_reaches() {
     let scratch = Scratch::new("nothing-opens");
     let request = scratch.request(ARCHIVE, &[VERIFIED_ENTRY, MEMBER], "Html.Big");
@@ -1469,6 +1545,10 @@ fn a_decision_passes_only_a_member_of_a_container_no_extractor_could_open_and_no
         Proof::NotConfirmed(Unconfirmed::NotIndependentlyExtracted {
             container: content_of(VERIFIED_ENTRY),
             object: content_of(MEMBER),
+            verified_links: vec![ExtractedLink {
+                debar_path: ObjectPath(vec![content_of(VERIFIED_ENTRY)]),
+                extractors: BTreeSet::from([Extractor::Zip64Entries]),
+            }],
         })
     );
     assert!(reference.scanned().contains(&content_of(VERIFIED_ENTRY)));

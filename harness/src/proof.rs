@@ -72,6 +72,8 @@ impl Extractor {
 const BYTECODE_NAME_PLACEHOLDER: &str = "{}";
 const LIMIT_REACHED_PREFIX: &str = "Heuristics.Limits.Exceeded.";
 const OPENED_SUFFIX: &str = ".opened";
+const REFUSED_MEMBERS_SUFFIX: &str = ".failed";
+const EXTRACTION_FINISHED: &str = "extraction.finished";
 
 pub const TRUST_PROBE_SIGNATURE: &str = "Harness.Trust-Probe";
 
@@ -142,6 +144,7 @@ pub enum Unconfirmed {
     NotIndependentlyExtracted {
         container: Sha256,
         object: Sha256,
+        verified_links: Vec<ExtractedLink>,
     },
     NotAmongExtractedMembers {
         container: Sha256,
@@ -185,6 +188,7 @@ pub enum ProofError {
     Observer(ObserverError),
     Report { path: PathBuf, error: ReportError },
     ReportMissing { object: Sha256 },
+    ExtractionUnfinished { directory: PathBuf },
 }
 
 impl AddedDetection {
@@ -593,6 +597,9 @@ impl LoneProofs {
                 self.extracted.insert(*container, BTreeMap::new());
             }
             for (container, directory) in extracted {
+                if !extraction_finished(&directory)? {
+                    return Err(ProofError::ExtractionUnfinished { directory });
+                }
                 let mut by_extractor = BTreeMap::new();
                 let mut opened = BTreeSet::new();
                 for extractor in Extractor::ALL {
@@ -690,6 +697,7 @@ impl LoneProofs {
                     Unconfirmed::NotIndependentlyExtracted {
                         container: *container,
                         object: *object,
+                        verified_links: links,
                     }
                 });
             }
@@ -902,9 +910,21 @@ fn content_of(file: File) -> io::Result<Sha256> {
 }
 
 fn opened_by(extracted: &Path, extractor: Extractor) -> Result<bool, ProofError> {
-    let marker = extracted.join(format!("{}{OPENED_SUFFIX}", extractor.name()));
+    for suffix in [OPENED_SUFFIX, REFUSED_MEMBERS_SUFFIX] {
+        if marker_present(&extracted.join(format!("{}{suffix}", extractor.name())))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn extraction_finished(extracted: &Path) -> Result<bool, ProofError> {
+    marker_present(&extracted.join(EXTRACTION_FINISHED))
+}
+
+fn marker_present(marker: &Path) -> Result<bool, ProofError> {
     marker.try_exists().map_err(|error| ProofError::Gathering {
-        path: marker,
+        path: marker.to_owned(),
         error,
     })
 }
@@ -1228,12 +1248,9 @@ impl fmt::Display for Unconfirmed {
                 short_hash(object),
                 short_hash(exported)
             ),
-            Self::NotIndependentlyExtracted { container, object } => write!(
-                formatter,
-                "the reference never reaches the object {}, and no independent extractor finds it in {}: its bytes are not shown to be in the input",
-                short_hash(object),
-                short_hash(container)
-            ),
+            Self::NotIndependentlyExtracted {
+                container, object, ..
+            } => write_not_independently_extracted(formatter, *container, *object),
             Self::NotAmongExtractedMembers { container, object } => write!(
                 formatter,
                 "an independent extractor opened {} and listed its members, and the object {} is not among those it extracted and verified, which is evidence against the detection",
@@ -1301,8 +1318,26 @@ impl fmt::Display for ProofError {
                 formatter,
                 "the reference wrote no proof report of the object {object}"
             ),
+            Self::ExtractionUnfinished { directory } => write!(
+                formatter,
+                "the independent extraction into {} did not finish, so whether it opened the object is unknown",
+                directory.display()
+            ),
         }
     }
 }
 
 impl std::error::Error for ProofError {}
+
+fn write_not_independently_extracted(
+    formatter: &mut fmt::Formatter<'_>,
+    container: Sha256,
+    object: Sha256,
+) -> fmt::Result {
+    write!(
+        formatter,
+        "the reference never reaches the object {}, and no independent extractor finds it in {}: its bytes are not shown to be in the input",
+        short_hash(&object),
+        short_hash(&container)
+    )
+}
