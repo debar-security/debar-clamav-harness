@@ -14,6 +14,7 @@ pub enum ReportError {
     SecondTopLevelObject { line: usize },
     TopLevelFactOnChild { line: usize },
     LimitNamedTwice { limit: Limit },
+    UnknownLimit { name: String },
     UnknownParent { line: usize, parent: ObjectId },
     DuplicateId { line: usize, id: ObjectId },
     NotDeeperThanParent { line: usize },
@@ -54,6 +55,15 @@ impl fmt::Display for ReportError {
                 write!(
                     formatter,
                     "the top-level object names the limit {limit} twice"
+                )
+            }
+            Self::UnknownLimit { name } => {
+                let known: Vec<&str> = Limit::every_name().collect();
+                write!(
+                    formatter,
+                    "the top-level object names the limit {name:?}, which schema {} does not know; it knows {}. Teach the harness the new limit before judging this report",
+                    crate::SCHEMA_VERSION,
+                    known.join(", ")
                 )
             }
             Self::UnknownParent { line, parent } => write!(

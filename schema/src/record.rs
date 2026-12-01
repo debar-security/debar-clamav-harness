@@ -21,7 +21,7 @@ pub(crate) struct Record {
     #[serde(default)]
     verdict: Option<Verdict>,
     #[serde(default)]
-    limits: Option<Vec<Limit>>,
+    limits: Option<Vec<String>>,
     #[serde(default)]
     scanner: Option<Scanner>,
 }
@@ -120,9 +120,11 @@ pub(crate) fn top_level_facts(records: &[Record]) -> Result<TopLevelFacts, Repor
     })
 }
 
-fn limits_named_once(named: &[Limit]) -> Result<BTreeSet<Limit>, ReportError> {
+fn limits_named_once(names: &[String]) -> Result<BTreeSet<Limit>, ReportError> {
     let mut limits = BTreeSet::new();
-    for &limit in named {
+    for name in names {
+        let limit =
+            Limit::named(name).ok_or_else(|| ReportError::UnknownLimit { name: name.clone() })?;
         if !limits.insert(limit) {
             return Err(ReportError::LimitNamedTwice { limit });
         }

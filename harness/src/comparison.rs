@@ -157,6 +157,8 @@ fn compare_with(
         .collect())
 }
 
+const CAPPED_SILENTLY_BY_THE_REFERENCE_AT_DEBARS_DEFAULT: [Limit; 1] = [Limit::VbaModuleSize];
+
 fn limits_only_debar_reached<'report>(
     reference: &'report Report,
     debar: &'report Report,
@@ -170,6 +172,7 @@ fn limits_only_debar_reached<'report>(
         .copied()
         .filter(move |limit| {
             !limits_the_run_sets.contains(limit)
+                && !CAPPED_SILENTLY_BY_THE_REFERENCE_AT_DEBARS_DEFAULT.contains(limit)
                 && !named_by_reference.is_some_and(|named| named.contains(limit))
         })
 }

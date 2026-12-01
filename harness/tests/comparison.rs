@@ -596,3 +596,32 @@ fn a_limit_only_debar_reached_is_written_naming_the_limit() {
         difference
     );
 }
+
+#[test]
+fn the_vba_module_size_limit_is_no_difference_because_the_reference_cuts_at_the_same_cap_silently()
+{
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::VbaModuleSize]);
+    assert_eq!(kinds(&reference, &debar), []);
+    assert_eq!(first_match_kinds(&reference, &reference, &debar), []);
+}
+
+#[test]
+fn a_detection_lost_at_the_vba_module_size_cut_is_still_a_difference() {
+    let reference = detected_zip(&["Doc.Macro"]);
+    let debar = reaching(detected_zip(&[]), &[Limit::VbaModuleSize]);
+    assert_eq!(
+        kinds(&reference, &debar),
+        [DifferenceKind::DetectionOnlyInReference {
+            path: path(&[]),
+            signature: "Doc.Macro".to_owned(),
+        }]
+    );
+}
+
+fn detected_zip(names: &[&str]) -> Report {
+    report(
+        Verdict::NothingFound,
+        vec![detected(object(0, None, 0, "CL_TYPE_ZIP", 1), names)],
+    )
+}

@@ -264,7 +264,7 @@ fn a_report_without_limits_does_not_say_which_were_reached() {
 fn each_limit_is_named_as_the_schema_names_it() {
     let every_limit = with_limits(
         TOP_LEVEL_ZIP,
-        r#"["scan-time","file-size","scan-size","files","recursion"]"#,
+        r#"["scan-time","file-size","scan-size","files","recursion","vba-module-size"]"#,
     );
     assert_eq!(
         read(&[&every_limit]).unwrap().limits_reached(),
@@ -274,6 +274,7 @@ fn each_limit_is_named_as_the_schema_names_it() {
             Limit::ScanSize,
             Limit::Files,
             Limit::Recursion,
+            Limit::VbaModuleSize,
         ]))
     );
     let schema: serde_json::Value =
@@ -288,15 +289,48 @@ fn each_limit_is_named_as_the_schema_names_it() {
         .collect();
     assert_eq!(
         names,
-        ["scan-time", "file-size", "scan-size", "files", "recursion"]
+        [
+            "scan-time",
+            "file-size",
+            "scan-size",
+            "files",
+            "recursion",
+            "vba-module-size"
+        ]
     );
+    for limit in [
+        Limit::ScanTime,
+        Limit::FileSize,
+        Limit::ScanSize,
+        Limit::Files,
+        Limit::Recursion,
+        Limit::VbaModuleSize,
+    ] {
+        assert_eq!(
+            serde_json::to_string(&limit).unwrap(),
+            format!("\"{limit}\"")
+        );
+    }
 }
 
 #[test]
-fn a_limit_the_schema_does_not_name_is_rejected() {
-    let unknown = with_limits(TOP_LEVEL_ZIP, r#"["patience"]"#);
+fn a_limit_the_schema_does_not_name_is_rejected_by_its_name() {
+    let unknown = with_limits(TOP_LEVEL_ZIP, r#"["files","patience"]"#);
+    let error = read(&[&unknown]).unwrap_err();
+    assert!(
+        matches!(&error, ReportError::UnknownLimit { name } if name == "patience"),
+        "{error:?}"
+    );
+    let message = error.to_string();
+    assert!(message.contains("patience"), "{message}");
+    assert!(message.contains("vba-module-size"), "{message}");
+}
+
+#[test]
+fn a_limit_that_is_not_a_name_is_malformed() {
+    let number = with_limits(TOP_LEVEL_ZIP, "[3]");
     assert!(matches!(
-        read(&[&unknown]),
+        read(&[&number]),
         Err(ReportError::Malformed { line: 1, .. })
     ));
 }

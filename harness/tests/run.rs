@@ -226,3 +226,13 @@ fn a_limit_switched_off_is_not_set_but_a_recursion_limit_of_zero_is() {
         BTreeSet::from([Limit::Recursion])
     );
 }
+
+#[test]
+fn a_run_cannot_move_debars_vba_module_size_limit_off_the_references_cap() {
+    assert_eq!(
+        ScanOptions::parse("--max-vba-module-size 8192"),
+        Err(ScanOptionsError::Unknown {
+            option: "--max-vba-module-size".to_owned()
+        })
+    );
+}

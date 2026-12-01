@@ -45,17 +45,44 @@ pub enum Limit {
     ScanSize,
     Files,
     Recursion,
+    VbaModuleSize,
 }
 
-impl fmt::Display for Limit {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
+const EVERY_LIMIT: [Limit; 6] = [
+    Limit::ScanTime,
+    Limit::FileSize,
+    Limit::ScanSize,
+    Limit::Files,
+    Limit::Recursion,
+    Limit::VbaModuleSize,
+];
+
+impl Limit {
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        EVERY_LIMIT.into_iter().find(|limit| limit.name() == name)
+    }
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
             Self::ScanTime => "scan-time",
             Self::FileSize => "file-size",
             Self::ScanSize => "scan-size",
             Self::Files => "files",
             Self::Recursion => "recursion",
-        })
+            Self::VbaModuleSize => "vba-module-size",
+        }
+    }
+
+    pub(crate) fn every_name() -> impl Iterator<Item = &'static str> {
+        EVERY_LIMIT.into_iter().map(Self::name)
+    }
+}
+
+impl fmt::Display for Limit {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.name())
     }
 }
 

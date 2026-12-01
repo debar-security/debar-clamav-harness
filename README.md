@@ -89,7 +89,7 @@ A report describes one scanned input in [JSON Lines](https://jsonlines.org/): on
 | `sha256` | The SHA-256 of the object's bytes, lowercase hexadecimal |
 | `detections` | Each signature name reported on the object, once per report, in order |
 | `verdict` | Top-level only: `nothing_found`, `trusted`, `strong_indicator` or `potentially_unwanted` |
-| `limits` | Top-level only, optional: each limit the scan reached, once: `scan-time`, `file-size`, `scan-size`, `files` or `recursion`; `[]` when it reached none. A report without it does not say |
+| `limits` | Top-level only, optional: each limit the scan reached, once: `scan-time`, `file-size`, `scan-size`, `files`, `recursion` or `vba-module-size`; `[]` when it reached none. A report without it does not say. A name the schema does not know is refused by name, so a new Debar limit stops the comparison until the harness learns it |
 | `scanner` | Top-level only: `name`, `version`, and `databases`, each with its `name` (file name without extension) and the `version` in its header, sorted by name |
 
 ```json
@@ -127,7 +127,7 @@ The order in which either side reached its children never matters, only their co
 | --- | --- |
 | `databases_differ` | The two scanners loaded different database versions |
 | `verdict_differs` | The verdicts for the whole input differ |
-| `limit_only_in_debar` | Debar's report names a limit its scan reached that the reference's report does not name and the run's scan options do not set |
+| `limit_only_in_debar` | Debar's report names a limit its scan reached that the reference's report does not name, the run's scan options do not set, and the reference does not apply silently at Debar's default |
 | `object_only_in_reference`, `object_only_in_debar` | An object one side reached and the other did not, with its type and detections |
 | `type_differs` | A paired object was typed differently |
 | `depth_differs` | A paired object was reached at another depth |
@@ -137,7 +137,7 @@ The order in which either side reached its children never matters, only their co
 | `detection_not_reported_by_reference` | Without all-match: a signature Debar reported that the reference does not report anywhere in the input with all-match |
 | `detection_of_another_class` | Without all-match: a signature Debar reported whose class (potentially unwanted, a name starting `PUA.`, `Heuristics.` or `BC.Heuristics.`, or strong, any other) is not the class of any name the reference reported without all-match |
 
-**Limits are compared from Debar's side.** A scan stopped by a limit can find nothing and agree with the reference on `nothing_found`; `limit_only_in_debar` keeps that stop from passing as agreement. The reference's report names no limit, so a limit Debar names is a difference unless the run sets it with `--scan-options`: the reference then may reach it without saying so, and what it does there is compared through the objects and detections, and with `--alert-exceeds-max` through the `Heuristics.Limits.Exceeded.*` names both report. The scan-time limit is never set by a run, so a Debar scan stopped by its time limit is always a difference. A Debar report without `limits`, from a commit before Debar wrote them, is not compared on them.
+**Limits are compared from Debar's side.** A scan stopped by a limit can find nothing and agree with the reference on `nothing_found`; `limit_only_in_debar` keeps that stop from passing as agreement. The reference's report names no limit, so a limit Debar names is a difference unless the run sets it with `--scan-options`: the reference then may reach it without saying so, and what it does there is compared through the objects and detections, and with `--alert-exceeds-max` through the `Heuristics.Limits.Exceeded.*` names both report. The scan-time limit is never set by a run, so a Debar scan stopped by its time limit is always a difference. `vba-module-size` is never a difference: Debar's default is the reference's own cap of 1 GiB on what one VBA module stream decompresses into, which the reference applies without saying, so both cut at the same point; no run can move Debar's setting, and a detection lost at a cut that differed would still show as a detection difference. A Debar report without `limits`, from a commit before Debar wrote them, is not compared on them.
 
 **Detections are compared as Debar's parity defines them**: the verdict, and the detections as a set. With all-match, each paired object's detections are compared as a set of names: the order they were reported in and how often one repeats are not compared. Without all-match, each scanner stops at its first strong detection, and which of several genuine names comes first is not compared: Debar's detections may be any the reference reports for the input with all-match, on any object, of a class the reference reported without it. The verdict and every object fact are compared as with all-match.
 
