@@ -70,7 +70,7 @@ fn print_section(
     for difference in differences {
         let name = names
             .get(&difference.input)
-            .map_or_else(|| short_hash(&difference.input), |name| (*name).to_owned());
+            .map_or_else(|| short_hash(&difference.input), |name| printable(name));
         writeln!(output, "  {name}: {}", difference.kind)?;
         writeln!(
             output,
@@ -112,8 +112,20 @@ fn print_limits_not_judged(outcome: &Outcome, output: &mut impl Write) -> io::Re
         "Limits Debar reached that this run sets, not judged by limit: the reference may reach them without saying so."
     )?;
     for (limit, inputs) in &inputs_by_limit {
-        let names: Vec<&str> = inputs.iter().copied().collect();
+        let names: Vec<String> = inputs.iter().map(|name| printable(name)).collect();
         writeln!(output, "  {limit}: {}", names.join(", "))?;
     }
     writeln!(output)
+}
+
+fn printable(untrusted_name: &str) -> String {
+    let mut printed = String::new();
+    for character in untrusted_name.chars() {
+        if character.is_control() {
+            printed.extend(character.escape_default());
+        } else {
+            printed.push(character);
+        }
+    }
+    printed
 }

@@ -60,3 +60,38 @@ fn the_outcome_says_nothing_of_limits_when_every_report_said_and_none_was_left_t
     let text = printed(vec![input(1, true, &[])]);
     assert!(!text.contains("limit"), "{text}");
 }
+
+#[test]
+fn a_name_with_control_characters_is_printed_escaped() {
+    let mut hostile = input(1, true, &[Limit::Files]);
+    hostile.name = "evil\u{1b}[2J\nname".to_owned();
+    let text = printed(vec![hostile]);
+    assert!(text.contains(r"  files: evil\u{1b}[2J\nname"), "{text}");
+    assert!(!text.contains('\u{1b}'), "{text}");
+}
+
+#[test]
+fn a_plain_name_is_printed_as_it_is() {
+    let mut plain = input(1, true, &[Limit::Files]);
+    plain.name = r#"dir/it's "a" file\name.txt"#.to_owned();
+    let text = printed(vec![plain]);
+    assert!(
+        text.contains(r#"  files: dir/it's "a" file\name.txt"#),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_difference_names_its_input_escaped() {
+    let mut hostile = input(1, true, &[]);
+    hostile.name = "evil\u{7}name".to_owned();
+    hostile.differences = vec![harness::difference::Difference {
+        input: hostile.input,
+        kind: harness::difference::DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::ScanTime,
+        },
+    }];
+    let text = printed(vec![hostile]);
+    assert!(text.contains(r"  evil\u{7}name: "), "{text}");
+    assert!(!text.contains('\u{7}'), "{text}");
+}
