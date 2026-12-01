@@ -348,6 +348,8 @@ fn no_independent_check_reaches(reason: &Unconfirmed) -> bool {
         | Unconfirmed::ProofScanReachedALimit { .. }
         | Unconfirmed::ReachedElsewhereWithoutIt { .. }
         | Unconfirmed::ObjectNotExported { .. }
+        | Unconfirmed::NotAmongExtractedMembers { .. }
+        | Unconfirmed::NotReportedForTheFile { .. }
         | Unconfirmed::ObjectTrusted { .. }
         | Unconfirmed::InputTrusted { .. }
         | Unconfirmed::NotReportedInWholeInput { .. }

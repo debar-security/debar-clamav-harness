@@ -112,48 +112,82 @@ jobs:
           mkdir -p "$RUNNER_TEMP/extract-input" "$RUNNER_TEMP/extracted"
           chmod 777 "$RUNNER_TEMP/extract-input" "$RUNNER_TEMP/extracted"
           printf '<html>an entry</html>' > "$RUNNER_TEMP/extract-input/entry.html"
-          python3 -I -c 'import sys, zipfile
-          with zipfile.ZipFile(sys.argv[1], "w") as archive:
-              with archive.open("entry.html", "w", force_zip64=True) as entry:
-                  entry.write(open(sys.argv[2], "rb").read())' \
-            "$RUNNER_TEMP/extract-input/zip64.zip" "$RUNNER_TEMP/extract-input/entry.html"
-          python3 -I -c 'import sys, zipfile
-          with zipfile.ZipFile(sys.argv[1], "w") as archive:
-              archive.write(sys.argv[2], "entry.html")' \
-            "$RUNNER_TEMP/extract-input/plain.zip" "$RUNNER_TEMP/extract-input/entry.html"
-          { printf 'a prefix before the archive'; cat "$RUNNER_TEMP/extract-input/zip64.zip"; } > "$RUNNER_TEMP/extract-input/prefixed.zip"
+          python3 -I -c 'import io, sys, zipfile
+          directory = sys.argv[1]
+          entry = open(directory + "/entry.html", "rb").read()
+          def zip64(members):
+              buffer = io.BytesIO()
+              with zipfile.ZipFile(buffer, "w") as archive:
+                  for name, data in members:
+                      with archive.open(name, "w", force_zip64=True) as member:
+                          member.write(data)
+              return buffer.getvalue()
+          open(directory + "/zip64.zip", "wb").write(zip64([("entry.html", entry)]))
+          with zipfile.ZipFile(directory + "/plain.zip", "w") as archive:
+              archive.writestr("entry.html", entry)
+          open(directory + "/prefixed.zip", "wb").write(b"a prefix before the archive" + zip64([("entry.html", entry)]))
+          with open(directory + "/adjusted-stub.exe", "wb") as stub:
+              stub.write(b"MZ" + bytes(510))
+              with zipfile.ZipFile(stub, "w") as archive:
+                  with archive.open("entry.html", "w", force_zip64=True) as member:
+                      member.write(entry)
+          open(directory + "/joined.zip", "wb").write(zip64([("x", b"AAAA"), ("x/y", b"BBBB")]))
+          buffer = io.BytesIO()
+          with zipfile.ZipFile(buffer, "w") as archive:
+              archive.writestr("entry.html", entry)
+              archive.writestr("damaged.html", b"<html>a damaged member</html>")
+          damaged = bytearray(buffer.getvalue())
+          damaged[damaged.find(b"damaged member")] ^= 0xFF
+          open(directory + "/damaged.zip", "wb").write(bytes(damaged))' "$RUNNER_TEMP/extract-input"
           docker run --rm --network none --volume "$RUNNER_TEMP/extract-input:/work" --workdir /work \
             --entrypoint qpdf "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" --empty --add-attachment entry.html -- attached.pdf
+          docker run --rm --network none --volume "$RUNNER_TEMP/extract-input:/work" --workdir /work \
+            --entrypoint 7z "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" a -tzip -p- -bso0 -bsp0 encrypted.zip entry.html
           docker run --rm --network none \
             --volume "$RUNNER_TEMP/extract-input:/input:ro" \
             --volume "$RUNNER_TEMP/extracted:/extracted" \
             --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
             /input/zip64.zip /extracted/zip64 /input/attached.pdf /extracted/pdf \
-            /input/plain.zip /extracted/plain /input/prefixed.zip /extracted/prefixed
+            /input/plain.zip /extracted/plain /input/prefixed.zip /extracted/prefixed \
+            /input/adjusted-stub.exe /extracted/adjusted-stub /input/joined.zip /extracted/joined \
+            /input/damaged.zip /extracted/damaged /input/encrypted.zip /extracted/encrypted
           entry="$(sha256sum < "$RUNNER_TEMP/extract-input/entry.html" | cut -d ' ' -f 1)"
-          for found in zip64/zip64-entries pdf/pdf-attachments plain/zip prefixed/zip; do
+          for found in zip64/zip64-entries pdf/pdf-attachments plain/zip prefixed/zip adjusted-stub/zip damaged/zip; do
             find "$RUNNER_TEMP/extracted/$found" -type f -exec sha256sum {} + | grep --quiet "^$entry "
           done
-          for not_verified in plain/zip64-entries prefixed/zip64-entries; do
+          for not_verified in plain/zip64-entries prefixed/zip64-entries adjusted-stub/zip64-entries; do
             test -z "$(find "$RUNNER_TEMP/extracted/$not_verified" -type f)"
           done
+          for opened in zip64/zip plain/zip damaged/zip joined/zip encrypted/zip pdf/pdf-attachments; do
+            test -f "$RUNNER_TEMP/extracted/$opened.opened"
+          done
+          test ! -e "$RUNNER_TEMP/extracted/pdf/zip.opened"
+          joined="$(printf 'AAAABBBB' | sha256sum | cut -d ' ' -f 1)"
+          prefix_entry="$(printf 'AAAA' | sha256sum | cut -d ' ' -f 1)"
+          if find "$RUNNER_TEMP/extracted/joined" -type f -exec sha256sum {} + | grep --quiet -e "^$joined " -e "^$prefix_entry "; then exit 1; fi
+          grep --quiet "prefix-of-another-entry" "$RUNNER_TEMP/extracted/joined/zip.failed"
+          grep --quiet "damaged.html" "$RUNNER_TEMP/extracted/damaged/zip.failed"
+          test -z "$(find "$RUNNER_TEMP/extracted/encrypted/zip" "$RUNNER_TEMP/extracted/encrypted/zip64-entries" -type f)"
+          grep --quiet "encrypted" "$RUNNER_TEMP/extracted/encrypted/zip.failed"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
-      - name: Keep nothing an extractor wrote when its file-size bound stops it
+      - name: Keep only verified members when an extractor's file-size bound stops it
         run: |
           mkdir -p "$RUNNER_TEMP/bounded-input" "$RUNNER_TEMP/bounded"
           chmod 777 "$RUNNER_TEMP/bounded-input" "$RUNNER_TEMP/bounded"
           python3 -I -c 'import os, sys, zipfile
           with zipfile.ZipFile(sys.argv[1], "w") as archive:
-              archive.writestr("large.bin", os.urandom(65536))
-              archive.writestr("small.html", "<html>small</html>")' "$RUNNER_TEMP/bounded-input/bounded.zip"
+              archive.writestr("small.html", "<html>small</html>")
+              archive.writestr("large.bin", os.urandom(65536))' "$RUNNER_TEMP/bounded-input/bounded.zip"
           docker run --rm --network none \
             --volume "$RUNNER_TEMP/bounded-input:/input:ro" \
             --volume "$RUNNER_TEMP/bounded:/extracted" \
             --env INDEPENDENT_EXTRACT_LARGEST_FILE_KIB=16 \
             --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
             /input/bounded.zip /extracted/bounded
-          test -z "$(find "$RUNNER_TEMP/bounded" -type f)"
+          small="$(printf '<html>small</html>' | sha256sum | cut -d ' ' -f 1)"
+          test "$(find "$RUNNER_TEMP/bounded/bounded/zip" -type f -exec sha256sum {} + | cut -d ' ' -f 1)" = "$small"
+          grep --quiet "large.bin" "$RUNNER_TEMP/bounded/bounded/zip.failed"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Log in to the GitHub container registry

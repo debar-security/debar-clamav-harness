@@ -3,19 +3,75 @@ set -u
 
 seconds_per_object=600
 largest_extracted_file_kib="${INDEPENDENT_EXTRACT_LARGEST_FILE_KIB:-4194304}"
+unmatchable_password='-pindependent-extract:no-entry-is-ever-decrypted:7f3c9a1e5b2d4086'
 
 if [ $# -lt 2 ] || [ $(($# % 2)) -ne 0 ]; then
     echo "usage: independent-extract OBJECT DIRECTORY [OBJECT DIRECTORY]..." >&2
     exit 2
 fi
 
-extract_zip() {
-    mkdir -p "$2/zip"
-    (
-        ulimit -f "$largest_extracted_file_kib"
-        timeout --kill-after=10 "$seconds_per_object" \
-            7z x -tzip -y -p- -bso0 -bse0 -bsp0 -o"$2/zip" -- "$1"
-    ) || rm -rf "$2/zip"
+zip_listing() {
+    timeout --kill-after=10 "$seconds_per_object" \
+        7z l -slt -tzip "$unmatchable_password" -- "$1" < /dev/null 2> /dev/null
+}
+
+zip_was_listed() {
+    printf '%s\n' "$1" | grep --quiet --line-regexp -- '----------'
+}
+
+zip_starts_at_its_first_byte() {
+    [ "$(head -c 4 -- "$2" | od --address-radix=n --format=x1 | tr -d ' \n')" = "504b0304" ] || return 1
+    printf '%s\n' "$1" | awk '
+        /^----------$/ { exit }
+        /^Offset = / || /^Embedded Stub Size = / { embedded = 1 }
+        END { exit embedded }
+    '
+}
+
+zip_members() {
+    printf '%s\n' "$1" | awk '
+        function or_dash(value) { return value == "" ? "-" : value }
+        function finish() {
+            if (path == "") return
+            count[path]++
+            entries++
+            paths[entries] = path
+            folders[entries] = folder
+            encrypted[entries] = secret
+            sizes[entries] = size
+            crcs[entries] = crc
+            offsets[entries] = offset
+            remaining = path
+            while ((slash = index(remaining, "/")) > 0) {
+                prefix = prefix_so_far substr(remaining, 1, slash - 1)
+                ancestor[prefix] = 1
+                prefix_so_far = prefix "/"
+                remaining = substr(remaining, slash + 1)
+            }
+            prefix_so_far = ""
+            path = ""; folder = ""; secret = ""; size = ""; crc = ""; offset = ""
+        }
+        /^----------$/ { listed = 1; next }
+        !listed { next }
+        /^Path = / { finish(); path = substr($0, 8); next }
+        /^Folder = / { folder = substr($0, 10); next }
+        /^Encrypted = / { secret = substr($0, 13); next }
+        /^Size = / { size = substr($0, 8); next }
+        /^CRC = / { crc = substr($0, 7); next }
+        /^Offset = / { offset = substr($0, 10); next }
+        END {
+            finish()
+            for (number = 1; number <= entries; number++) {
+                if (folders[number] == "+") continue
+                if (encrypted[number] != "-") refusal = "encrypted"
+                else if (count[paths[number]] != 1) refusal = "listed-twice"
+                else if (paths[number] in ancestor) refusal = "prefix-of-another-entry"
+                else if (sizes[number] !~ /^[0-9]+$/ || crcs[number] !~ /^[0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]$/) refusal = "no-size-or-crc"
+                else refusal = "-"
+                printf "%d\t%s\t%s\t%s\t%s\t%s\n", number, refusal, or_dash(sizes[number]), or_dash(crcs[number]), or_dash(offsets[number]), paths[number]
+            }
+        }
+    '
 }
 
 unsigned_at() {
@@ -30,35 +86,51 @@ is_zip64_local_header() {
     [ "$(unsigned_at "$1" $(($2 + 18)) 4)" = 4294967295 ] || [ "$(unsigned_at "$1" $(($2 + 22)) 4)" = 4294967295 ]
 }
 
-extract_zip64_entries() {
-    mkdir -p "$2/zip64-entries"
-    listing="$(timeout --kill-after=10 "$seconds_per_object" 7z l -slt -tzip -p- -- "$1" 2>/dev/null)" || return 0
-    printf '%s\n' "$listing" | awk '/^----------$/ { exit } /^Offset = / { prefixed = 1 } END { exit prefixed }' || return 0
-    entries="$(printf '%s\n' "$listing" | awk '
-        /^----------$/ { listed = 1; next }
-        !listed { next }
-        /^Path = / { path = substr($0, 8); folder = ""; next }
-        /^Folder = / { folder = substr($0, 10); next }
-        /^Offset = / { if (folder != "+") print substr($0, 10) " " path }
-    ')"
-    number=0
-    printf '%s\n' "$entries" | while IFS=' ' read -r offset path; do
-        [ -n "$offset" ] || continue
-        [ "$(printf '%s\n' "$entries" | awk -v path="$path" 'substr($0, index($0, " ") + 1) == path' | wc -l)" -eq 1 ] || continue
-        is_zip64_local_header "$1" "$offset" "$path" || continue
-        number=$((number + 1))
-        (
-            ulimit -f "$largest_extracted_file_kib"
-            timeout --kill-after=10 "$seconds_per_object" \
-                7z e -so -tzip -y -p- -spd -bse0 -bsp0 -- "$1" "$path" > "$2/zip64-entries/$number"
-        ) || rm -f "$2/zip64-entries/$number"
-    done
+is_extracted_member() {
+    [ -f "$1" ] && [ ! -h "$1" ] || return 1
+    [ "$(wc -c < "$1" | tr -d ' ')" = "$2" ] || return 1
+    [ "$(7z h -scrcCRC32 -ba -- "$1" < /dev/null 2> /dev/null | awk 'NR == 1 { print $1 }')" = "$3" ]
+}
+
+extract_zip() {
+    mkdir -p "$2/zip" "$2/zip64-entries"
+    listing="$(zip_listing "$1")"
+    zip_was_listed "$listing" || return 0
+    : > "$2/zip.opened"
+    : > "$2/zip64-entries.opened"
+    : > "$2/zip.failed"
+    verifies_zip64_entries=no
+    zip_starts_at_its_first_byte "$listing" "$1" && verifies_zip64_entries=yes
+    work="$2/zip-work"
+    mkdir -p "$work"
+    (
+        ulimit -f "$largest_extracted_file_kib"
+        timeout --kill-after=10 "$seconds_per_object" \
+            7z x -tzip -y "$unmatchable_password" -bso0 -bse0 -bsp0 -o"$work" -- "$1" < /dev/null
+    )
+    zip_members "$listing" > "$2/zip-members"
+    while IFS="$(printf '\t')" read -r number refusal size crc offset path; do
+        if [ "$refusal" != "-" ]; then
+            printf '%s\t%s\t%s\n' "$number" "$refusal" "$path" >> "$2/zip.failed"
+            continue
+        fi
+        if ! is_extracted_member "$work/$path" "$size" "$crc"; then
+            printf '%s\t%s\t%s\n' "$number" "not-extracted-or-not-verified" "$path" >> "$2/zip.failed"
+            continue
+        fi
+        mv -- "$work/$path" "$2/zip/$number"
+        if [ "$verifies_zip64_entries" = yes ] && [ "$offset" != "-" ] && is_zip64_local_header "$1" "$offset" "$path"; then
+            cp -- "$2/zip/$number" "$2/zip64-entries/$number" || rm -f -- "$2/zip64-entries/$number"
+        fi
+    done < "$2/zip-members"
+    rm -rf -- "$work" "$2/zip-members"
 }
 
 extract_pdf_attachments() {
     mkdir -p "$2/pdf-attachments"
     [ "$(head -c 5 -- "$1")" = "%PDF-" ] || return 0
     keys="$(timeout --kill-after=10 "$seconds_per_object" qpdf --list-attachments -- "$1" 2>/dev/null)" || return 0
+    : > "$2/pdf-attachments.opened"
     number=0
     printf '%s\n' "$keys" | sed -n 's/^\([^ ].*\) -> [0-9][0-9]*,[0-9][0-9]*$/\1/p' | while IFS= read -r key; do
         number=$((number + 1))
@@ -76,6 +148,5 @@ while [ $# -ge 2 ]; do
     shift 2
     mkdir -p "$directory" || exit 2
     extract_zip "$object" "$directory"
-    extract_zip64_entries "$object" "$directory"
     extract_pdf_attachments "$object" "$directory"
 done
