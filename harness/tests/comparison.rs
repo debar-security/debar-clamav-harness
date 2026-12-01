@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use harness::comparison::{DifferentInputs, compare, compare_first_match, compare_in_full};
+use harness::comparison::{DifferentInputs, compare, compare_first_match};
 use harness::difference::{Difference, DifferenceKind, ObjectPath};
 use harness_report::{DatabaseVersion, Object, ObjectId, Report, Scanner, Sha256, Verdict};
 
@@ -112,6 +112,7 @@ fn an_object_only_debar_reached_is_reported() {
         kinds(&reference, &debar),
         [DifferenceKind::ObjectOnlyInDebar {
             path: path(&[2]),
+            debar_path: path(&[2]),
             file_type: Some("CL_TYPE_TEXT_ASCII".to_owned()),
             detections: vec![],
         }]
@@ -130,20 +131,24 @@ fn each_detection_on_an_object_only_debar_reached_is_also_a_detection_only_in_de
         [
             DifferenceKind::ObjectOnlyInDebar {
                 path: path(&[2]),
+                debar_path: path(&[2]),
                 file_type: Some("CL_TYPE_ZIP".to_owned()),
                 detections: vec!["Outer".to_owned(), "Outer".to_owned()],
             },
             DifferenceKind::DetectionOnlyInDebar {
                 path: path(&[2]),
+                debar_path: path(&[2]),
                 signature: "Outer".to_owned(),
             },
             DifferenceKind::ObjectOnlyInDebar {
                 path: path(&[2, 3]),
+                debar_path: path(&[2, 3]),
                 file_type: Some("CL_TYPE_TEXT_ASCII".to_owned()),
                 detections: vec!["Inner".to_owned()],
             },
             DifferenceKind::DetectionOnlyInDebar {
                 path: path(&[2, 3]),
+                debar_path: path(&[2, 3]),
                 signature: "Inner".to_owned(),
             },
         ]
@@ -251,6 +256,7 @@ fn children_of_objects_whose_content_differs_are_still_compared_under_the_refere
             },
             DifferenceKind::ObjectOnlyInDebar {
                 path: path(&[2, 6]),
+                debar_path: path(&[3, 6]),
                 file_type: Some("CL_TYPE_TEXT_ASCII".to_owned()),
                 detections: vec![],
             },
@@ -272,6 +278,7 @@ fn unmatched_content_of_another_type_is_reported_on_each_side() {
             },
             DifferenceKind::ObjectOnlyInDebar {
                 path: path(&[3]),
+                debar_path: path(&[3]),
                 file_type: Some("CL_TYPE_TEXT_ASCII".to_owned()),
                 detections: vec![],
             },
@@ -297,6 +304,7 @@ fn detections_are_compared_as_sets_whatever_their_order_and_repeats() {
         kinds(&reference, &debar),
         [DifferenceKind::DetectionOnlyInDebar {
             path: path(&[2]),
+            debar_path: path(&[2]),
             signature: "Debar.Only".to_owned(),
         }]
     );
@@ -384,6 +392,7 @@ fn without_every_match_a_name_the_reference_never_reports_for_the_input_is_a_dif
     assert_eq!(
         first_match_kinds(&reference, &reference, &debar),
         [DifferenceKind::DetectionNotReportedByReference {
+            debar_path: path(&[]),
             signature: "Win.Trojan.Other-1".to_owned(),
         }]
     );
@@ -409,6 +418,7 @@ fn without_every_match_when_the_reference_reports_nothing_each_debar_detection_i
             },
             DifferenceKind::DetectionOnlyInDebar {
                 path: path(&[2]),
+                debar_path: path(&[2]),
                 signature: "Html.Big".to_owned(),
             },
         ]
@@ -426,6 +436,7 @@ fn without_every_match_a_name_of_another_class_than_the_reference_reports_is_a_d
     assert_eq!(
         first_match_kinds(&reference, &reference_every_match, &debar),
         [DifferenceKind::DetectionOfAnotherClass {
+            debar_path: path(&[]),
             signature: "PUA.Win.Tool.Packed-1".to_owned(),
         }]
     );
@@ -560,28 +571,65 @@ fn a_difference_is_written_as_one_json_object_naming_its_kind() {
 }
 
 #[test]
-fn the_content_debar_reached_at_each_path_is_known_even_where_the_reference_names_the_path() {
+fn a_detection_only_in_debar_carries_the_path_of_debar_s_own_object_even_among_identical_siblings()
+{
     let reference = zip_with(vec![
         object(1, Some(0), 1, "CL_TYPE_HTML", 2),
-        object(2, Some(0), 1, "CL_TYPE_TEXT_ASCII", 3),
+        object(2, Some(0), 1, "CL_TYPE_HTML", 2),
     ]);
     let debar = zip_with(vec![
         object(5, Some(0), 1, "CL_TYPE_HTML", 4),
-        object(6, Some(0), 1, "CL_TYPE_TEXT_ASCII", 3),
-        object(7, Some(0), 1, "CL_TYPE_PDF", 8),
-        object(8, Some(7), 2, "CL_TYPE_TEXT_ASCII", 9),
+        detected(object(6, Some(0), 1, "CL_TYPE_HTML", 5), &["Html.Big"]),
     ]);
 
-    let compared = compare_in_full(&reference, None, &debar).unwrap();
+    let detections: Vec<DifferenceKind> = kinds(&reference, &debar)
+        .into_iter()
+        .filter(|kind| matches!(kind, DifferenceKind::DetectionOnlyInDebar { .. }))
+        .collect();
 
     assert_eq!(
-        compared.debar_content.into_iter().collect::<Vec<_>>(),
+        detections,
+        [DifferenceKind::DetectionOnlyInDebar {
+            path: path(&[2]),
+            debar_path: path(&[5]),
+            signature: "Html.Big".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn without_every_match_each_debar_object_carrying_a_name_the_reference_never_reports_is_a_difference_on_its_own_path()
+ {
+    let reference = top_level_detecting(Verdict::StrongIndicator, &["Real.A"]);
+    let debar = report(
+        Verdict::StrongIndicator,
+        vec![
+            object(0, None, 0, "CL_TYPE_ZIP", 1),
+            detected(
+                object(1, Some(0), 1, "CL_TYPE_HTML", 2),
+                &["Evil.FalsePositive"],
+            ),
+            detected(
+                object(2, Some(0), 1, "CL_TYPE_HTML", 3),
+                &["Evil.FalsePositive"],
+            ),
+        ],
+    );
+    let not_reported: Vec<DifferenceKind> = first_match_kinds(&reference, &reference, &debar)
+        .into_iter()
+        .filter(|kind| matches!(kind, DifferenceKind::DetectionNotReportedByReference { .. }))
+        .collect();
+    assert_eq!(
+        not_reported,
         [
-            (path(&[]), sha(1)),
-            (path(&[2]), sha(4)),
-            (path(&[3]), sha(3)),
-            (path(&[8]), sha(8)),
-            (path(&[8, 9]), sha(9)),
+            DifferenceKind::DetectionNotReportedByReference {
+                debar_path: path(&[2]),
+                signature: "Evil.FalsePositive".to_owned(),
+            },
+            DifferenceKind::DetectionNotReportedByReference {
+                debar_path: path(&[3]),
+                signature: "Evil.FalsePositive".to_owned(),
+            },
         ]
     );
 }

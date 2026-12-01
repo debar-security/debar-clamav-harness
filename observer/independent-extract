@@ -1,0 +1,42 @@
+#!/bin/sh
+set -u
+
+seconds_per_object=600
+largest_extracted_file_kib=4194304
+
+if [ $# -lt 2 ] || [ $(($# % 2)) -ne 0 ]; then
+    echo "usage: independent-extract OBJECT DIRECTORY [OBJECT DIRECTORY]..." >&2
+    exit 2
+fi
+
+extract_zip() {
+    mkdir -p "$2/zip"
+    (
+        ulimit -f "$largest_extracted_file_kib"
+        timeout --kill-after=10 "$seconds_per_object" \
+            7z x -tzip -y -p- -bso0 -bse0 -bsp0 -o"$2/zip" -- "$1"
+    ) || true
+}
+
+extract_pdf_attachments() {
+    mkdir -p "$2/pdf-attachments"
+    keys="$(timeout --kill-after=10 "$seconds_per_object" qpdf --list-attachments -- "$1" 2>/dev/null)" || return 0
+    number=0
+    printf '%s\n' "$keys" | sed -n 's/^\([^ ].*\) -> [0-9][0-9]*,[0-9][0-9]*$/\1/p' | while IFS= read -r key; do
+        number=$((number + 1))
+        (
+            ulimit -f "$largest_extracted_file_kib"
+            timeout --kill-after=10 "$seconds_per_object" \
+                qpdf --show-attachment="$key" -- "$1" > "$2/pdf-attachments/$number"
+        ) || rm -f "$2/pdf-attachments/$number"
+    done
+}
+
+while [ $# -ge 2 ]; do
+    object="$1"
+    directory="$2"
+    shift 2
+    mkdir -p "$directory" || exit 2
+    extract_zip "$object" "$directory"
+    extract_pdf_attachments "$object" "$directory"
+done

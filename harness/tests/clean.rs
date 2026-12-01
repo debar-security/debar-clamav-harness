@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use harness::clean::{FalsePositive, judge_clean};
 use harness::difference::{Difference, DifferenceKind, ObjectPath};
@@ -31,7 +31,6 @@ fn compared(
             .collect(),
         reference_detections: names(reference),
         debar_detections: names(debar),
-        debar_content: BTreeMap::new(),
     }
 }
 
@@ -45,6 +44,7 @@ fn a_detection_debar_makes_on_a_clean_input_that_the_reference_does_not_make_the
             &["PUA.Pdf.Trojan", "Html.Big"],
             vec![DifferenceKind::DetectionOnlyInDebar {
                 path: ObjectPath(vec![]),
+                debar_path: ObjectPath(vec![]),
                 signature: "Html.Big".to_owned(),
             }],
         ),
@@ -69,6 +69,7 @@ fn a_detection_the_reference_also_makes_on_the_same_clean_input_passes_whichever
         vec![
             DifferenceKind::DetectionOnlyInDebar {
                 path: ObjectPath(vec![sha(9)]),
+                debar_path: ObjectPath(vec![sha(9)]),
                 signature: "PUA.Pdf.Trojan".to_owned(),
             },
             DifferenceKind::DetectionOnlyInReference {
@@ -127,6 +128,7 @@ fn only_detections_debar_adds_are_judged_on_clean_inputs() {
             },
             DifferenceKind::ObjectOnlyInDebar {
                 path: ObjectPath(vec![sha(9)]),
+                debar_path: ObjectPath(vec![sha(9)]),
                 file_type: None,
                 detections: vec![],
             },
@@ -135,4 +137,47 @@ fn only_detections_debar_adds_are_judged_on_clean_inputs() {
 
     assert_eq!(judgement.false_positives, Vec::<FalsePositive>::new());
     assert!(!judgement.fails());
+}
+
+#[test]
+fn a_detecting_verdict_from_debar_where_the_reference_trusts_a_clean_input_fails() {
+    let judgement = judge_clean(&[
+        compared(
+            1,
+            &[],
+            &[],
+            vec![DifferenceKind::VerdictDiffers {
+                reference: Verdict::Trusted,
+                debar: Verdict::StrongIndicator,
+            }],
+        ),
+        compared(
+            2,
+            &[],
+            &[],
+            vec![DifferenceKind::VerdictDiffers {
+                reference: Verdict::NothingFound,
+                debar: Verdict::Trusted,
+            }],
+        ),
+        compared(
+            3,
+            &[],
+            &[],
+            vec![DifferenceKind::VerdictDiffers {
+                reference: Verdict::StrongIndicator,
+                debar: Verdict::Trusted,
+            }],
+        ),
+    ]);
+
+    assert_eq!(
+        judgement.false_positives,
+        [FalsePositive::StrongerVerdict {
+            input: sha(1),
+            reference: Verdict::Trusted,
+            debar: Verdict::StrongIndicator,
+        }]
+    );
+    assert!(judgement.fails());
 }

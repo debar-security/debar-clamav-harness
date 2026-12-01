@@ -10,7 +10,7 @@ pub struct Difference {
     pub kind: DifferenceKind,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ObjectPath(pub Vec<Sha256>);
 
@@ -33,6 +33,7 @@ pub enum DifferenceKind {
     },
     ObjectOnlyInDebar {
         path: ObjectPath,
+        debar_path: ObjectPath,
         #[serde(rename = "type")]
         file_type: Option<String>,
         detections: Vec<String>,
@@ -63,12 +64,15 @@ pub enum DifferenceKind {
     },
     DetectionOnlyInDebar {
         path: ObjectPath,
+        debar_path: ObjectPath,
         signature: String,
     },
     DetectionNotReportedByReference {
+        debar_path: ObjectPath,
         signature: String,
     },
     DetectionOfAnotherClass {
+        debar_path: ObjectPath,
         signature: String,
     },
 }
@@ -77,7 +81,10 @@ impl DifferenceKind {
     #[must_use]
     pub fn is_addition(&self) -> bool {
         match self {
-            Self::DetectionOnlyInDebar { .. } | Self::ObjectOnlyInDebar { .. } => true,
+            Self::DetectionOnlyInDebar { .. }
+            | Self::ObjectOnlyInDebar { .. }
+            | Self::DetectionNotReportedByReference { .. }
+            | Self::DetectionOfAnotherClass { .. } => true,
             Self::VerdictDiffers { reference, debar } => {
                 match (detection_strength(*reference), detection_strength(*debar)) {
                     (Some(reference), Some(debar)) => debar > reference,
@@ -90,12 +97,22 @@ impl DifferenceKind {
             | Self::DepthDiffers { .. }
             | Self::SizeDiffers { .. }
             | Self::HashDiffers { .. }
-            | Self::DetectionOnlyInReference { .. }
-            | Self::DetectionNotReportedByReference { .. }
-            | Self::DetectionOfAnotherClass { .. } => false,
+            | Self::DetectionOnlyInReference { .. } => false,
         }
     }
+
+    #[must_use]
+    pub fn is_addition_by_kind(name: &str) -> bool {
+        ADDITION_KINDS.contains(&name)
+    }
 }
+
+const ADDITION_KINDS: [&str; 4] = [
+    "detection_only_in_debar",
+    "object_only_in_debar",
+    "detection_not_reported_by_reference",
+    "detection_of_another_class",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DetectionClass {
@@ -128,6 +145,16 @@ impl DetectionClass {
     }
 }
 
+#[must_use]
+pub fn reports_more_than(debar: Verdict, reference: Verdict) -> bool {
+    let detecting = |verdict| match verdict {
+        Verdict::NothingFound | Verdict::Trusted => 0,
+        Verdict::PotentiallyUnwanted => 1,
+        Verdict::StrongIndicator => 2,
+    };
+    detecting(debar) > detecting(reference)
+}
+
 fn detection_strength(verdict: Verdict) -> Option<u8> {
     match verdict {
         Verdict::NothingFound => Some(0),
@@ -143,6 +170,16 @@ impl ObjectPath {
         let mut steps = self.0.clone();
         steps.push(content);
         Self(steps)
+    }
+
+    #[must_use]
+    pub fn object_in(&self, input: Sha256) -> Sha256 {
+        self.0.last().copied().unwrap_or(input)
+    }
+
+    #[must_use]
+    pub fn is_within(&self, ancestor: &Self) -> bool {
+        self.0.starts_with(&ancestor.0)
     }
 }
 
@@ -197,6 +234,7 @@ impl fmt::Display for DifferenceKind {
                 path,
                 file_type,
                 detections,
+                ..
             } => write!(
                 formatter,
                 "object only in Debar at {path}: {} {detections:?}",
@@ -242,16 +280,30 @@ impl fmt::Display for DifferenceKind {
                 formatter,
                 "detection only in reference at {path}: {signature}"
             ),
-            Self::DetectionOnlyInDebar { path, signature } => {
-                write!(formatter, "detection only in Debar at {path}: {signature}")
+            Self::DetectionOnlyInDebar {
+                path,
+                debar_path,
+                signature,
+            } => {
+                write!(formatter, "detection only in Debar at {path}")?;
+                if debar_path != path {
+                    write!(formatter, " (Debar's object {debar_path})")?;
+                }
+                write!(formatter, ": {signature}")
             }
-            Self::DetectionNotReportedByReference { signature } => write!(
+            Self::DetectionNotReportedByReference {
+                debar_path,
+                signature,
+            } => write!(
                 formatter,
-                "Debar's detection is not one the reference reports for the input with every match: {signature}"
+                "Debar's detection at {debar_path} is not one the reference reports for the input with every match: {signature}"
             ),
-            Self::DetectionOfAnotherClass { signature } => write!(
+            Self::DetectionOfAnotherClass {
+                debar_path,
+                signature,
+            } => write!(
                 formatter,
-                "Debar's detection is of another class than the reference's: {signature}"
+                "Debar's detection at {debar_path} is of another class than the reference's: {signature}"
             ),
         }
     }

@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+unpacked="$(mktemp -d)"
+cd "$unpacked"
+for database in /var/lib/clamav/*.cvd /var/lib/clamav/*.cld; do
+    [ -e "$database" ] || continue
+    sigtool --unpack "$database" > /dev/null
+done
+for logical in ./*.ldb ./*.ldu; do
+    [ -e "$logical" ] || continue
+    awk -F';' '$2 ~ /(^|,)(Container|Intermediates):/ { print $1 }' "$logical"
+done | sort -u
+cd /
+rm -rf "$unpacked"

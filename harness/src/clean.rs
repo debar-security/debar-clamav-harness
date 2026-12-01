@@ -2,7 +2,7 @@ use std::fmt;
 
 use harness_report::{Sha256, Verdict};
 
-use crate::difference::DifferenceKind;
+use crate::difference::{DifferenceKind, reports_more_than};
 use crate::run::ComparedInput;
 
 #[derive(Debug, Default)]
@@ -44,7 +44,7 @@ pub fn judge_clean(compared: &[ComparedInput]) -> CleanJudgement {
                     .iter()
                     .filter_map(|difference| match difference.kind {
                         DifferenceKind::VerdictDiffers { reference, debar }
-                            if difference.kind.is_addition() =>
+                            if reports_more_than(debar, reference) =>
                         {
                             Some(FalsePositive::StrongerVerdict {
                                 input: input.input,

@@ -207,7 +207,8 @@ jobs:
       debar-command: >-
         { test -f debar.image || debar/target/release/debar-compiler --databases "$HARNESS_DATABASES"
         --image debar.image --account debar-account.json; }
-        && debar/target/release/debar comparison-report --image debar.image
+        && mkdir -p "$HARNESS_OBJECTS"
+        && debar/target/release/debar comparison-report --image debar.image --objects "$HARNESS_OBJECTS"
         $( [ "$HARNESS_MATCHING" = every ] && echo --every-match ) $HARNESS_SCAN_OPTIONS
         "$HARNESS_INPUT" "$HARNESS_REPORT"
 

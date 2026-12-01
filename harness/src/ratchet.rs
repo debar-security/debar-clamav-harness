@@ -5,8 +5,8 @@ use std::io::BufRead;
 use harness_report::Sha256;
 use serde_json::{Map, Value};
 
-use crate::difference::{DetectionClass, Difference, DifferenceKind};
-use crate::proof::{AddedDetection, Proof, Proofs, Unconfirmed};
+use crate::difference::{DetectionClass, Difference, DifferenceKind, ObjectPath};
+use crate::proof::{AddedDetection, Confirmation, Proof, Proofs, Unconfirmed};
 
 const INPUT_FIELD: &str = "input";
 const KIND_FIELD: &str = "kind";
@@ -15,14 +15,18 @@ const CAUSE_FIELD: &str = "cause";
 const DECISION_FIELD: &str = "decision";
 const EVIDENCE_FIELD: &str = "evidence";
 const OBJECT_ONLY_IN_DEBAR: &str = "object_only_in_debar";
-const DETECTION_ONLY_IN_DEBAR: &str = "detection_only_in_debar";
+const DETECTIONS_ONLY_IN_DEBAR: [&str; 3] = [
+    "detection_only_in_debar",
+    "detection_not_reported_by_reference",
+    "detection_of_another_class",
+];
 
 #[derive(Debug, Default)]
 pub struct KnownDifferences(DifferenceList<Option<String>>);
 
 #[derive(Debug, Default)]
 pub struct Additions {
-    objects: DifferenceList<String>,
+    admitted_kinds: DifferenceList<String>,
     decided_detections: DifferenceList<Decision>,
 }
 
@@ -76,6 +80,7 @@ pub struct FailingAddition {
 #[derive(Debug, PartialEq, Eq)]
 pub enum AdditionFailure {
     NotConfirmed(Unconfirmed),
+    NotUnderAnAdmittedKind,
     NotListed,
     NoPassingDetectionOfItsClass,
 }
@@ -88,9 +93,7 @@ pub struct PassingAddition {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PassingGround {
-    ConfirmedByReference {
-        object: Sha256,
-    },
+    ConfirmedByReference(Confirmation),
     Decided(Decision),
     Cause(String),
     FollowsFrom {
@@ -138,22 +141,31 @@ fn judge_additions(
 ) -> AdditionsJudgement {
     let mut judgement = AdditionsJudgement::default();
     let mut objects = Vec::new();
-    let mut unconfirmed = Vec::new();
+    let mut detections = Vec::new();
     let mut verdicts = Vec::new();
     for difference in added {
         match (&difference.kind, AddedDetection::of(&difference)) {
             (DifferenceKind::ObjectOnlyInDebar { .. }, _) => objects.push(difference),
-            (_, Some(detection)) => match proofs.of(&detection) {
-                Proof::Confirmed { object } => judgement.passing.push(PassingAddition {
-                    difference,
-                    ground: PassingGround::ConfirmedByReference { object },
-                }),
-                Proof::NotConfirmed(reason) => unconfirmed.push((difference, reason)),
-            },
+            (_, Some(detection)) => detections.push((difference, detection)),
             _ => verdicts.push(difference),
         }
     }
-    let objects = additions.objects.sort(inputs_compared, objects);
+    let objects = additions.admitted_kinds.sort(inputs_compared, objects);
+    let admitted: Vec<(Sha256, ObjectPath)> = objects
+        .covered
+        .iter()
+        .filter_map(|(difference, _)| match &difference.kind {
+            DifferenceKind::ObjectOnlyInDebar { debar_path, .. } => {
+                Some((difference.input, debar_path.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    let under_admitted_kind = |detection: &AddedDetection| {
+        admitted.iter().any(|(input, debar_path)| {
+            *input == detection.input && detection.debar_path.is_within(debar_path)
+        })
+    };
     judgement
         .passing
         .extend(
@@ -174,38 +186,14 @@ fn judge_additions(
                 failure: AdditionFailure::NotListed,
             }),
     );
-    let mut reasons = unconfirmed;
-    let decided = additions.decided_detections.sort(
+    let decided = judge_detections(
+        additions,
+        proofs,
         inputs_compared,
-        reasons
-            .iter()
-            .map(|(difference, _)| difference.clone())
-            .collect(),
+        detections,
+        &under_admitted_kind,
+        &mut judgement,
     );
-    judgement
-        .passing
-        .extend(
-            decided
-                .covered
-                .into_iter()
-                .map(|(difference, decision)| PassingAddition {
-                    difference,
-                    ground: PassingGround::Decided(decision),
-                }),
-        );
-    for difference in decided.uncovered {
-        let position = reasons
-            .iter()
-            .position(|(unconfirmed, _)| *unconfirmed == difference);
-        let reason = match position {
-            Some(position) => reasons.remove(position).1,
-            None => Unconfirmed::NoProofScan,
-        };
-        judgement.failing.push(FailingAddition {
-            difference,
-            failure: AdditionFailure::NotConfirmed(reason),
-        });
-    }
     for verdict in verdicts {
         match verdict_ground(&verdict, &judgement.passing) {
             Some(ground) => judgement.passing.push(PassingAddition {
@@ -219,11 +207,71 @@ fn judge_additions(
         }
     }
     judgement.no_longer_occurring = objects.no_longer_occurring;
-    judgement
-        .no_longer_occurring
-        .extend(decided.no_longer_occurring);
+    judgement.no_longer_occurring.extend(decided);
     judgement.rules_not_used = objects.rules_not_used;
     judgement
+}
+
+fn judge_detections(
+    additions: &Additions,
+    proofs: &Proofs,
+    inputs_compared: &BTreeSet<Sha256>,
+    detections: Vec<(Difference, AddedDetection)>,
+    under_admitted_kind: &dyn Fn(&AddedDetection) -> bool,
+    judgement: &mut AdditionsJudgement,
+) -> Vec<Difference> {
+    let mut unconfirmed = Vec::new();
+    for (difference, detection) in detections {
+        match proofs.of(&detection) {
+            Proof::Confirmed(confirmation @ Confirmation::InWholeInput { .. }) => {
+                judgement.passing.push(PassingAddition {
+                    difference,
+                    ground: PassingGround::ConfirmedByReference(confirmation),
+                });
+            }
+            Proof::Confirmed(confirmation @ Confirmation::ExtractedAndScanned { .. }) => {
+                if under_admitted_kind(&detection) {
+                    judgement.passing.push(PassingAddition {
+                        difference,
+                        ground: PassingGround::ConfirmedByReference(confirmation),
+                    });
+                } else {
+                    judgement.failing.push(FailingAddition {
+                        difference,
+                        failure: AdditionFailure::NotUnderAnAdmittedKind,
+                    });
+                }
+            }
+            Proof::NotConfirmed(reason) => unconfirmed.push((difference, detection, reason)),
+        }
+    }
+    let decided = additions.decided_detections.sort(
+        inputs_compared,
+        unconfirmed
+            .iter()
+            .map(|(difference, _, _)| difference.clone())
+            .collect(),
+    );
+    let mut decisions: Vec<(Difference, Decision)> = decided.covered;
+    for (difference, detection, reason) in unconfirmed {
+        let decision = decisions
+            .iter()
+            .position(|(decided, _)| *decided == difference)
+            .map(|position| decisions.remove(position).1);
+        match decision {
+            Some(decision) if under_admitted_kind(&detection) => {
+                judgement.passing.push(PassingAddition {
+                    difference,
+                    ground: PassingGround::Decided(decision),
+                });
+            }
+            Some(_) | None => judgement.failing.push(FailingAddition {
+                difference,
+                failure: AdditionFailure::NotConfirmed(reason),
+            }),
+        }
+    }
+    decided.no_longer_occurring
 }
 
 fn verdict_ground(verdict: &Difference, passing: &[PassingAddition]) -> Option<PassingGround> {
@@ -231,20 +279,14 @@ fn verdict_ground(verdict: &Difference, passing: &[PassingAddition]) -> Option<P
         return None;
     };
     let class = DetectionClass::reported_by(*debar)?;
-    passing
-        .iter()
-        .find_map(|addition| match &addition.difference.kind {
-            DifferenceKind::DetectionOnlyInDebar { signature, .. }
-                if addition.difference.input == verdict.input
-                    && DetectionClass::of(signature) == class =>
-            {
-                Some(PassingGround::FollowsFrom {
-                    signature: signature.clone(),
-                    ground: Box::new(addition.ground.clone()),
-                })
-            }
-            _ => None,
-        })
+    passing.iter().find_map(|addition| {
+        let detection = AddedDetection::of(&addition.difference)?;
+        (detection.input == verdict.input && DetectionClass::of(&detection.signature) == class)
+            .then(|| PassingGround::FollowsFrom {
+                signature: detection.signature,
+                ground: Box::new(addition.ground.clone()),
+            })
+    })
 }
 
 impl Judgement {
@@ -258,6 +300,16 @@ impl KnownDifferences {
     pub fn read(input: impl BufRead) -> Result<Self, DifferenceListError> {
         let mut list = DifferenceList::default();
         for (line, mut fields) in read_lines(input)? {
+            if fields
+                .get(KIND_FIELD)
+                .and_then(Value::as_str)
+                .is_some_and(DifferenceKind::is_addition_by_kind)
+            {
+                return Err(malformed(
+                    line,
+                    "an addition is never a known difference: it passes only by its proof, by an admitted kind of object only Debar reached, or by a person's decision in the additions",
+                ));
+            }
             let gap = match fields.remove(GAP_FIELD) {
                 None => None,
                 Some(Value::String(gap)) => Some(gap),
@@ -293,19 +345,19 @@ impl Additions {
                     let cause = sentence(&mut fields, CAUSE_FIELD).ok_or_else(|| {
                         malformed(
                             line,
-                            "every object only Debar reached is listed with its cause, as a sentence of text",
+                            "every admitted kind of object only Debar reached names its cause, as a sentence of text",
                         )
                     })?;
-                    additions.objects.add(line, fields, cause)?;
+                    additions.admitted_kinds.add(line, fields, cause)?;
                 }
-                Some(DETECTION_ONLY_IN_DEBAR) => {
+                Some(kind) if DETECTIONS_ONLY_IN_DEBAR.contains(&kind) => {
                     let decision = decision(line, &mut fields)?;
                     additions.decided_detections.add(line, fields, decision)?;
                 }
                 _ => {
                     return Err(malformed(
                         line,
-                        "the additions list objects only Debar reached, with their cause, and a person's decisions on detections only Debar makes; nothing else",
+                        "the additions admit kinds of object only Debar reached, with their cause, and hold a person's decisions on detections only Debar makes; nothing else",
                     ));
                 }
             }
@@ -315,14 +367,14 @@ impl Additions {
 
     #[must_use]
     pub fn len(&self) -> usize {
-        self.objects
+        self.admitted_kinds
             .len()
             .saturating_add(self.decided_detections.len())
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.objects.is_empty() && self.decided_detections.is_empty()
+        self.admitted_kinds.is_empty() && self.decided_detections.is_empty()
     }
 }
 
@@ -330,7 +382,7 @@ fn decision(line: usize, fields: &mut Map<String, Value>) -> Result<Decision, Di
     if fields.contains_key(CAUSE_FIELD) {
         return Err(malformed(
             line,
-            "a cause never passes a detection only Debar makes: the reference confirms it, or a person decides on one occurrence with its evidence",
+            "a cause never passes a detection only Debar makes: it is proved, or a person decides on that one detection, under an admitted kind, with its evidence",
         ));
     }
     if !fields.contains_key(INPUT_FIELD) {

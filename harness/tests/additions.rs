@@ -2,13 +2,14 @@
 
 use std::collections::BTreeSet;
 
+use harness::comparison::compare_first_match;
 use harness::difference::{Difference, DifferenceKind, ObjectPath};
-use harness::proof::{AddedDetection, Proof, Proofs, Unconfirmed};
+use harness::proof::{AddedDetection, Confirmation, Proof, Proofs, Unconfirmed};
 use harness::ratchet::{
     AdditionFailure, Additions, Decision, DifferenceListError, FailingAddition, KnownDifferences,
     PassingAddition, PassingGround, judge,
 };
-use harness_report::{Sha256, Verdict};
+use harness_report::{DatabaseVersion, Object, ObjectId, Report, Scanner, Sha256, Verdict};
 
 fn sha(fill: u8) -> Sha256 {
     Sha256::from_digest([fill; 32])
@@ -23,6 +24,7 @@ fn added_detection(input: u8, signature: &str) -> Difference {
         input: sha(input),
         kind: DifferenceKind::DetectionOnlyInDebar {
             path: ObjectPath(vec![]),
+            debar_path: ObjectPath(vec![]),
             signature: signature.to_owned(),
         },
     }
@@ -48,7 +50,7 @@ fn verdicts(input: u8, reference: Verdict, debar: Verdict) -> Difference {
 fn detection(input: u8, signature: &str) -> AddedDetection {
     AddedDetection {
         input: sha(input),
-        path: ObjectPath(vec![]),
+        debar_path: ObjectPath(vec![]),
         signature: signature.to_owned(),
     }
 }
@@ -59,9 +61,9 @@ fn confirmed(detections: &[(u8, &str)]) -> Proofs {
         .map(|(input, signature)| {
             (
                 detection(*input, signature),
-                Proof::Confirmed {
+                Proof::Confirmed(Confirmation::InWholeInput {
                     object: sha(*input),
-                },
+                }),
             )
         })
         .collect()
@@ -69,10 +71,6 @@ fn confirmed(detections: &[(u8, &str)]) -> Proofs {
 
 fn additions(lines: &str) -> Additions {
     Additions::read(lines.as_bytes()).unwrap()
-}
-
-fn known(lines: &str) -> KnownDifferences {
-    KnownDifferences::read(lines.as_bytes()).unwrap()
 }
 
 fn failing(difference: Difference, failure: AdditionFailure) -> FailingAddition {
@@ -85,7 +83,7 @@ fn failing(difference: Difference, failure: AdditionFailure) -> FailingAddition 
 fn decided_line(difference: &Difference) -> String {
     let line = serde_json::to_string(difference).unwrap();
     format!(
-        r#"{},"decision":"Kept by a person on 2026-12-01","evidence":"The reference reports it on the page saved alone with every limit raised"}}"#,
+        r#"{},"decision":"Kept by a person on 2026-12-01","evidence":"No independent extractor reads this entry"}}"#,
         line.strip_suffix('}').unwrap()
     )
 }
@@ -128,7 +126,9 @@ fn a_detection_only_debar_makes_passes_when_the_reference_makes_it_on_the_same_o
         judgement.additions.passing,
         [PassingAddition {
             difference: added_detection(1, "Html.Big"),
-            ground: PassingGround::ConfirmedByReference { object: sha(1) },
+            ground: PassingGround::ConfirmedByReference(Confirmation::InWholeInput {
+                object: sha(1),
+            }),
         }]
     );
     assert!(!judgement.fails());
@@ -137,7 +137,7 @@ fn a_detection_only_debar_makes_passes_when_the_reference_makes_it_on_the_same_o
 #[test]
 fn a_detection_the_reference_does_not_make_on_the_same_object_fails_with_what_the_reference_reported()
  {
-    let not_reported = Unconfirmed::NotReportedByReference {
+    let not_reported = Unconfirmed::NotReportedInWholeInput {
         object: sha(1),
         reported: BTreeSet::from(["Html.Other".to_owned()]),
     };
@@ -176,6 +176,8 @@ fn a_listed_cause_never_passes_a_detection_only_debar_makes() {
     for line in [
         r#"{"kind":"detection_only_in_debar","signature":"Html.Big","cause":"The reference does not normalise pages over 40 MiB"}"#,
         r#"{"kind":"detection_only_in_debar","decision":"Kept","evidence":"Seen"}"#,
+        r#"{"kind":"detection_not_reported_by_reference","signature":"Html.Big","cause":"A defect"}"#,
+        r#"{"kind":"detection_of_another_class","cause":"A defect"}"#,
         with_input_and_cause.as_str(),
     ] {
         assert!(
@@ -189,8 +191,13 @@ fn a_listed_cause_never_passes_a_detection_only_debar_makes() {
 }
 
 #[test]
-fn a_persons_decision_with_its_evidence_passes_one_unconfirmed_detection_on_the_input_it_names() {
-    let listed = additions(&decided_line(&added_detection(1, "Html.Big")));
+fn a_persons_decision_passes_one_unconfirmed_detection_under_an_admitted_kind_of_object_only_debar_reached()
+ {
+    let listed = additions(&format!(
+        "{}\n{}",
+        zip64_admission(),
+        decided_line(&added_below(1, 7, "Html.Big"))
+    ));
 
     let judgement = judge(
         &KnownDifferences::default(),
@@ -198,38 +205,232 @@ fn a_persons_decision_with_its_evidence_passes_one_unconfirmed_detection_on_the_
         &Proofs::default(),
         &inputs(&[1, 2]),
         vec![
-            added_detection(1, "Html.Big"),
-            added_detection(1, "Html.Big"),
-            added_detection(2, "Html.Big"),
+            zip64_entry(1, 7),
+            added_below(1, 7, "Html.Big"),
+            added_below(1, 7, "Html.Big"),
+            zip64_entry(2, 7),
+            added_below(2, 7, "Html.Big"),
         ],
     );
 
-    assert_eq!(
-        judgement.additions.passing,
-        [PassingAddition {
-            difference: added_detection(1, "Html.Big"),
-            ground: PassingGround::Decided(Decision {
-                decision: "Kept by a person on 2026-12-01".to_owned(),
-                evidence:
-                    "The reference reports it on the page saved alone with every limit raised"
-                        .to_owned(),
-            }),
-        }]
-    );
+    assert!(judgement.additions.passing.contains(&PassingAddition {
+        difference: added_below(1, 7, "Html.Big"),
+        ground: PassingGround::Decided(Decision {
+            decision: "Kept by a person on 2026-12-01".to_owned(),
+            evidence: "No independent extractor reads this entry".to_owned(),
+        }),
+    }));
     assert_eq!(
         judgement.additions.failing,
         [
             failing(
-                added_detection(1, "Html.Big"),
+                added_below(1, 7, "Html.Big"),
                 AdditionFailure::NotConfirmed(Unconfirmed::NoProofScan)
             ),
             failing(
-                added_detection(2, "Html.Big"),
+                added_below(2, 7, "Html.Big"),
                 AdditionFailure::NotConfirmed(Unconfirmed::NoProofScan)
             ),
         ]
     );
     assert!(judgement.fails());
+}
+
+#[test]
+fn a_persons_decision_never_passes_a_detection_on_an_object_the_reference_reaches() {
+    let listed = additions(&decided_line(&added_detection(1, "Html.Big")));
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &listed,
+        &Proofs::default(),
+        &inputs(&[1]),
+        vec![added_detection(1, "Html.Big")],
+    );
+
+    assert_eq!(
+        judgement.additions.failing,
+        [failing(
+            added_detection(1, "Html.Big"),
+            AdditionFailure::NotConfirmed(Unconfirmed::NoProofScan)
+        )]
+    );
+    assert!(judgement.fails());
+}
+
+#[test]
+fn a_detection_proved_by_independent_extraction_passes_only_under_an_admitted_kind_of_object_only_debar_reached()
+ {
+    let proved_alone: Proofs = [(
+        AddedDetection {
+            input: sha(1),
+            debar_path: ObjectPath(vec![sha(7)]),
+            signature: "Html.Big".to_owned(),
+        },
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: sha(7),
+            scanned_in: sha(7),
+        }),
+    )]
+    .into_iter()
+    .collect();
+    let differences = vec![zip64_entry(1, 7), added_below(1, 7, "Html.Big")];
+
+    let admitted = judge(
+        &KnownDifferences::default(),
+        &additions(&zip64_admission()),
+        &proved_alone,
+        &inputs(&[1]),
+        differences.clone(),
+    );
+    let not_admitted = judge(
+        &KnownDifferences::default(),
+        &Additions::default(),
+        &proved_alone,
+        &inputs(&[1]),
+        differences,
+    );
+
+    assert!(!admitted.fails());
+    assert!(not_admitted.additions.failing.contains(&failing(
+        added_below(1, 7, "Html.Big"),
+        AdditionFailure::NotUnderAnAdmittedKind
+    )));
+    assert!(not_admitted.fails());
+}
+
+fn added_below(input: u8, object: u8, signature: &str) -> Difference {
+    Difference {
+        input: sha(input),
+        kind: DifferenceKind::DetectionOnlyInDebar {
+            path: ObjectPath(vec![sha(object)]),
+            debar_path: ObjectPath(vec![sha(object)]),
+            signature: signature.to_owned(),
+        },
+    }
+}
+
+fn zip64_entry(input: u8, object: u8) -> Difference {
+    Difference {
+        input: sha(input),
+        kind: DifferenceKind::ObjectOnlyInDebar {
+            path: ObjectPath(vec![sha(object)]),
+            debar_path: ObjectPath(vec![sha(object)]),
+            file_type: Some("CL_TYPE_HTML".to_owned()),
+            detections: vec!["Html.Big".to_owned()],
+        },
+    }
+}
+
+fn zip64_admission() -> String {
+    format!(r#"{{"kind":"object_only_in_debar","type":"CL_TYPE_HTML",{ZIP64_CAUSE}}}"#)
+}
+
+fn first_match_report(names_by_object: &[(u8, Option<u64>, &[&str])]) -> Report {
+    let objects = names_by_object
+        .iter()
+        .zip(0..)
+        .map(|((content, parent, names), id)| Object {
+            id: ObjectId(id),
+            parent: parent.map(ObjectId),
+            depth: u32::from(parent.is_some()),
+            file_type: Some("CL_TYPE_ZIP".to_owned()),
+            size: 1,
+            sha256: sha(*content),
+            detections: names.iter().map(|name| (*name).to_owned()).collect(),
+        })
+        .collect();
+    Report::from_parts(
+        Scanner {
+            name: "test".to_owned(),
+            version: "0".to_owned(),
+            databases: vec![DatabaseVersion {
+                name: "daily".to_owned(),
+                version: 1,
+            }],
+        },
+        Verdict::StrongIndicator,
+        objects,
+    )
+    .unwrap()
+}
+
+#[test]
+fn with_first_match_a_detection_the_reference_never_reports_fails_unless_proved_whatever_the_known_differences_say()
+ {
+    let reference = first_match_report(&[(1, None, &["Real.A"])]);
+    let debar = first_match_report(&[(1, None, &["Evil.FalsePositive"])]);
+    let differences = compare_first_match(&reference, &reference, &debar).unwrap();
+    let rule_line =
+        r#"{"kind":"detection_not_reported_by_reference","gap":"Debar names another signature"}"#;
+
+    let refused = KnownDifferences::read(rule_line.as_bytes());
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &Additions::default(),
+        &Proofs::default(),
+        &inputs(&[1]),
+        differences,
+    );
+
+    assert!(matches!(
+        refused,
+        Err(DifferenceListError::Malformed { line: 1, .. })
+    ));
+    assert_eq!(judgement.known, Vec::<Difference>::new());
+    assert_eq!(
+        judgement.additions.failing,
+        [failing(
+            Difference {
+                input: sha(1),
+                kind: DifferenceKind::DetectionNotReportedByReference {
+                    debar_path: ObjectPath(vec![]),
+                    signature: "Evil.FalsePositive".to_owned(),
+                },
+            },
+            AdditionFailure::NotConfirmed(Unconfirmed::NoProofScan)
+        )]
+    );
+    assert!(judgement.fails());
+}
+
+#[test]
+fn the_known_differences_refuse_every_kind_of_addition() {
+    for line in [
+        r#"{"kind":"detection_only_in_debar"}"#,
+        r#"{"kind":"object_only_in_debar"}"#,
+        r#"{"kind":"detection_not_reported_by_reference"}"#,
+        r#"{"kind":"detection_of_another_class","gap":"a class"}"#,
+    ] {
+        assert!(
+            matches!(
+                KnownDifferences::read(line.as_bytes()),
+                Err(DifferenceListError::Malformed { line: 1, .. })
+            ),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn with_first_match_a_detection_of_another_class_passes_when_the_whole_input_run_confirms_it() {
+    let another_class = Difference {
+        input: sha(1),
+        kind: DifferenceKind::DetectionOfAnotherClass {
+            debar_path: ObjectPath(vec![]),
+            signature: "PUA.Win.Tool.Packed-1".to_owned(),
+        },
+    };
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &Additions::default(),
+        &confirmed(&[(1, "PUA.Win.Tool.Packed-1")]),
+        &inputs(&[1]),
+        vec![another_class],
+    );
+
+    assert!(!judgement.fails());
 }
 
 #[test]
@@ -300,21 +501,6 @@ fn the_additions_list_only_objects_debar_reached_and_decisions_on_its_detections
             "{line}"
         );
     }
-}
-
-#[test]
-fn a_known_difference_cannot_stand_for_an_addition() {
-    let judgement = judge(
-        &known(r#"{"kind":"detection_only_in_debar"}"#),
-        &Additions::default(),
-        &Proofs::default(),
-        &inputs(&[1]),
-        vec![added_detection(1, "Html.Big")],
-    );
-
-    assert_eq!(judgement.known, Vec::<Difference>::new());
-    assert_eq!(judgement.additions.failing.len(), 1);
-    assert!(judgement.fails());
 }
 
 #[test]
@@ -400,7 +586,9 @@ fn a_stronger_verdict_passes_when_it_follows_from_a_confirmed_detection_of_its_c
         difference: verdicts(1, Verdict::NothingFound, Verdict::StrongIndicator),
         ground: PassingGround::FollowsFrom {
             signature: "Html.Big".to_owned(),
-            ground: Box::new(PassingGround::ConfirmedByReference { object: sha(1) }),
+            ground: Box::new(PassingGround::ConfirmedByReference(
+                Confirmation::InWholeInput { object: sha(1) },
+            )),
         },
     }));
     assert!(!judgement.fails());
@@ -474,6 +662,7 @@ fn object_only_in(side_debar: bool, input: u8, file_type: &str) -> Difference {
         input: sha(input),
         kind: if side_debar {
             DifferenceKind::ObjectOnlyInDebar {
+                debar_path: path.clone(),
                 path,
                 file_type,
                 detections: vec![],
@@ -560,21 +749,6 @@ fn every_line_for_an_object_only_debar_reached_names_its_cause_as_a_sentence() {
             "{line}"
         );
     }
-}
-
-#[test]
-fn a_known_difference_cannot_stand_for_an_object_only_debar_reached() {
-    let judgement = judge(
-        &known(r#"{"kind":"object_only_in_debar"}"#),
-        &Additions::default(),
-        &Proofs::default(),
-        &inputs(&[1]),
-        vec![object_only_in(true, 1, "CL_TYPE_TEXT_ASCII")],
-    );
-
-    assert_eq!(judgement.known, Vec::<Difference>::new());
-    assert_eq!(judgement.additions.failing.len(), 1);
-    assert!(judgement.fails());
 }
 
 #[test]

@@ -109,7 +109,7 @@ fn print_additions(
     if !additions.failing.is_empty() {
         writeln!(
             output,
-            "Additions that fail: detections only Debar makes that the reference does not confirm, objects only Debar reached whose kind is not listed, and stronger verdicts no passing detection explains. Each fails the run: fix Debar; list a kind of object with its cause once a person has reviewed it; a detection passes only when the reference makes it on the same object alone with every limit raised, or by a person's decision on that one occurrence, recorded with its evidence."
+            "Additions that fail: detections only Debar makes that are not proved, objects only Debar reached whose kind is not admitted, and stronger verdicts no passing detection explains. Each fails the run: fix Debar. A detection passes when the reference makes it on the same content in its own run over the whole input with its limits raised; or, under an admitted kind of object only Debar reached, when an independent extractor finds the object in the input and the reference makes it on that object with no ancestor trusted; or, under an admitted kind, by a person's decision on that one detection, recorded with its evidence."
         )?;
         for addition in &additions.failing {
             print_difference(output, names, &addition.difference)?;
@@ -147,10 +147,13 @@ fn print_additions(
 fn failure_text(failure: &AdditionFailure) -> String {
     match failure {
         AdditionFailure::NotConfirmed(unconfirmed) => {
-            format!("not confirmed by the reference: {unconfirmed}")
+            format!("not proved: {unconfirmed}")
+        }
+        AdditionFailure::NotUnderAnAdmittedKind => {
+            "proved only alone, on an object the reference never reaches, and no admitted kind of object only Debar reached covers it".to_owned()
         }
         AdditionFailure::NotListed => {
-            "no line of the additions lists this kind of object with its cause".to_owned()
+            "no line of the additions admits this kind of object with its cause".to_owned()
         }
         AdditionFailure::NoPassingDetectionOfItsClass => {
             "no passing detection only Debar makes on this input is of the class this verdict reports".to_owned()
@@ -160,15 +163,12 @@ fn failure_text(failure: &AdditionFailure) -> String {
 
 fn ground_text(ground: &PassingGround) -> String {
     match ground {
-        PassingGround::ConfirmedByReference { object } => format!(
-            "the reference makes the same detection scanning the object {} alone with every limit raised",
-            short_hash(object)
-        ),
+        PassingGround::ConfirmedByReference(confirmation) => confirmation.to_string(),
         PassingGround::Decided(decision) => format!(
             "a person's decision: {} Evidence: {}",
             decision.decision, decision.evidence
         ),
-        PassingGround::Cause(cause) => format!("cause: {cause}"),
+        PassingGround::Cause(cause) => format!("admitted kind, cause: {cause}"),
         PassingGround::FollowsFrom { signature, ground } => {
             format!(
                 "follows from {signature}, which passes: {}",

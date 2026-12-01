@@ -40,16 +40,20 @@ object typed and then matched once against the signatures for any type. The obse
 them as they are, and COMMAND finds them in HARNESS_SCAN_OPTIONS.
 
 A detection only Debar makes, an object only Debar reached, or a stronger verdict, is an
-addition, never judged by the known differences. A detection only Debar makes passes only
-when the reference confirms it: harness run scans the object Debar detected it on alone with
-the reference, with every limit the run did not set raised, and the reference must report the
-same signature. The top-level object is the input itself; a deeper one is the file Debar's
-command wrote under HARNESS_OBJECTS, named by its SHA-256. Otherwise it passes only by a
-person's decision on that one occurrence, listed in --additions with its decision and
-evidence. An object only Debar reached passes when --additions lists its kind with its cause,
-and a stronger verdict when a passing detection of its class on the same input explains it.
-harness compare makes no proof scan, so every detection only Debar makes fails there unless
-a person decided on it.
+addition, never judged by the known differences, which refuse every addition kind. A detection
+only Debar makes, with every match or without, passes when the reference makes it under the same
+name on the same content (equal SHA-256) in its own run over the whole input, with every limit the
+run did not set raised. Where that run never reaches the object, it passes only under an admitted
+kind of object only Debar reached (a rule line of --additions with its cause) and only when an
+independent extractor finds the object in the input, link by link, from the deepest object the
+reference reached, using the objects Debar's command wrote under HARNESS_OBJECTS named by their
+SHA-256; no ancestor is trusted by the reference scanning it alone; and the reference makes the
+detection on the object alone or in the nearest ancestor that reaches it, and in every further one
+that does. Otherwise it passes only by a person's decision on that one detection, under an
+admitted kind, listed in --additions with its decision and evidence. An object only Debar reached
+passes when --additions admits its kind with its cause, and a stronger verdict when a passing
+detection of its class on the same input explains it. harness compare makes no proof, so every
+detection only Debar makes fails there unless a person decided on it under an admitted kind.
 
 With --judge clean-inputs every input is known to be clean: the run fails on any detection
 Debar reports for an input that the reference does not report anywhere in it, and on any

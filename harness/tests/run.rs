@@ -243,7 +243,7 @@ fn the_proof_scan_keeps_every_setting_the_job_gave_and_raises_every_other_limit(
             "--max-file-size",
             "0",
             "--max-scan-time",
-            "0",
+            "600000",
             "--max-embedded-pe",
             "9223372036854775807",
             "--max-html-normalize",
@@ -259,13 +259,31 @@ fn the_proof_scan_keeps_every_setting_the_job_gave_and_raises_every_other_limit(
             "--max-icons-pe",
             "4294967295",
             "--pcre-match-limit",
-            "4294967295",
+            "100000000",
             "--pcre-recmatch-limit",
-            "4294967295",
+            "1000000",
             "--pcre-max-file-size",
             "0",
+            "--wall-clock-limit",
+            "900",
+            "--disable-cache",
         ]
     );
+}
+
+#[test]
+fn every_proof_scan_is_bounded_in_time_so_a_raised_limit_cannot_hang_the_run() {
+    let words = ScanOptions::default().raised_for_proof();
+
+    let value_of = |option: &str| {
+        words
+            .iter()
+            .position(|word| word == option)
+            .and_then(|position| words.get(position + 1))
+            .map(String::as_str)
+    };
+    assert_eq!(value_of("--max-scan-time"), Some("600000"));
+    assert_eq!(value_of("--wall-clock-limit"), Some("900"));
 }
 
 #[test]

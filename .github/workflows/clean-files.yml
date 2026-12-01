@@ -32,6 +32,7 @@ jobs:
   choose:
     name: choose the Debar commit to judge
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions: {}
     outputs:
       debar-sha: ${{ steps.commit.outputs.sha }}
@@ -64,6 +65,8 @@ jobs:
     timeout-minutes: 300
     permissions:
       contents: read
+    outputs:
+      outcome: ${{ steps.judgement.outputs.outcome }}
     steps:
       - name: Check out the harness
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,6 +97,7 @@ jobs:
           done
           echo "$(find clean-files -type f | wc -l) clean files" >> "$GITHUB_STEP_SUMMARY"
       - name: Judge Debar's detections on the clean files
+        id: judgement
         run: |
           harness/run-harness run \
             --input clean-files \
@@ -101,6 +105,12 @@ jobs:
             --debar-command "$DEBAR_COMMAND" \
             --work-directory "$GITHUB_WORKSPACE/harness-work" \
             > judgement.txt || status=$?
+          case "${status:-0}" in
+            0) outcome=passed ;;
+            1) outcome=failed ;;
+            *) outcome=error ;;
+          esac
+          echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
           tail -n 200 judgement.txt
           tail -n 1 judgement.txt >> "$GITHUB_STEP_SUMMARY"
           exit "${status:-0}"
@@ -108,7 +118,8 @@ jobs:
           DEBAR_COMMAND: >-
             { test -f debar.image || debar/target/release/debar-compiler --databases "$HARNESS_DATABASES"
             --image debar.image --account debar-account.json; }
-            && debar/target/release/debar comparison-report --image debar.image --every-match
+            && mkdir -p "$HARNESS_OBJECTS"
+            && debar/target/release/debar comparison-report --image debar.image --objects "$HARNESS_OBJECTS" --every-match
             "$HARNESS_INPUT" "$HARNESS_REPORT"
       - name: Keep the judgement's output
         if: always()
@@ -123,6 +134,7 @@ jobs:
     needs: [choose, judge]
     if: always() && needs.choose.outputs.judge == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
       issues: write # opens, comments on and closes the false-positive issue labelled debar
@@ -132,16 +144,21 @@ jobs:
           persist-credentials: false
       - name: Write the judgement
         run: |
-          case "$JUDGEMENT" in
-            success) echo passed ;;
-            failure) echo failed ;;
-            *) echo "The judgement on clean files did not finish ($JUDGEMENT); nothing is judged." >&2; exit 1 ;;
+          case "$JOB_RESULT:$OUTCOME" in
+            success:passed) echo passed ;;
+            failure:failed) echo failed ;;
+            *) echo error ;;
           esac > judgement
           echo "Debar $DEBAR_SHA on clean files, judged by harness $GITHUB_SHA: $(cat judgement)" >> "$GITHUB_STEP_SUMMARY"
         env:
-          JUDGEMENT: ${{ needs.judge.result }}
+          JOB_RESULT: ${{ needs.judge.result }}
+          OUTCOME: ${{ needs.judge.outputs.outcome }}
           DEBAR_SHA: ${{ needs.choose.outputs.debar-sha }}
+      - name: Read the judgement
+        id: judged
+        run: echo "judgement=$(cat judgement)" >> "$GITHUB_OUTPUT"
       - name: Remember the judgement, so later runs skip this commit
+        if: steps.judged.outputs.judgement != 'error'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: judgement
@@ -154,5 +171,5 @@ jobs:
           GH_REPO: ${{ github.repository }}
           DEBAR_SHA: ${{ needs.choose.outputs.debar-sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      - name: Fail when Debar made a detection the reference does not make on a clean file
+      - name: Fail when Debar made a detection the reference does not make on a clean file, or nothing was judged
         run: test "$(cat judgement)" = passed

@@ -20,6 +20,7 @@ env:
 jobs:
   build:
     name: build (${{ matrix.architecture }})
+    timeout-minutes: 60
     strategy:
       matrix:
         include:
@@ -58,13 +59,54 @@ jobs:
             --volume "$RUNNER_TEMP/input:/input:ro" \
             --volume "$RUNNER_TEMP/reports:/reports" \
             "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
-            --max-files 0 --max-scan-size 0 --max-file-size 0 --max-recursion 100 --max-scan-time 0 \
+            --max-files 0 --max-scan-size 0 --max-file-size 0 --max-recursion 100 --max-scan-time 600000 \
             --max-embedded-pe 9223372036854775807 --max-html-normalize 9223372036854775807 \
             --max-html-no-tags 9223372036854775807 --max-script-normalize 9223372036854775807 \
             --max-zip-type-rcg 9223372036854775807 --max-partitions 4294967295 --max-icons-pe 4294967295 \
-            --pcre-match-limit 4294967295 --pcre-recmatch-limit 4294967295 --pcre-max-file-size 0 \
+            --pcre-match-limit 100000000 --pcre-recmatch-limit 1000000 --pcre-max-file-size 0 \
+            --wall-clock-limit 900 --disable-cache \
             /input/eicar.com /reports/eicar-raised.jsonl
           grep --quiet '"detections":\[[^]]*"Eicar-Signature"' "$RUNNER_TEMP/reports/eicar-raised.jsonl"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Probe trust and list the signatures bound to their container, as a proof does
+        run: |
+          size="$(wc -c < "$RUNNER_TEMP/input/eicar.com" | tr -d ' ')"
+          hash="$(sha256sum < "$RUNNER_TEMP/input/eicar.com" | cut -d ' ' -f 1)"
+          printf '%s:%s:Harness.Trust-Probe\n' "$hash" "$size" > "$RUNNER_TEMP/trust-probe.hsb"
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/input:/input:ro" \
+            --volume "$RUNNER_TEMP/reports:/reports" \
+            --volume "$RUNNER_TEMP/trust-probe.hsb:/trust-probe.hsb:ro" \
+            "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" --trust-probe /trust-probe.hsb --disable-cache \
+            /input/eicar.com /reports/eicar-probed.jsonl
+          grep --quiet '"detections":\[[^]]*"Harness.Trust-Probe' "$RUNNER_TEMP/reports/eicar-probed.jsonl"
+          docker run --rm --network none --entrypoint /usr/local/bin/context-bound-signatures \
+            "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" > "$RUNNER_TEMP/context-bound.txt"
+          test -s "$RUNNER_TEMP/context-bound.txt"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Extract a ZIP64 entry and a file attached inside a PDF independently, as a proof does
+        run: |
+          mkdir -p "$RUNNER_TEMP/extract-input" "$RUNNER_TEMP/extracted"
+          chmod 777 "$RUNNER_TEMP/extract-input" "$RUNNER_TEMP/extracted"
+          printf '<html>an entry</html>' > "$RUNNER_TEMP/extract-input/entry.html"
+          python3 -I -c 'import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1], "w") as archive:
+              with archive.open("entry.html", "w", force_zip64=True) as entry:
+                  entry.write(open(sys.argv[2], "rb").read())' \
+            "$RUNNER_TEMP/extract-input/zip64.zip" "$RUNNER_TEMP/extract-input/entry.html"
+          docker run --rm --network none --volume "$RUNNER_TEMP/extract-input:/work" --workdir /work \
+            --entrypoint qpdf "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" --empty --add-attachment entry.html -- attached.pdf
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/extract-input:/input:ro" \
+            --volume "$RUNNER_TEMP/extracted:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            /input/zip64.zip /extracted/zip64 /input/attached.pdf /extracted/pdf
+          entry="$(sha256sum < "$RUNNER_TEMP/extract-input/entry.html" | cut -d ' ' -f 1)"
+          for found in zip64 pdf; do
+            find "$RUNNER_TEMP/extracted/$found" -type f -exec sha256sum {} + | grep --quiet "^$entry "
+          done
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Log in to the GitHub container registry
@@ -79,6 +121,7 @@ jobs:
   publish:
     name: publish the multi-architecture image
     needs: build
+    timeout-minutes: 15
     runs-on: ubuntu-24.04
     permissions:
       packages: write # pushes the multi-architecture index to ghcr.io
