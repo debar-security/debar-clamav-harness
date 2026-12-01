@@ -4,13 +4,14 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use harness::comparison::DifferentInputs;
 use harness::debar_command::{DebarCommand, DebarCommandError};
 use harness::difference::DifferenceKind;
-use harness::inputs::Inputs;
+use harness::inputs::{Inputs, InputsError};
 use harness::matching::Matching;
-use harness::run::compare_reports;
+use harness::run::{RunError, compare_reports};
 use harness::scan_options::{ScanOptions, ScanOptionsError};
-use harness_report::Limit;
+use harness_report::{Limit, Sha256};
 
 struct Scratch(PathBuf);
 
@@ -325,4 +326,44 @@ fn no_scan_option_sets_the_decoded_script_size_or_held_bytes_limit() {
     let set = every_option.limits_set();
     assert!(!set.contains(&Limit::DecodedScriptSize));
     assert!(!set.contains(&Limit::HeldBytes));
+}
+
+#[test]
+fn reports_of_different_inputs_name_the_input_escaped() {
+    let error = RunError::DifferentInputs {
+        name: "evil\u{1b}[2J\nname".to_owned(),
+        error: DifferentInputs {
+            reference: Sha256::from_digest([1; 32]),
+            debar: Sha256::from_digest([2; 32]),
+        },
+    };
+    let message = error.to_string();
+    assert!(message.starts_with(r"evil\u{1b}[2J\nname: "), "{message}");
+    assert!(!message.contains('\u{1b}'), "{message}");
+}
+
+#[test]
+fn a_failing_debar_command_names_its_input_escaped() {
+    use std::os::unix::process::ExitStatusExt as _;
+    let error = DebarCommandError::Failed {
+        input: PathBuf::from("inputs/evil\u{1b}]0;title\u{7}.bin"),
+        status: std::process::ExitStatus::from_raw(256),
+    };
+    let message = error.to_string();
+    assert!(
+        message.contains(r"inputs/evil\u{1b}]0;title\u{7}.bin"),
+        "{message}"
+    );
+    assert!(!message.contains('\u{1b}'), "{message}");
+}
+
+#[test]
+fn an_unreadable_input_is_named_escaped() {
+    let error = InputsError::Unreadable {
+        path: PathBuf::from("inputs/evil\rname"),
+        error: std::io::Error::other("denied"),
+    };
+    let message = error.to_string();
+    assert!(message.contains(r"inputs/evil\rname"), "{message}");
+    assert!(!message.contains('\r'), "{message}");
 }

@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use harness_report::{Limit, Sha256};
 
 use crate::difference::{Difference, short_hash};
+use crate::printable_name::printable;
 use crate::run::Outcome;
 
 pub fn print_outcome(outcome: &Outcome, output: &mut impl Write) -> io::Result<()> {
@@ -116,16 +117,4 @@ fn print_limits_not_judged(outcome: &Outcome, output: &mut impl Write) -> io::Re
         writeln!(output, "  {limit}: {}", names.join(", "))?;
     }
     writeln!(output)
-}
-
-fn printable(untrusted_name: &str) -> String {
-    let mut printed = String::new();
-    for character in untrusted_name.chars() {
-        if character.is_control() {
-            printed.extend(character.escape_default());
-        } else {
-            printed.push(character);
-        }
-    }
-    printed
 }

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
 use crate::matching::{MATCHING_VARIABLE, Matching};
+use crate::printable_name::printable_path;
 use crate::scan_options::{SCAN_OPTIONS_VARIABLE, ScanOptions};
 
 pub const INPUT_VARIABLE: &str = "HARNESS_INPUT";
@@ -65,7 +66,7 @@ impl fmt::Display for DebarCommandError {
             Self::Failed { input, status } => write!(
                 formatter,
                 "the Debar command failed on {} with {status}",
-                input.display()
+                printable_path(input)
             ),
         }
     }

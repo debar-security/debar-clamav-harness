@@ -5,6 +5,7 @@ pub mod difference;
 pub mod inputs;
 pub mod matching;
 pub mod observer;
+mod printable_name;
 pub mod ratchet;
 pub mod run;
 pub mod scan_options;

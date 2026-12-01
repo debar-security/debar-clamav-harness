@@ -14,6 +14,7 @@ use crate::difference::Difference;
 use crate::inputs::{Inputs, InputsError};
 use crate::matching::Matching;
 use crate::observer::{Observer, ObserverError};
+use crate::printable_name::printable;
 use crate::ratchet::{Judgement, KnownDifferences};
 use crate::scan_options::ScanOptions;
 
@@ -308,7 +309,9 @@ impl fmt::Display for RunError {
                     path.display()
                 )
             }
-            Self::DifferentInputs { name, error } => write!(formatter, "{name}: {error}"),
+            Self::DifferentInputs { name, error } => {
+                write!(formatter, "{}: {error}", printable(name))
+            }
         }
     }
 }

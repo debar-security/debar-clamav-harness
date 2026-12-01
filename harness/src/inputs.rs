@@ -3,6 +3,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::printable_name::printable_path;
+
 #[derive(Debug)]
 pub struct Inputs {
     root: PathBuf,
@@ -84,14 +86,14 @@ impl fmt::Display for InputsError {
                 write!(
                     formatter,
                     "cannot read the input {}: {error}",
-                    path.display()
+                    printable_path(path)
                 )
             }
             Self::NoFiles { path } => {
                 write!(
                     formatter,
                     "the input {} holds no file to scan",
-                    path.display()
+                    printable_path(path)
                 )
             }
         }
