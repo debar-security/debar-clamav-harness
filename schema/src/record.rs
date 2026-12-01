@@ -20,10 +20,17 @@ pub(crate) struct Record {
     detections: Vec<String>,
     #[serde(default)]
     verdict: Option<Verdict>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_list")]
     limits: Option<Vec<String>>,
     #[serde(default)]
     scanner: Option<Scanner>,
+}
+
+fn present_list<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::deserialize(deserializer).map(Some)
 }
 
 pub(crate) struct TopLevelFacts {

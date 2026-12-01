@@ -387,3 +387,12 @@ fn limits_are_set_on_a_report_built_from_its_parts() {
     let top_level: serde_json::Value = serde_json::from_slice(&written).unwrap();
     assert_eq!(top_level["limits"], serde_json::json!(["scan-size"]));
 }
+
+#[test]
+fn a_null_limits_field_is_rejected() {
+    let null_limits = with_limits(TOP_LEVEL_ZIP, "null");
+    assert!(matches!(
+        read(&[&null_limits]),
+        Err(ReportError::Malformed { line: 1, .. })
+    ));
+}

@@ -5,8 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use harness::debar_command::{DebarCommand, DebarCommandError};
+use harness::difference::DifferenceKind;
 use harness::inputs::Inputs;
 use harness::matching::Matching;
+use harness::run::compare_reports;
 use harness::scan_options::{ScanOptions, ScanOptionsError};
 use harness_report::Limit;
 
@@ -217,14 +219,83 @@ fn the_limits_a_run_sets_are_those_its_scan_options_give_a_number() {
 }
 
 #[test]
-fn a_limit_switched_off_is_not_set_but_a_recursion_limit_of_zero_is() {
+fn a_limit_switched_off_or_left_at_its_default_by_zero_is_not_set() {
     let scan_options =
         ScanOptions::parse("--max-files 0 --max-scan-size 0 --max-file-size 0 --max-recursion 0")
             .unwrap();
+    assert_eq!(scan_options.limits_set(), BTreeSet::new());
+}
+
+#[test]
+fn a_limit_option_given_twice_is_refused() {
     assert_eq!(
-        scan_options.limits_set(),
-        BTreeSet::from([Limit::Recursion])
+        ScanOptions::parse("--max-files 3 --raw-only --max-files 0"),
+        Err(ScanOptionsError::GivenTwice {
+            option: "--max-files".to_owned()
+        })
     );
+}
+
+#[test]
+fn a_run_compares_each_input_against_the_limits_its_own_scan_options_set() {
+    let scratch = Scratch::new("compare-limits");
+    let reference = scratch.file("reference.jsonl", top_level_line(None).as_bytes());
+    let debar = scratch.file(
+        "debar.jsonl",
+        top_level_line(Some(r#"["files","scan-time"]"#)).as_bytes(),
+    );
+
+    let compared = compare_reports(
+        "input".to_owned(),
+        &reference,
+        None,
+        &debar,
+        &ScanOptions::parse("--max-files 3").unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        compared
+            .differences
+            .into_iter()
+            .map(|difference| difference.kind)
+            .collect::<Vec<_>>(),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::ScanTime
+        }]
+    );
+    assert_eq!(
+        compared.limits_left_to_the_run,
+        BTreeSet::from([Limit::Files])
+    );
+    assert!(compared.debar_said_which_limits_it_reached);
+}
+
+#[test]
+fn a_debar_report_without_limits_is_counted_as_not_saying() {
+    let scratch = Scratch::new("compare-unsaying");
+    let reference = scratch.file("reference.jsonl", top_level_line(None).as_bytes());
+    let debar = scratch.file("debar.jsonl", top_level_line(None).as_bytes());
+
+    let compared = compare_reports(
+        "input".to_owned(),
+        &reference,
+        None,
+        &debar,
+        &ScanOptions::default(),
+    )
+    .unwrap();
+
+    assert!(!compared.debar_said_which_limits_it_reached);
+    assert_eq!(compared.differences, []);
+}
+
+fn top_level_line(limits: Option<&str>) -> String {
+    let limits = limits.map_or_else(String::new, |limits| format!(r#""limits":{limits},"#));
+    format!(
+        r#"{{"schema":1,"id":0,"parent":null,"depth":0,"type":null,"size":1,"sha256":"{}","detections":[],{limits}"verdict":"nothing_found","scanner":{{"name":"test","version":"0","databases":[]}}}}"#,
+        "ab".repeat(32)
+    )
 }
 
 #[test]

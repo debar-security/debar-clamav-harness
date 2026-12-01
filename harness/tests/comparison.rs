@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use harness::comparison::{DifferentInputs, compare, compare_first_match};
+use harness::comparison::{DifferentInputs, compare, compare_first_match, limits_left_to_the_run};
 use harness::difference::{Difference, DifferenceKind, ObjectPath};
 use std::collections::BTreeSet;
 
@@ -598,30 +598,96 @@ fn a_limit_only_debar_reached_is_written_naming_the_limit() {
 }
 
 #[test]
-fn the_vba_module_size_limit_is_no_difference_because_the_reference_cuts_at_the_same_cap_silently()
-{
+fn a_vba_module_size_limit_is_a_difference_like_any_other() {
     let reference = zip_with(vec![]);
     let debar = reaching(zip_with(vec![]), &[Limit::VbaModuleSize]);
-    assert_eq!(kinds(&reference, &debar), []);
-    assert_eq!(first_match_kinds(&reference, &reference, &debar), []);
-}
-
-#[test]
-fn a_detection_lost_at_the_vba_module_size_cut_is_still_a_difference() {
-    let reference = detected_zip(&["Doc.Macro"]);
-    let debar = reaching(detected_zip(&[]), &[Limit::VbaModuleSize]);
     assert_eq!(
         kinds(&reference, &debar),
-        [DifferenceKind::DetectionOnlyInReference {
-            path: path(&[]),
-            signature: "Doc.Macro".to_owned(),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::VbaModuleSize
         }]
     );
 }
 
-fn detected_zip(names: &[&str]) -> Report {
-    report(
-        Verdict::NothingFound,
-        vec![detected(object(0, None, 0, "CL_TYPE_ZIP", 1), names)],
-    )
+#[test]
+fn a_limit_the_reference_alerted_on_is_no_difference() {
+    for (alert, limit) in [
+        ("Heuristics.Limits.Exceeded.MaxScanTime", Limit::ScanTime),
+        ("Heuristics.Limits.Exceeded.MaxScanSize", Limit::ScanSize),
+        ("Heuristics.Limits.Exceeded.MaxFileSize", Limit::FileSize),
+        ("Heuristics.Limits.Exceeded.MaxFiles", Limit::Files),
+        ("Heuristics.Limits.Exceeded.MaxRecursion", Limit::Recursion),
+    ] {
+        let alerted = zip_with(vec![detected(
+            object(1, Some(0), 1, "CL_TYPE_TEXT_ASCII", 2),
+            &[alert],
+        )]);
+        let debar = reaching(alerted.clone(), &[limit]);
+        assert_eq!(kinds(&alerted, &debar), [], "{alert}");
+    }
+}
+
+#[test]
+fn an_alert_on_one_limit_clears_only_that_limit() {
+    let alerted = zip_with(vec![detected(
+        object(1, Some(0), 1, "CL_TYPE_TEXT_ASCII", 2),
+        &["Heuristics.Limits.Exceeded.MaxFiles"],
+    )]);
+    let debar = reaching(alerted.clone(), &[Limit::Files, Limit::Recursion]);
+    assert_eq!(
+        kinds(&alerted, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::Recursion
+        }]
+    );
+}
+
+#[test]
+fn a_mail_limit_alert_clears_no_scan_limit() {
+    let alerted = zip_with(vec![detected(
+        object(1, Some(0), 1, "CL_TYPE_MAIL", 2),
+        &["Heuristics.Limits.Exceeded.EmailHeaders"],
+    )]);
+    let debar = reaching(alerted.clone(), &[Limit::Files]);
+    assert_eq!(
+        kinds(&alerted, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::Files
+        }]
+    );
+}
+
+#[test]
+fn without_every_match_an_alert_the_reference_reported_with_every_match_clears_the_limit() {
+    let stopped = zip_with(vec![]);
+    let alerted = report(
+        Verdict::PotentiallyUnwanted,
+        vec![detected(
+            object(0, None, 0, "CL_TYPE_ZIP", 1),
+            &["Heuristics.Limits.Exceeded.MaxScanSize"],
+        )],
+    );
+    let debar = reaching(zip_with(vec![]), &[Limit::ScanSize]);
+    assert_eq!(first_match_kinds(&stopped, &alerted, &debar), []);
+}
+
+#[test]
+fn a_limit_left_to_the_run_is_one_debar_named_that_the_run_sets_and_the_reference_did_not_name() {
+    let alerted = zip_with(vec![detected(
+        object(1, Some(0), 1, "CL_TYPE_TEXT_ASCII", 2),
+        &["Heuristics.Limits.Exceeded.MaxFiles"],
+    )]);
+    let debar = reaching(
+        alerted.clone(),
+        &[Limit::Files, Limit::FileSize, Limit::ScanTime],
+    );
+    assert_eq!(
+        limits_left_to_the_run(
+            &alerted,
+            None,
+            &debar,
+            &BTreeSet::from([Limit::Files, Limit::FileSize])
+        ),
+        BTreeSet::from([Limit::FileSize])
+    );
 }

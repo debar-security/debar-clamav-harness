@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use harness_report::{Limit, Report, ReportError, Sha256};
 
-use crate::comparison::{DifferentInputs, compare, compare_first_match, every_detection};
+use crate::comparison::{
+    DifferentInputs, compare, compare_first_match, every_detection, limits_left_to_the_run,
+};
 use crate::debar_command::{DebarCommand, DebarCommandError};
 use crate::difference::Difference;
 use crate::inputs::{Inputs, InputsError};
@@ -32,6 +34,8 @@ pub struct ComparedInput {
     pub differences: Vec<Difference>,
     pub reference_detections: BTreeSet<String>,
     pub debar_detections: BTreeSet<String>,
+    pub debar_said_which_limits_it_reached: bool,
+    pub limits_left_to_the_run: BTreeSet<Limit>,
 }
 
 pub struct Outcome {
@@ -138,7 +142,7 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
             reference_report,
             reference_every_match.map(PathBuf::as_path),
             &debar_report,
-            &settings.scan_options.limits_set(),
+            &settings.scan_options,
         )?);
     }
     let mut outcome = judge(&settings.known_differences, compared);
@@ -205,14 +209,16 @@ pub fn compare_reports(
     reference: &Path,
     reference_every_match: Option<&Path>,
     debar: &Path,
-    limits_the_run_sets: &BTreeSet<Limit>,
+    scan_options: &ScanOptions,
 ) -> Result<ComparedInput, RunError> {
     let reference = read_report(reference)?;
+    let reference_every_match = reference_every_match.map(read_report).transpose()?;
     let debar = read_report(debar)?;
-    let compared = match reference_every_match {
-        None => compare(&reference, &debar, limits_the_run_sets),
-        Some(path) => {
-            compare_first_match(&reference, &read_report(path)?, &debar, limits_the_run_sets)
+    let limits_the_run_sets = scan_options.limits_set();
+    let compared = match &reference_every_match {
+        None => compare(&reference, &debar, &limits_the_run_sets),
+        Some(every_match) => {
+            compare_first_match(&reference, every_match, &debar, &limits_the_run_sets)
         }
     };
     let differences = compared.map_err(|error| RunError::DifferentInputs {
@@ -225,6 +231,13 @@ pub fn compare_reports(
         differences,
         reference_detections: every_detection(&reference),
         debar_detections: every_detection(&debar),
+        debar_said_which_limits_it_reached: debar.limits_reached().is_some(),
+        limits_left_to_the_run: limits_left_to_the_run(
+            &reference,
+            reference_every_match.as_ref(),
+            &debar,
+            &limits_the_run_sets,
+        ),
     })
 }
 

@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
-use harness_report::Sha256;
+use harness_report::{Limit, Sha256};
 
 use crate::difference::{Difference, short_hash};
 use crate::run::Outcome;
@@ -36,6 +36,7 @@ pub fn print_outcome(outcome: &Outcome, output: &mut impl Write) -> io::Result<(
         }
         writeln!(output)?;
     }
+    print_limits_not_judged(outcome, output)?;
     if let Some(built) = &outcome.built_inputs {
         writeln!(
             output,
@@ -76,6 +77,43 @@ fn print_section(
             "    {}",
             serde_json::to_string(difference).map_err(io::Error::from)?
         )?;
+    }
+    writeln!(output)
+}
+
+fn print_limits_not_judged(outcome: &Outcome, output: &mut impl Write) -> io::Result<()> {
+    let unsaying = outcome
+        .compared
+        .iter()
+        .filter(|input| !input.debar_said_which_limits_it_reached)
+        .count();
+    if unsaying > 0 {
+        writeln!(
+            output,
+            "{unsaying} of {} Debar reports did not say which limits their scans reached, so they were not judged on limits.",
+            outcome.compared.len()
+        )?;
+        writeln!(output)?;
+    }
+    let mut inputs_by_limit: BTreeMap<Limit, BTreeSet<&str>> = BTreeMap::new();
+    for input in &outcome.compared {
+        for limit in &input.limits_left_to_the_run {
+            inputs_by_limit
+                .entry(*limit)
+                .or_default()
+                .insert(input.name.as_str());
+        }
+    }
+    if inputs_by_limit.is_empty() {
+        return Ok(());
+    }
+    writeln!(
+        output,
+        "Limits Debar reached that this run sets, not judged by limit: the reference may reach them without saying so."
+    )?;
+    for (limit, inputs) in &inputs_by_limit {
+        let names: Vec<&str> = inputs.iter().copied().collect();
+        writeln!(output, "  {limit}: {}", names.join(", "))?;
     }
     writeln!(output)
 }

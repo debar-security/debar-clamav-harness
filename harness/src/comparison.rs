@@ -32,7 +32,10 @@ pub fn compare(
         reference,
         debar,
         Detections::PerObjectSets,
-        limits_the_run_sets,
+        &LimitsNotJudged {
+            named_by_reference: limits_named_by(&[reference]),
+            set_by_the_run: limits_the_run_sets,
+        },
     )
 }
 
@@ -47,7 +50,10 @@ pub fn compare_first_match(
         reference,
         debar,
         Detections::FirstMatchName,
-        limits_the_run_sets,
+        &LimitsNotJudged {
+            named_by_reference: limits_named_by(&[reference, reference_every_match]),
+            set_by_the_run: limits_the_run_sets,
+        },
     )?;
     let input = reference.top_level().sha256;
     let allowed = every_detection(reference_every_match);
@@ -119,7 +125,7 @@ fn compare_with(
     reference: &Report,
     debar: &Report,
     detections: Detections,
-    limits_the_run_sets: &BTreeSet<Limit>,
+    limits_not_judged: &LimitsNotJudged<'_>,
 ) -> Result<Vec<Difference>, DifferentInputs> {
     same_input(reference, debar)?;
     let input = reference.top_level().sha256;
@@ -142,7 +148,11 @@ fn compare_with(
         });
     }
     comparison.kinds.extend(
-        limits_only_debar_reached(reference, debar, limits_the_run_sets)
+        limits_named_by_debar(debar)
+            .filter(|limit| {
+                !limits_not_judged.named_by_reference.contains(limit)
+                    && !limits_not_judged.set_by_the_run.contains(limit)
+            })
             .map(|limit| DifferenceKind::LimitOnlyInDebar { limit }),
     );
     comparison.compare_paired(
@@ -157,24 +167,52 @@ fn compare_with(
         .collect())
 }
 
-const CAPPED_SILENTLY_BY_THE_REFERENCE_AT_DEBARS_DEFAULT: [Limit; 1] = [Limit::VbaModuleSize];
+struct LimitsNotJudged<'run> {
+    named_by_reference: BTreeSet<Limit>,
+    set_by_the_run: &'run BTreeSet<Limit>,
+}
 
-fn limits_only_debar_reached<'report>(
-    reference: &'report Report,
-    debar: &'report Report,
-    limits_the_run_sets: &'report BTreeSet<Limit>,
-) -> impl Iterator<Item = Limit> + 'report {
-    let named_by_reference = reference.limits_reached();
-    debar
-        .limits_reached()
-        .into_iter()
-        .flatten()
-        .copied()
-        .filter(move |limit| {
-            !limits_the_run_sets.contains(limit)
-                && !CAPPED_SILENTLY_BY_THE_REFERENCE_AT_DEBARS_DEFAULT.contains(limit)
-                && !named_by_reference.is_some_and(|named| named.contains(limit))
-        })
+#[must_use]
+pub fn limits_left_to_the_run(
+    reference: &Report,
+    reference_every_match: Option<&Report>,
+    debar: &Report,
+    limits_the_run_sets: &BTreeSet<Limit>,
+) -> BTreeSet<Limit> {
+    let reference_reports: Vec<&Report> = std::iter::once(reference)
+        .chain(reference_every_match)
+        .collect();
+    let named_by_reference = limits_named_by(&reference_reports);
+    limits_named_by_debar(debar)
+        .filter(|limit| limits_the_run_sets.contains(limit) && !named_by_reference.contains(limit))
+        .collect()
+}
+
+fn limits_named_by_debar(debar: &Report) -> impl Iterator<Item = Limit> + '_ {
+    debar.limits_reached().into_iter().flatten().copied()
+}
+
+const LIMIT_ALERTS: [(&str, Limit); 5] = [
+    ("Heuristics.Limits.Exceeded.MaxScanTime", Limit::ScanTime),
+    ("Heuristics.Limits.Exceeded.MaxScanSize", Limit::ScanSize),
+    ("Heuristics.Limits.Exceeded.MaxFileSize", Limit::FileSize),
+    ("Heuristics.Limits.Exceeded.MaxFiles", Limit::Files),
+    ("Heuristics.Limits.Exceeded.MaxRecursion", Limit::Recursion),
+];
+
+fn limits_named_by(reference_reports: &[&Report]) -> BTreeSet<Limit> {
+    let mut named = BTreeSet::new();
+    for report in reference_reports {
+        named.extend(report.limits_reached().into_iter().flatten().copied());
+        let detections = every_detection(report);
+        named.extend(
+            LIMIT_ALERTS
+                .iter()
+                .filter(|(alert, _)| detections.contains(*alert))
+                .map(|(_, limit)| *limit),
+        );
+    }
+    named
 }
 
 type ChildrenByParent<'report> = BTreeMap<ObjectId, Vec<&'report Object>>;

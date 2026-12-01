@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufReader};
@@ -28,11 +27,13 @@ first strong detection, and scans again with it: Debar's detection must be one t
 reference reports for the input with all-match, of a class the reference reported without
 it. The default, every, scans with all-match only, and compares each object's detections as
 a set. harness compare judges a report made without all-match that way when
---reference-every-match names the reference's report of the same input with all-match. With --manifest, the builder's
+--reference-every-match names the reference's report of the same input with all-match. It
+takes no scan options, so it judges every limit Debar's report names as one no run set. With --manifest, the builder's
 manifest of the inputs, it also counts how many inputs each scanner detected under the
 signature the input was built for. --scan-options gives both scanners the same settings, as
 one argument of space-separated words: --max-files N, --max-scan-size N, --max-file-size N
-and --max-recursion N set a limit (0 switches any but the last off), --alert-exceeds-max
+and --max-recursion N set a limit, each at most once (0 switches the first three off and
+leaves the last at its default), --alert-exceeds-max
 reports a limit reached as a detection, and --raw-only scans raw-only: every parser and heuristic off, each
 object typed and then matched once against the signatures for any type. The observer takes
 them as they are, and COMMAND finds them in HARNESS_SCAN_OPTIONS.
@@ -88,7 +89,7 @@ fn perform(task: Task) -> Result<bool, String> {
                 &reference,
                 reference_every_match.as_deref(),
                 &debar,
-                &BTreeSet::new(),
+                &ScanOptions::default(),
             )
             .map_err(|error| error.to_string())?;
             judge(&known, vec![compared])
