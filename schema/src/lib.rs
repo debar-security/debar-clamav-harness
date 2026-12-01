@@ -2,7 +2,7 @@ mod error;
 mod record;
 mod sha256;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{BufRead, Write};
 
@@ -37,6 +37,28 @@ impl fmt::Display for Verdict {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Limit {
+    ScanTime,
+    FileSize,
+    ScanSize,
+    Files,
+    Recursion,
+}
+
+impl fmt::Display for Limit {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::ScanTime => "scan-time",
+            Self::FileSize => "file-size",
+            Self::ScanSize => "scan-size",
+            Self::Files => "files",
+            Self::Recursion => "recursion",
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scanner {
@@ -67,6 +89,7 @@ pub struct Object {
 pub struct Report {
     scanner: Scanner,
     verdict: Verdict,
+    limits_reached: Option<BTreeSet<Limit>>,
     top_level: Object,
     descendants: Vec<Object>,
 }
@@ -84,6 +107,7 @@ impl Report {
         Ok(Self {
             scanner,
             verdict,
+            limits_reached: None,
             top_level,
             descendants,
         })
@@ -91,19 +115,35 @@ impl Report {
 
     pub fn read(input: impl BufRead) -> Result<Self, ReportError> {
         let records = record::read_lines(input)?;
-        let (scanner, verdict) = record::top_level_facts(&records)?;
-        Self::from_parts(
-            scanner,
-            verdict,
+        let facts = record::top_level_facts(&records)?;
+        let report = Self::from_parts(
+            facts.scanner,
+            facts.verdict,
             records
                 .into_iter()
                 .map(record::Record::into_object)
                 .collect(),
-        )
+        )?;
+        Ok(match facts.limits_reached {
+            Some(limits) => report.with_limits_reached(limits),
+            None => report,
+        })
+    }
+
+    #[must_use]
+    pub fn with_limits_reached(mut self, limits: BTreeSet<Limit>) -> Self {
+        self.limits_reached = Some(limits);
+        self
     }
 
     pub fn write(&self, output: impl Write) -> Result<(), ReportError> {
-        record::write_lines(output, &self.scanner, self.verdict, self.objects())
+        record::write_lines(
+            output,
+            &self.scanner,
+            self.verdict,
+            self.limits_reached.as_ref(),
+            self.objects(),
+        )
     }
 
     #[must_use]
@@ -114,6 +154,11 @@ impl Report {
     #[must_use]
     pub fn verdict(&self) -> Verdict {
         self.verdict
+    }
+
+    #[must_use]
+    pub fn limits_reached(&self) -> Option<&BTreeSet<Limit>> {
+        self.limits_reached.as_ref()
     }
 
     #[must_use]

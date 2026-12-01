@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -7,6 +8,7 @@ use harness::debar_command::{DebarCommand, DebarCommandError};
 use harness::inputs::Inputs;
 use harness::matching::Matching;
 use harness::scan_options::{ScanOptions, ScanOptionsError};
+use harness_report::Limit;
 
 struct Scratch(PathBuf);
 
@@ -193,5 +195,34 @@ fn a_raw_only_scan_cannot_be_asked_to_alert_on_limits() {
     assert_eq!(
         ScanOptions::parse("--alert-exceeds-max --raw-only"),
         Err(ScanOptionsError::RawOnlyRaisesNoAlerts)
+    );
+}
+
+#[test]
+fn the_limits_a_run_sets_are_those_its_scan_options_give_a_number() {
+    let scan_options = ScanOptions::parse(
+        "--max-files 3 --max-scan-size 1500000 --max-file-size 2000000 --max-recursion 2 --alert-exceeds-max",
+    )
+    .unwrap();
+    assert_eq!(
+        scan_options.limits_set(),
+        BTreeSet::from([
+            Limit::Files,
+            Limit::ScanSize,
+            Limit::FileSize,
+            Limit::Recursion
+        ])
+    );
+    assert_eq!(ScanOptions::default().limits_set(), BTreeSet::new());
+}
+
+#[test]
+fn a_limit_switched_off_is_not_set_but_a_recursion_limit_of_zero_is() {
+    let scan_options =
+        ScanOptions::parse("--max-files 0 --max-scan-size 0 --max-file-size 0 --max-recursion 0")
+            .unwrap();
+    assert_eq!(
+        scan_options.limits_set(),
+        BTreeSet::from([Limit::Recursion])
     );
 }

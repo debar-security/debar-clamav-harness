@@ -1,13 +1,16 @@
+use std::collections::BTreeSet;
 use std::fmt;
+
+use harness_report::Limit;
 
 pub const SCAN_OPTIONS_VARIABLE: &str = "HARNESS_SCAN_OPTIONS";
 
-const OPTIONS_WITH_A_NUMBER: [&str; 4] = [
-    "--max-files",
-    "--max-scan-size",
-    "--max-file-size",
-    "--max-recursion",
-];
+const OPTIONS_WITH_A_NUMBER: [&str; 4] = [MAX_FILES, MAX_SCAN_SIZE, MAX_FILE_SIZE, MAX_RECURSION];
+const MAX_FILES: &str = "--max-files";
+const MAX_SCAN_SIZE: &str = "--max-scan-size";
+const MAX_FILE_SIZE: &str = "--max-file-size";
+const MAX_RECURSION: &str = "--max-recursion";
+const SWITCHED_OFF: u64 = 0;
 const RAW_ONLY: &str = "--raw-only";
 const ALERT_EXCEEDS_MAX: &str = "--alert-exceeds-max";
 const OPTIONS_ALONE: [&str; 2] = [RAW_ONLY, ALERT_EXCEEDS_MAX];
@@ -57,6 +60,26 @@ impl ScanOptions {
     #[must_use]
     pub fn words(&self) -> &[String] {
         &self.words
+    }
+
+    #[must_use]
+    pub fn limits_set(&self) -> BTreeSet<Limit> {
+        self.words
+            .windows(2)
+            .filter_map(|pair| {
+                let [option, number] = pair else {
+                    return None;
+                };
+                let switched_off = number.parse::<u64>() == Ok(SWITCHED_OFF);
+                match option.as_str() {
+                    MAX_FILES if !switched_off => Some(Limit::Files),
+                    MAX_SCAN_SIZE if !switched_off => Some(Limit::ScanSize),
+                    MAX_FILE_SIZE if !switched_off => Some(Limit::FileSize),
+                    MAX_RECURSION => Some(Limit::Recursion),
+                    _ => None,
+                }
+            })
+            .collect()
     }
 
     #[must_use]

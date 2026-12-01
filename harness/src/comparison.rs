@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use harness_report::{Object, ObjectId, Report, Sha256};
+use harness_report::{Limit, Object, ObjectId, Report, Sha256};
 
 use crate::difference::{Difference, DifferenceKind, ObjectPath};
 
@@ -23,17 +23,32 @@ impl fmt::Display for DifferentInputs {
 
 impl std::error::Error for DifferentInputs {}
 
-pub fn compare(reference: &Report, debar: &Report) -> Result<Vec<Difference>, DifferentInputs> {
-    compare_with(reference, debar, Detections::PerObjectSets)
+pub fn compare(
+    reference: &Report,
+    debar: &Report,
+    limits_the_run_sets: &BTreeSet<Limit>,
+) -> Result<Vec<Difference>, DifferentInputs> {
+    compare_with(
+        reference,
+        debar,
+        Detections::PerObjectSets,
+        limits_the_run_sets,
+    )
 }
 
 pub fn compare_first_match(
     reference: &Report,
     reference_every_match: &Report,
     debar: &Report,
+    limits_the_run_sets: &BTreeSet<Limit>,
 ) -> Result<Vec<Difference>, DifferentInputs> {
     same_input(reference, reference_every_match)?;
-    let mut differences = compare_with(reference, debar, Detections::FirstMatchName)?;
+    let mut differences = compare_with(
+        reference,
+        debar,
+        Detections::FirstMatchName,
+        limits_the_run_sets,
+    )?;
     let input = reference.top_level().sha256;
     let allowed = every_detection(reference_every_match);
     let reference_classes: BTreeSet<DetectionClass> = every_detection(reference)
@@ -104,6 +119,7 @@ fn compare_with(
     reference: &Report,
     debar: &Report,
     detections: Detections,
+    limits_the_run_sets: &BTreeSet<Limit>,
 ) -> Result<Vec<Difference>, DifferentInputs> {
     same_input(reference, debar)?;
     let input = reference.top_level().sha256;
@@ -125,6 +141,10 @@ fn compare_with(
             debar: debar.verdict(),
         });
     }
+    comparison.kinds.extend(
+        limits_only_debar_reached(reference, debar, limits_the_run_sets)
+            .map(|limit| DifferenceKind::LimitOnlyInDebar { limit }),
+    );
     comparison.compare_paired(
         &ObjectPath(Vec::new()),
         reference.top_level(),
@@ -135,6 +155,23 @@ fn compare_with(
         .into_iter()
         .map(|kind| Difference { input, kind })
         .collect())
+}
+
+fn limits_only_debar_reached<'report>(
+    reference: &'report Report,
+    debar: &'report Report,
+    limits_the_run_sets: &'report BTreeSet<Limit>,
+) -> impl Iterator<Item = Limit> + 'report {
+    let named_by_reference = reference.limits_reached();
+    debar
+        .limits_reached()
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(move |limit| {
+            !limits_the_run_sets.contains(limit)
+                && !named_by_reference.is_some_and(|named| named.contains(limit))
+        })
 }
 
 type ChildrenByParent<'report> = BTreeMap<ObjectId, Vec<&'report Object>>;

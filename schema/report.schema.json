@@ -45,6 +45,12 @@
       "description": "What the scan reported for the input as a whole.",
       "enum": ["nothing_found", "trusted", "strong_indicator", "potentially_unwanted"]
     },
+    "limits": {
+      "description": "Each scan limit the scan reached, once, by name: scan-time, file-size, scan-size, files or recursion; empty when it reached none. A report without this field does not say which limits its scan reached.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["scan-time", "file-size", "scan-size", "files", "recursion"] }
+    },
     "scanner": {
       "description": "Which scanner wrote the report, and the databases it had loaded.",
       "type": "object",
@@ -83,6 +89,7 @@
         "sha256": { "$ref": "#/$defs/sha256" },
         "detections": { "$ref": "#/$defs/detections" },
         "verdict": { "$ref": "#/$defs/verdict" },
+        "limits": { "$ref": "#/$defs/limits" },
         "scanner": { "$ref": "#/$defs/scanner" }
       }
     },

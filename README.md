@@ -11,7 +11,7 @@ The comparison harness for [Debar](https://github.com/debar-security/debar) and 
 | `schema/` | The report schema (`report.schema.json`) and the `harness-report` crate that reads and writes it |
 | `harness/` | The `harness` command: `compare` two reports, or `run` both scanners over inputs and compare |
 | `builder/` | The input builder: turns each pattern signature into a file it must match, and proves those files against the reference scanner |
-| `stand-in/` | `debar-stand-in`, which writes a valid report of the top-level object alone, to prove the Debar side until Debar can scan |
+| `stand-in/` | `debar-stand-in`, which writes a valid report of the top-level object alone, naming no limit reached, to prove the Debar side until Debar can scan |
 | `known-differences.jsonl` | The ratchet for the stand-in: every difference already known |
 | `known-differences-first-match.jsonl` | The stand-in's ratchet when both scanners stop at their first strong detection |
 | `debar-known-differences.jsonl` | The ratchet for Debar, which the comparison of Debar judges its fixtures and its inputs built from extended and logical signatures of targets 0 and 4 by |
@@ -89,6 +89,7 @@ A report describes one scanned input in [JSON Lines](https://jsonlines.org/): on
 | `sha256` | The SHA-256 of the object's bytes, lowercase hexadecimal |
 | `detections` | Each signature name reported on the object, once per report, in order |
 | `verdict` | Top-level only: `nothing_found`, `trusted`, `strong_indicator` or `potentially_unwanted` |
+| `limits` | Top-level only, optional: each limit the scan reached, once: `scan-time`, `file-size`, `scan-size`, `files` or `recursion`; `[]` when it reached none. A report without it does not say |
 | `scanner` | Top-level only: `name`, `version`, and `databases`, each with its `name` (file name without extension) and the `version` in its header, sorted by name |
 
 ```json
@@ -96,7 +97,7 @@ A report describes one scanned input in [JSON Lines](https://jsonlines.org/): on
 {"schema":1,"id":1,"parent":0,"depth":1,"type":"CL_TYPE_TEXT_ASCII","size":68,"sha256":"275a021b…","detections":["Eicar-Test-Signature","Eicar-Test-Signature","Eicar-Signature"]}
 ```
 
-The `harness-report` crate reads a report into a type that can only hold a valid one: one top-level object first, unique ids, every parent recorded before its children, every child deeper than its parent, hashes of 64 lowercase hex digits, no unknown fields. Debar writes its reports with the same crate or to the same schema.
+The `harness-report` crate reads a report into a type that can only hold a valid one: one top-level object first, unique ids, every parent recorded before its children, every child deeper than its parent, hashes of 64 lowercase hex digits, each limit named once, no unknown fields. Debar writes its reports with the same crate or to the same schema.
 
 ## What the observer records
 
@@ -107,6 +108,8 @@ The observer loads every database in the pinned image's `/var/lib/clamav` (`main
 - **`CL_SCAN_CALLBACK_ALERT`** attributes each detection to the object it was raised on, taking the exact name from the virus-found callback that libclamav calls just before it, and accepts the alert.
 
 So an object, in the reference's reports, is something libclamav typed. Content it pattern-matches without typing, such as the normalised views of an HTML file, is not an object; a detection raised on such a view is attributed to the nearest object above it. A top-level file libclamav never typed, because it is 5 bytes or less or a limit refused it, has a top-level record with `"type": null`, with its size and hash measured by the observer. A file over the file-size limit with `--alert-exceeds-max` is reported by libclamav with `Heuristics.Limits.Exceeded.MaxFileSize` and no verdict; the observer records that name on the top-level object with the verdict `potentially_unwanted`.
+
+The observer's reports carry no `limits`: the callbacks it registers see a limit reached only as a `Heuristics.Limits.Exceeded.*` alert, with `--alert-exceeds-max`.
 
 **Observer limit.** With all-match on, libclamav reports potentially unwanted detections (names starting `PUA.`, `Heuristics.` or `BC.Heuristics.`) after the whole scan, without the object they were raised on. The observer attributes each one to the deepest object whose last alert it was when that object finished scanning, and otherwise to the top-level object. A wrongly attributed one appears as a detection on one object in the reference and on another in Debar.
 
@@ -124,6 +127,7 @@ The order in which either side reached its children never matters, only their co
 | --- | --- |
 | `databases_differ` | The two scanners loaded different database versions |
 | `verdict_differs` | The verdicts for the whole input differ |
+| `limit_only_in_debar` | Debar's report names a limit its scan reached that the reference's report does not name and the run's scan options do not set |
 | `object_only_in_reference`, `object_only_in_debar` | An object one side reached and the other did not, with its type and detections |
 | `type_differs` | A paired object was typed differently |
 | `depth_differs` | A paired object was reached at another depth |
@@ -132,6 +136,8 @@ The order in which either side reached its children never matters, only their co
 | `detection_only_in_reference`, `detection_only_in_debar` | With all-match: a signature one side reported on a paired object and the other never did |
 | `detection_not_reported_by_reference` | Without all-match: a signature Debar reported that the reference does not report anywhere in the input with all-match |
 | `detection_of_another_class` | Without all-match: a signature Debar reported whose class (potentially unwanted, a name starting `PUA.`, `Heuristics.` or `BC.Heuristics.`, or strong, any other) is not the class of any name the reference reported without all-match |
+
+**Limits are compared from Debar's side.** A scan stopped by a limit can find nothing and agree with the reference on `nothing_found`; `limit_only_in_debar` keeps that stop from passing as agreement. The reference's report names no limit, so a limit Debar names is a difference unless the run sets it with `--scan-options`: the reference then may reach it without saying so, and what it does there is compared through the objects and detections, and with `--alert-exceeds-max` through the `Heuristics.Limits.Exceeded.*` names both report. The scan-time limit is never set by a run, so a Debar scan stopped by its time limit is always a difference. A Debar report without `limits`, from a commit before Debar wrote them, is not compared on them.
 
 **Detections are compared as Debar's parity defines them**: the verdict, and the detections as a set. With all-match, each paired object's detections are compared as a set of names: the order they were reported in and how often one repeats are not compared. Without all-match, each scanner stops at its first strong detection, and which of several genuine names comes first is not compared: Debar's detections may be any the reference reports for the input with all-match, on any object, of a class the reference reported without it. The verdict and every object fact are compared as with all-match.
 

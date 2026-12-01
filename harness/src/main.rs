@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufReader};
@@ -87,6 +88,7 @@ fn perform(task: Task) -> Result<bool, String> {
                 &reference,
                 reference_every_match.as_deref(),
                 &debar,
+                &BTreeSet::new(),
             )
             .map_err(|error| error.to_string())?;
             judge(&known, vec![compared])

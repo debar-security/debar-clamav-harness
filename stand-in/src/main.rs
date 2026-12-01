@@ -1,5 +1,6 @@
 mod databases;
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, BufWriter};
 use std::path::PathBuf;
@@ -59,7 +60,8 @@ fn write_report(arguments: &Arguments) -> Result<(), String> {
         databases,
     };
     let report = Report::from_parts(scanner, Verdict::NothingFound, vec![top_level])
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())?
+        .with_limits_reached(BTreeSet::new());
     let output = File::create(&arguments.report)
         .map_err(|error| format!("cannot create {}: {error}", arguments.report.display()))?;
     report

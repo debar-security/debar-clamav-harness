@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 
-use harness_report::{Report, ReportError, Sha256};
+use harness_report::{Limit, Report, ReportError, Sha256};
 
 use crate::comparison::{DifferentInputs, compare, compare_first_match, every_detection};
 use crate::debar_command::{DebarCommand, DebarCommandError};
@@ -138,6 +138,7 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
             reference_report,
             reference_every_match.map(PathBuf::as_path),
             &debar_report,
+            &settings.scan_options.limits_set(),
         )?);
     }
     let mut outcome = judge(&settings.known_differences, compared);
@@ -204,12 +205,15 @@ pub fn compare_reports(
     reference: &Path,
     reference_every_match: Option<&Path>,
     debar: &Path,
+    limits_the_run_sets: &BTreeSet<Limit>,
 ) -> Result<ComparedInput, RunError> {
     let reference = read_report(reference)?;
     let debar = read_report(debar)?;
     let compared = match reference_every_match {
-        None => compare(&reference, &debar),
-        Some(path) => compare_first_match(&reference, &read_report(path)?, &debar),
+        None => compare(&reference, &debar, limits_the_run_sets),
+        Some(path) => {
+            compare_first_match(&reference, &read_report(path)?, &debar, limits_the_run_sets)
+        }
     };
     let differences = compared.map_err(|error| RunError::DifferentInputs {
         name: name.clone(),

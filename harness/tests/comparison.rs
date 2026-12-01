@@ -2,7 +2,9 @@
 
 use harness::comparison::{DifferentInputs, compare, compare_first_match};
 use harness::difference::{Difference, DifferenceKind, ObjectPath};
-use harness_report::{DatabaseVersion, Object, ObjectId, Report, Scanner, Sha256, Verdict};
+use std::collections::BTreeSet;
+
+use harness_report::{DatabaseVersion, Limit, Object, ObjectId, Report, Scanner, Sha256, Verdict};
 
 fn sha(fill: u8) -> Sha256 {
     Sha256::from_digest([fill; 32])
@@ -47,7 +49,7 @@ fn zip_with(children: Vec<Object>) -> Report {
 }
 
 fn kinds(reference: &Report, debar: &Report) -> Vec<DifferenceKind> {
-    compare(reference, debar)
+    compare(reference, debar, &BTreeSet::new())
         .unwrap()
         .into_iter()
         .map(|difference| {
@@ -291,7 +293,7 @@ fn first_match_kinds(
     reference_every_match: &Report,
     debar: &Report,
 ) -> Vec<DifferenceKind> {
-    compare_first_match(reference, reference_every_match, debar)
+    compare_first_match(reference, reference_every_match, debar, &BTreeSet::new())
         .unwrap()
         .into_iter()
         .map(|difference| difference.kind)
@@ -397,7 +399,7 @@ fn without_every_match_reports_of_another_input_cannot_be_the_allowed_names() {
         vec![object(0, None, 0, "CL_TYPE_ZIP", 9)],
     );
     assert_eq!(
-        compare_first_match(&reference, &other, &reference),
+        compare_first_match(&reference, &other, &reference, &BTreeSet::new()),
         Err(DifferentInputs {
             reference: sha(1),
             debar: sha(9),
@@ -469,7 +471,7 @@ fn reports_of_different_inputs_cannot_be_compared() {
         vec![object(0, None, 0, "CL_TYPE_ZIP", 9)],
     );
     assert_eq!(
-        compare(&reference, &debar),
+        compare(&reference, &debar, &BTreeSet::new()),
         Err(DifferentInputs {
             reference: sha(1),
             debar: sha(9),
@@ -493,6 +495,100 @@ fn a_difference_is_written_as_one_json_object_naming_its_kind() {
             r#"{{"input":"{}","kind":"detection_only_in_reference","path":["{}"],"signature":"Eicar"}}"#,
             sha(1),
             sha(2)
+        )
+    );
+    assert_eq!(
+        serde_json::from_str::<Difference>(&json).unwrap(),
+        difference
+    );
+}
+
+fn reaching(report: Report, limits: &[Limit]) -> Report {
+    report.with_limits_reached(limits.iter().copied().collect())
+}
+
+#[test]
+fn a_limit_only_debar_reached_is_a_difference_even_when_both_found_nothing() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::ScanTime]);
+    assert_eq!(
+        kinds(&reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::ScanTime
+        }]
+    );
+}
+
+#[test]
+fn a_limit_both_reports_name_is_no_difference() {
+    let reference = reaching(zip_with(vec![]), &[Limit::Recursion]);
+    let debar = reaching(zip_with(vec![]), &[Limit::Recursion, Limit::Files]);
+    assert_eq!(
+        kinds(&reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::Files
+        }]
+    );
+}
+
+#[test]
+fn a_debar_report_naming_no_limit_agrees_with_a_reference_report_that_does_not_say() {
+    assert_eq!(
+        kinds(&zip_with(vec![]), &reaching(zip_with(vec![]), &[])),
+        []
+    );
+}
+
+#[test]
+fn a_debar_report_that_does_not_say_which_limits_it_reached_is_not_judged_on_them() {
+    let reference = reaching(zip_with(vec![]), &[Limit::ScanTime]);
+    assert_eq!(kinds(&reference, &zip_with(vec![])), []);
+}
+
+#[test]
+fn a_limit_the_run_sets_is_not_judged_because_the_reference_reaches_it_without_saying() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::FileSize, Limit::ScanTime]);
+    let differences: Vec<DifferenceKind> =
+        compare(&reference, &debar, &BTreeSet::from([Limit::FileSize]))
+            .unwrap()
+            .into_iter()
+            .map(|difference| difference.kind)
+            .collect();
+    assert_eq!(
+        differences,
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::ScanTime
+        }]
+    );
+}
+
+#[test]
+fn without_every_match_a_limit_only_debar_reached_is_a_difference() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::ScanTime]);
+    assert_eq!(
+        first_match_kinds(&reference, &reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::ScanTime
+        }]
+    );
+}
+
+#[test]
+fn a_limit_only_debar_reached_is_written_naming_the_limit() {
+    let difference = Difference {
+        input: sha(1),
+        kind: DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::ScanTime,
+        },
+    };
+    let json = serde_json::to_string(&difference).unwrap();
+    assert_eq!(
+        json,
+        format!(
+            r#"{{"input":"{}","kind":"limit_only_in_debar","limit":"scan-time"}}"#,
+            sha(1)
         )
     );
     assert_eq!(
