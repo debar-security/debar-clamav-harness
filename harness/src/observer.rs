@@ -1,6 +1,7 @@
 use std::fmt;
-use std::fs::{self, File};
+use std::fs;
 use std::io;
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::inputs::Inputs;
 use crate::matching::Matching;
+use crate::no_follow;
 use crate::scan_options::ScanOptions;
 
 pub const PINNED_IMAGE: &str = include_str!("../../observer-image");
@@ -25,7 +27,7 @@ const OBSERVER_TEMPORARY_SPACE: &str = "/tmp:size=4g";
 const OBSERVER_MEMORY: &str = "8g";
 const OBSERVER_PROCESSES: &str = "256";
 const STALL_CHECK_INTERVAL: Duration = Duration::from_millis(200);
-const OBSERVER_ERROR_LOG: &str = "observer-errors.log";
+const OBSERVER_ERROR_LOG_SUFFIX: &str = ".observer-errors.log";
 
 static CONTAINERS_STARTED: AtomicUsize = AtomicUsize::new(0);
 
@@ -224,12 +226,12 @@ impl Observer {
             let borrowed: Vec<&str> = arguments.iter().map(String::as_str).collect();
             return docker(RUN_STEP, &borrowed).map(|_| ());
         };
-        let error_log_path = reports.join(OBSERVER_ERROR_LOG);
+        let error_log_path = observer_error_log(reports);
         let not_started = |error| ObserverError::DockerNotStarted {
             step: RUN_STEP,
             error,
         };
-        let error_log = File::create(&error_log_path).map_err(not_started)?;
+        let error_log = no_follow::create(&error_log_path).map_err(not_started)?;
         let mut command = Command::new("docker");
         command
             .args(arguments)
@@ -255,7 +257,7 @@ impl Observer {
             },
         )
         .map_err(not_started)?;
-        let mut stderr = fs::read(&error_log_path).unwrap_or_else(|unreadable| {
+        let mut stderr = read_error_log(&error_log_path).unwrap_or_else(|unreadable| {
             format!("cannot read the observer's errors: {unreadable}\n").into_bytes()
         });
         let _ = fs::remove_file(&error_log_path);
@@ -282,6 +284,19 @@ impl Observer {
             },
         })
     }
+}
+
+#[must_use]
+pub fn observer_error_log(reports: &Path) -> PathBuf {
+    let mut name = reports.file_name().unwrap_or_default().to_os_string();
+    name.push(OBSERVER_ERROR_LOG_SUFFIX);
+    reports.with_file_name(name)
+}
+
+fn read_error_log(path: &Path) -> io::Result<Vec<u8>> {
+    let mut errors = Vec::new();
+    no_follow::open(path)?.read_to_end(&mut errors)?;
+    Ok(errors)
 }
 
 pub fn run_until_stalled(

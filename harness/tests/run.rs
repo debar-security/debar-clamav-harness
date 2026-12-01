@@ -7,9 +7,12 @@ use std::time::Duration;
 use harness::debar_command::{DebarCommand, DebarCommandError};
 use harness::inputs::Inputs;
 use harness::matching::Matching;
+use harness::no_follow;
 use harness::observer::{
-    RunUntilStalled, observe_until_settled, observer_container_arguments, run_until_stalled,
+    RunUntilStalled, observe_until_settled, observer_container_arguments, observer_error_log,
+    run_until_stalled,
 };
+use harness::run::compare_reports;
 use harness::scan_options::{ScanOptions, ScanOptionsError};
 
 struct Scratch(PathBuf);
@@ -539,4 +542,44 @@ fn the_observer_container_is_named_labelled_and_locked_down_and_runs_as_the_repo
             "observer-image",
         ]
     );
+}
+
+#[test]
+fn a_report_reached_through_a_symbolic_link_is_refused() {
+    let scratch = Scratch::new("linked-report");
+    let report = b"{\"schema\":1}\n";
+    let real = scratch.file("real.jsonl", report);
+    let linked = scratch.0.join("linked.jsonl");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+
+    let compared = compare_reports("linked".to_owned(), &linked, None, &real);
+
+    assert!(
+        matches!(&compared, Err(error) if error.to_string().contains("symbolic link")),
+        "{:?}",
+        compared.err()
+    );
+}
+
+#[test]
+fn a_file_opened_or_created_through_a_symbolic_link_is_refused_and_its_target_is_untouched() {
+    let scratch = Scratch::new("linked-log");
+    let target = scratch.file("elsewhere.txt", b"not the harness's");
+    let linked = scratch.0.join("observer-errors.log");
+    std::os::unix::fs::symlink(&target, &linked).unwrap();
+
+    assert!(no_follow::create(&linked).is_err());
+    assert!(no_follow::open(&linked).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"not the harness's");
+    assert!(no_follow::create(&scratch.0.join("plain.log")).is_ok());
+}
+
+#[test]
+fn the_observer_error_log_lies_outside_the_directory_the_observer_can_write() {
+    let reports = Path::new("/work/run/reference");
+
+    let log = observer_error_log(reports);
+
+    assert!(!log.starts_with(reports), "{}", log.display());
+    assert_eq!(log.parent(), reports.parent());
 }

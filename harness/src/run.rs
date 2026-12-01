@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 
@@ -12,6 +12,7 @@ use crate::debar_command::{DebarCommand, DebarCommandError};
 use crate::difference::Difference;
 use crate::inputs::{Inputs, InputsError};
 use crate::matching::Matching;
+use crate::no_follow;
 use crate::observer::{Observer, ObserverError};
 use crate::ratchet::{Judgement, KnownDifferences};
 use crate::scan_options::ScanOptions;
@@ -312,7 +313,7 @@ fn read_report(path: &Path) -> Result<Report, RunError> {
         path: path.to_owned(),
         error,
     };
-    let file = File::open(path).map_err(|error| failed(ReportError::Io(error)))?;
+    let file = no_follow::open(path).map_err(|error| failed(ReportError::Io(error)))?;
     Report::read(BufReader::new(file)).map_err(failed)
 }
 

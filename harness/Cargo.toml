@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 harness-report.workspace = true
+libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
