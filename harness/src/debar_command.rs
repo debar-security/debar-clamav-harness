@@ -14,6 +14,7 @@ pub const DATABASES_VARIABLE: &str = "HARNESS_DATABASES";
 const GRACE_BEFORE_KILL: Duration = Duration::from_secs(10);
 const COMPLETION_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 const OWN_PROCESS_GROUP: i32 = 0;
+const CLEANUP_FAILED_STATUS: i32 = 125;
 
 #[derive(Debug)]
 pub struct DebarCommand {
@@ -116,14 +117,17 @@ fn finish_within(mut child: Child, time_limit: Duration) -> io::Result<Option<Ex
         return Ok(Some(status));
     }
     signal_process_group(&mut child, "TERM")?;
-    let exited_on_term = wait_for(&mut child, GRACE_BEFORE_KILL)?.is_some();
+    let status_on_term = wait_for(&mut child, GRACE_BEFORE_KILL)?;
     signal_process_group(&mut child, "KILL")?;
-    if !exited_on_term && wait_for(&mut child, GRACE_BEFORE_KILL)?.is_none() {
-        return Err(io::Error::other(
+    match status_on_term {
+        Some(status) if status.code() == Some(CLEANUP_FAILED_STATUS) => Err(io::Error::other(
+            "the timed-out Debar command reported that it could not stop what it started",
+        )),
+        None if wait_for(&mut child, GRACE_BEFORE_KILL)?.is_none() => Err(io::Error::other(
             "the timed-out Debar command did not exit after KILL",
-        ));
+        )),
+        Some(_) | None => Ok(None),
     }
-    Ok(None)
 }
 
 fn wait_for(child: &mut Child, time_limit: Duration) -> io::Result<Option<ExitStatus>> {

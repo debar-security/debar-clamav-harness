@@ -642,6 +642,8 @@ fn a_results_file_inside_a_directory_the_work_directory_setup_deletes_is_refused
     for (results, refused) in [
         (work.join("debar/results.jsonl"), true),
         (work.join("reference/results.jsonl"), true),
+        (work.join("reference.observer-errors.log"), true),
+        (work.join("reference-every-match.observer-errors.log"), true),
         (work.join("results.jsonl"), false),
     ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_harness"))
@@ -749,5 +751,28 @@ fn every_container_a_coverage_run_starts_carries_the_label_it_is_given() {
             "create --label debar-clamav-harness --label debar-malware-coverage-run=/runs/7 "
         ),
         "{calls}"
+    );
+}
+
+#[test]
+fn a_timed_out_debar_command_whose_cleanup_reports_failure_is_not_stopped_rather_than_timed_out() {
+    let scratch = Scratch::new("cleanup-failed");
+    let input = scratch.file("input.txt", b"input");
+    let command = DebarCommand::with_time_limit(
+        r"trap 'exit 125' TERM; sleep 30 & wait".to_owned(),
+        Duration::from_secs(1),
+    );
+
+    let outcome = command.run(
+        &input,
+        Path::new("/databases"),
+        &scratch.0.join("report"),
+        Matching::EveryMatch,
+        &ScanOptions::default(),
+    );
+
+    assert!(
+        matches!(outcome, Err(DebarCommandError::NotStopped { .. })),
+        "{outcome:?}"
     );
 }

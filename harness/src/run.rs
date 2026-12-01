@@ -13,7 +13,7 @@ use crate::difference::Difference;
 use crate::inputs::{Inputs, InputsError};
 use crate::matching::Matching;
 use crate::no_follow;
-use crate::observer::{Observer, ObserverError};
+use crate::observer::{Observer, ObserverError, observer_error_log};
 use crate::ratchet::{Judgement, KnownDifferences};
 use crate::scan_options::ScanOptions;
 
@@ -329,9 +329,10 @@ pub fn lies_where_the_work_directory_setup_deletes(work_directory: &Path, path: 
         std::env::current_dir().map_or_else(|_| path.to_owned(), |current| current.join(path))
     };
     let (work_directory, path) = (absolute(work_directory), absolute(path));
-    DIRECTORIES_THE_SETUP_DELETES
-        .iter()
-        .any(|directory| path.starts_with(work_directory.join(directory)))
+    DIRECTORIES_THE_SETUP_DELETES.iter().any(|directory| {
+        let owned = work_directory.join(directory);
+        path.starts_with(&owned) || path == observer_error_log(&owned)
+    })
 }
 
 impl WorkDirectory {
