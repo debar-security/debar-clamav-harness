@@ -1,0 +1,1856 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use harness::difference::{Difference, DifferenceKind, ObjectPath};
+use harness::inputs::Inputs;
+use harness::observer::ObserverError;
+use harness::proof::{
+    AddedDetection, Confirmation, ExtractedLink, Extractor, Proof, ProofError, ProofReference,
+    ProofRequest, Proofs, ProvableIn, ReachedElsewhere, Unconfirmed, proof_requests, prove,
+};
+use harness::ratchet::{Additions, KnownDifferences, judge};
+use harness::run::ComparedInput;
+use harness_report::{Sha256, Verdict};
+use sha2::{Digest as _, Sha256 as Sha256Hasher};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(test: &str) -> Self {
+        let directory =
+            std::env::temp_dir().join(format!("harness-proof-test-{}-{test}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        Self(directory.canonicalize().unwrap())
+    }
+
+    fn file(&self, relative: &str, content: &[u8]) -> PathBuf {
+        let path = self.0.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, content).unwrap();
+        path
+    }
+
+    fn export(&self, content: &[u8]) {
+        self.file(&format!("objects/{}", content_of(content)), content);
+    }
+
+    fn request(&self, input: &[u8], chain: &[&[u8]], signature: &str) -> ProofRequest {
+        let input_file = self.file(&format!("inputs/{}", content_of(input)), input);
+        ProofRequest {
+            detection: AddedDetection {
+                input: content_of(input),
+                debar_path: ObjectPath(chain.iter().map(|object| content_of(object)).collect()),
+                signature: signature.to_owned(),
+            },
+            input_file,
+            exported_objects: self.0.join("objects"),
+            provable_in: ProvableIn::WholeInputOrAlone,
+        }
+    }
+
+    fn first_match_request(&self, input: &[u8], chain: &[&[u8]], signature: &str) -> ProofRequest {
+        ProofRequest {
+            provable_in: ProvableIn::WholeInputOnly,
+            ..self.request(input, chain, signature)
+        }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn content_of(bytes: &[u8]) -> Sha256 {
+    Sha256::from_digest(Sha256Hasher::digest(bytes).into())
+}
+
+struct Seen {
+    verdict: Verdict,
+    objects: Vec<(&'static [u8], Option<u64>, Vec<&'static str>)>,
+}
+
+fn sees(verdict: Verdict, objects: &[(&'static [u8], Option<u64>, &[&'static str])]) -> Seen {
+    Seen {
+        verdict,
+        objects: objects
+            .iter()
+            .map(|(content, parent, names)| (*content, *parent, names.to_vec()))
+            .collect(),
+    }
+}
+
+struct ReferenceStandIn {
+    scans: BTreeMap<Sha256, Seen>,
+    extractions: BTreeMap<Sha256, Vec<(Extractor, &'static [u8])>>,
+    opened: BTreeSet<(Sha256, Extractor)>,
+    refused_every_member: BTreeSet<Sha256>,
+    uncredited_attachments: BTreeSet<Sha256>,
+    stopped: BTreeSet<(Sha256, Extractor)>,
+    unfinished_extractions: BTreeSet<Sha256>,
+    unreadable_extractions: BTreeSet<Sha256>,
+    trusted: BTreeSet<Sha256>,
+    probes_reaching_a_limit: BTreeSet<Sha256>,
+    context_bound: BTreeSet<String>,
+    scanned: RefCell<Vec<Sha256>>,
+    probed: RefCell<Vec<Sha256>>,
+    extracted_from: RefCell<Vec<Sha256>>,
+}
+
+impl Default for ReferenceStandIn {
+    fn default() -> Self {
+        Self {
+            scans: BTreeMap::new(),
+            extractions: BTreeMap::new(),
+            opened: BTreeSet::new(),
+            refused_every_member: BTreeSet::new(),
+            uncredited_attachments: BTreeSet::new(),
+            stopped: BTreeSet::new(),
+            unfinished_extractions: BTreeSet::new(),
+            unreadable_extractions: BTreeSet::new(),
+            trusted: BTreeSet::new(),
+            probes_reaching_a_limit: BTreeSet::new(),
+            context_bound: BTreeSet::from(["Unrelated.InArchive-1".to_owned()]),
+            scanned: RefCell::default(),
+            probed: RefCell::default(),
+            extracted_from: RefCell::default(),
+        }
+    }
+}
+
+impl ReferenceStandIn {
+    fn scanning(mut self, content: &[u8], seen: Seen) -> Self {
+        self.scans.insert(content_of(content), seen);
+        self
+    }
+
+    fn extracting(self, content: &[u8], members: &[&'static [u8]]) -> Self {
+        self.extracting_with(Extractor::Zip, content, members)
+    }
+
+    fn extracting_attachments(self, content: &[u8], members: &[&'static [u8]]) -> Self {
+        self.extracting_with(Extractor::PdfAttachments, content, members)
+    }
+
+    fn extracting_with(
+        mut self,
+        extractor: Extractor,
+        content: &[u8],
+        members: &[&'static [u8]],
+    ) -> Self {
+        self.opened.insert((content_of(content), extractor));
+        self.extractions
+            .entry(content_of(content))
+            .or_default()
+            .extend(members.iter().map(|member| (extractor, *member)));
+        self
+    }
+
+    fn opening_without_extracting(mut self, content: &[u8], extractor: Extractor) -> Self {
+        self.opened.insert((content_of(content), extractor));
+        self
+    }
+
+    fn listing_members_and_refusing_them_all(mut self, content: &[u8]) -> Self {
+        self.refused_every_member.insert(content_of(content));
+        self
+    }
+
+    fn listing_attachments_and_crediting_none(mut self, content: &[u8]) -> Self {
+        self.opened
+            .insert((content_of(content), Extractor::PdfAttachments));
+        self.uncredited_attachments.insert(content_of(content));
+        self
+    }
+
+    fn stopped_by_a_limit(mut self, content: &[u8], extractor: Extractor) -> Self {
+        self.stopped.insert((content_of(content), extractor));
+        self
+    }
+
+    fn leaving_the_extraction_unfinished(mut self, content: &[u8]) -> Self {
+        self.unfinished_extractions.insert(content_of(content));
+        self
+    }
+
+    fn extracting_into_an_unreadable_directory(mut self, content: &[u8]) -> Self {
+        self.unreadable_extractions.insert(content_of(content));
+        self
+    }
+
+    fn knowing_no_context_bound_signatures(mut self) -> Self {
+        self.context_bound.clear();
+        self
+    }
+
+    fn extracted_from(&self) -> BTreeSet<Sha256> {
+        self.extracted_from.borrow().iter().copied().collect()
+    }
+
+    fn trusting(mut self, content: &[u8]) -> Self {
+        self.trusted.insert(content_of(content));
+        self
+    }
+
+    fn probing_into_a_limit(mut self, content: &[u8]) -> Self {
+        self.probes_reaching_a_limit.insert(content_of(content));
+        self
+    }
+
+    fn bound_to_context(mut self, signature: &str) -> Self {
+        self.context_bound.insert(signature.to_owned());
+        self
+    }
+
+    fn scanned(&self) -> BTreeSet<Sha256> {
+        self.scanned.borrow().iter().copied().collect()
+    }
+
+    fn probed(&self) -> BTreeSet<Sha256> {
+        self.probed.borrow().iter().copied().collect()
+    }
+}
+
+fn report_text(content: Sha256, size: usize, seen: Option<&Seen>) -> String {
+    let lines: Vec<String> = match seen {
+        None => vec![report_line(
+            0,
+            None,
+            0,
+            content,
+            size,
+            &[],
+            Some(Verdict::NothingFound),
+        )],
+        Some(seen) => seen
+            .objects
+            .iter()
+            .zip(0..)
+            .map(|((bytes, parent, names), id)| {
+                report_line(
+                    id,
+                    *parent,
+                    depth_of(seen, *parent),
+                    if id == 0 { content } else { content_of(bytes) },
+                    bytes.len(),
+                    names,
+                    (id == 0).then_some(seen.verdict),
+                )
+            })
+            .collect(),
+    };
+    lines.join("\n")
+}
+
+fn depth_of(seen: &Seen, mut parent: Option<u64>) -> u32 {
+    let mut depth = 0;
+    while let Some(id) = parent {
+        depth += 1;
+        parent = seen.objects[usize::try_from(id).unwrap()].1;
+    }
+    depth
+}
+
+fn report_line(
+    id: u64,
+    parent: Option<u64>,
+    depth: u32,
+    content: Sha256,
+    size: usize,
+    names: &[&str],
+    verdict: Option<Verdict>,
+) -> String {
+    let mut line = serde_json::json!({
+        "schema": 1,
+        "id": id,
+        "parent": parent,
+        "depth": depth,
+        "type": null,
+        "size": size,
+        "sha256": content.to_string(),
+        "detections": names,
+    });
+    if let Some(verdict) = verdict {
+        let fields = line.as_object_mut().unwrap();
+        fields.insert("verdict".to_owned(), serde_json::to_value(verdict).unwrap());
+        fields.insert(
+            "scanner".to_owned(),
+            serde_json::json!({"name": "ClamAV", "version": "1.5.4", "databases": []}),
+        );
+        serde_json::json!({"name": "ClamAV", "version": "1.5.4", "databases": []});
+    }
+    line.to_string()
+}
+
+impl ProofReference for ReferenceStandIn {
+    fn scan_with_limits_raised(
+        &self,
+        objects: &Inputs,
+        reports: &Path,
+    ) -> Result<Vec<PathBuf>, ObserverError> {
+        fs::create_dir_all(reports).unwrap();
+        Ok(objects
+            .relative_paths()
+            .iter()
+            .enumerate()
+            .map(|(index, relative)| {
+                let bytes = fs::read(objects.root().join(relative)).unwrap();
+                let content = content_of(&bytes);
+                self.scanned.borrow_mut().push(content);
+                let report = reports.join(format!("{index}.jsonl"));
+                fs::write(
+                    &report,
+                    report_text(content, bytes.len(), self.scans.get(&content)),
+                )
+                .unwrap();
+                report
+            })
+            .collect())
+    }
+
+    fn probe_trust(
+        &self,
+        objects: &Inputs,
+        probe: &Path,
+        reports: &Path,
+    ) -> Result<Vec<PathBuf>, ObserverError> {
+        let probe_lines = fs::read_to_string(probe).unwrap();
+        fs::create_dir_all(reports).unwrap();
+        Ok(objects
+            .relative_paths()
+            .iter()
+            .enumerate()
+            .map(|(index, relative)| {
+                let bytes = fs::read(objects.root().join(relative)).unwrap();
+                let content = content_of(&bytes);
+                self.probed.borrow_mut().push(content);
+                let probe_line = format!("{content}:{}:{TRUST_PROBE}", bytes.len());
+                let (verdict, names): (Verdict, &[&str]) = if self.trusted.contains(&content) {
+                    (Verdict::Trusted, &[])
+                } else if self.probes_reaching_a_limit.contains(&content) {
+                    (
+                        Verdict::StrongIndicator,
+                        &[TRUST_PROBE_REPORTED, "Heuristics.Limits.Exceeded.MaxFiles"],
+                    )
+                } else if probe_lines.lines().any(|line| line == probe_line) {
+                    (Verdict::StrongIndicator, &[TRUST_PROBE_REPORTED])
+                } else {
+                    (Verdict::NothingFound, &[])
+                };
+                let report = reports.join(format!("{index}.jsonl"));
+                fs::write(
+                    &report,
+                    report_line(0, None, 0, content, bytes.len(), names, Some(verdict)),
+                )
+                .unwrap();
+                report
+            })
+            .collect())
+    }
+
+    fn context_bound_signatures(&self) -> Result<BTreeSet<String>, ObserverError> {
+        Ok(self.context_bound.clone())
+    }
+
+    fn extract_independently(
+        &self,
+        objects: &Inputs,
+        extracted: &Path,
+    ) -> Result<Vec<PathBuf>, ObserverError> {
+        Ok(objects
+            .relative_paths()
+            .iter()
+            .enumerate()
+            .map(|(index, relative)| {
+                let content = content_of(&fs::read(objects.root().join(relative)).unwrap());
+                self.extracted_from.borrow_mut().push(content);
+                let members = extracted.join(format!("{content}-{index}"));
+                fs::create_dir_all(&members).unwrap();
+                for (number, (extractor, member)) in self
+                    .extractions
+                    .get(&content)
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    let directory = members.join(extractor.name());
+                    fs::create_dir_all(directory.join("nested")).unwrap();
+                    fs::write(directory.join("nested").join(number.to_string()), member).unwrap();
+                }
+                for (opened, extractor) in &self.opened {
+                    if *opened == content {
+                        fs::write(members.join(format!("{}.opened", extractor.name())), b"")
+                            .unwrap();
+                    }
+                }
+                if self.refused_every_member.contains(&content) {
+                    fs::write(
+                        members.join("zip.failed"),
+                        b"1\tunsafe-name\t../zip.opened\n",
+                    )
+                    .unwrap();
+                }
+                for (stopped, extractor) in &self.stopped {
+                    if *stopped == content {
+                        fs::write(members.join(format!("{}.stopped", extractor.name())), b"")
+                            .unwrap();
+                    }
+                }
+                if self.uncredited_attachments.contains(&content) {
+                    fs::write(
+                        members.join("pdf-attachments.failed"),
+                        b"1\tpdf-does-not-start-at-its-first-byte\tentry.html\n",
+                    )
+                    .unwrap();
+                }
+                if !self.unfinished_extractions.contains(&content) {
+                    fs::write(members.join("extraction.finished"), b"").unwrap();
+                }
+                if self.unreadable_extractions.contains(&content) {
+                    std::os::unix::fs::symlink(
+                        members.join("nowhere"),
+                        members.join(Extractor::Zip.name()),
+                    )
+                    .unwrap();
+                }
+                members
+            })
+            .collect())
+    }
+}
+
+const TRUST_PROBE: &str = "Harness.Trust-Probe";
+const TRUST_PROBE_REPORTED: &str = "Harness.Trust-Probe.UNOFFICIAL";
+const ARCHIVE: &[u8] = b"an archive the reference opens";
+const ZIP64: &[u8] = b"a ZIP64 archive the reference cannot open";
+const ENTRY: &[u8] = b"<html>an entry</html>";
+const CARVED: &[u8] = b"<html>bytes Debar carved wrongly</html>";
+const INVENTED: &[u8] = b"a container Debar invented";
+const NESTED: &[u8] = b"an archive the reference opens elsewhere in the input";
+const ATTACHING_PDF: &[u8] = b"a PDF holding an attachment the reference never extracts";
+
+fn link(extractor: Extractor, path: &[&[u8]]) -> ExtractedLink {
+    ExtractedLink {
+        debar_path: ObjectPath(path.iter().map(|object| content_of(object)).collect()),
+        extractors: BTreeSet::from([extractor]),
+    }
+}
+
+fn zip_link(path: &[&[u8]]) -> ExtractedLink {
+    link(Extractor::Zip, path)
+}
+
+fn proof_of(scratch: &Scratch, request: &ProofRequest, reference: &ReferenceStandIn) -> Proof {
+    prove(
+        std::slice::from_ref(request),
+        &scratch.0.join("work"),
+        reference,
+    )
+    .unwrap()
+    .of(&request.detection)
+}
+
+#[test]
+fn a_detection_is_proved_by_the_reference_making_it_on_the_same_content_in_its_own_run_over_the_whole_input()
+ {
+    let scratch = Scratch::new("whole-input");
+    let request = scratch.request(ARCHIVE, &[ENTRY], "Html.Big");
+    let reference = ReferenceStandIn::default().scanning(
+        ARCHIVE,
+        sees(
+            Verdict::StrongIndicator,
+            &[(ARCHIVE, None, &[]), (ENTRY, Some(0), &["Html.Big"])],
+        ),
+    );
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::Confirmed(Confirmation::InWholeInput {
+            object: content_of(ENTRY)
+        })
+    );
+    assert_eq!(reference.scanned(), BTreeSet::from([content_of(ARCHIVE)]));
+}
+
+#[test]
+fn a_detection_on_content_the_reference_reached_in_the_whole_input_without_making_it_is_not_confirmed()
+ {
+    let scratch = Scratch::new("reached-not-reported");
+    let request = scratch.request(ARCHIVE, &[ENTRY], "Html.Big");
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ARCHIVE,
+            sees(
+                Verdict::PotentiallyUnwanted,
+                &[(ARCHIVE, None, &[]), (ENTRY, Some(0), &["PUA.Html.Other"])],
+            ),
+        )
+        .scanning(
+            ENTRY,
+            sees(Verdict::StrongIndicator, &[(ENTRY, None, &["Html.Big"])]),
+        )
+        .extracting(ARCHIVE, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::NotReportedInWholeInput {
+            object: content_of(ENTRY),
+            reported: BTreeSet::from(["PUA.Html.Other".to_owned()]),
+        })
+    );
+    assert_eq!(reference.scanned(), BTreeSet::from([content_of(ARCHIVE)]));
+}
+
+#[test]
+fn a_detection_on_a_top_level_object_is_proved_only_by_the_whole_input_run() {
+    let scratch = Scratch::new("top-level");
+    let request = scratch.request(ENTRY, &[], "Html.Big");
+    let reference = ReferenceStandIn::default();
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::NotReportedInWholeInput {
+            object: content_of(ENTRY),
+            reported: BTreeSet::new(),
+        })
+    );
+}
+
+#[test]
+fn no_detection_passes_in_an_input_the_reference_trusts() {
+    let scratch = Scratch::new("input-trusted");
+    let request = scratch.request(ARCHIVE, &[ENTRY], "Html.Big");
+    let reference = ReferenceStandIn::default().scanning(
+        ARCHIVE,
+        sees(
+            Verdict::Trusted,
+            &[(ARCHIVE, None, &[]), (ENTRY, Some(0), &["Html.Big"])],
+        ),
+    );
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::InputTrusted {
+            input: content_of(ARCHIVE)
+        })
+    );
+}
+
+#[test]
+fn bytes_debar_carved_that_no_independent_extractor_finds_in_the_input_cannot_be_proved_even_when_the_reference_detects_them_alone()
+ {
+    let scratch = Scratch::new("carve-defect");
+    let request = scratch.request(ZIP64, &[CARVED], "Html.Big");
+    scratch.export(CARVED);
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            CARVED,
+            sees(Verdict::StrongIndicator, &[(CARVED, None, &["Html.Big"])]),
+        )
+        .extracting(ZIP64, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::NotAmongExtractedMembers {
+            container: content_of(ZIP64),
+            object: content_of(CARVED),
+        })
+    );
+    assert!(!reference.scanned().contains(&content_of(CARVED)));
+}
+
+#[test]
+fn an_object_the_reference_never_reaches_is_proved_by_independent_extraction_and_the_reference_detecting_it_alone()
+ {
+    let scratch = Scratch::new("extracted");
+    let request = scratch.request(ARCHIVE, &[ZIP64, ENTRY], "Html.Big");
+    scratch.export(ZIP64);
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ARCHIVE,
+            sees(
+                Verdict::NothingFound,
+                &[(ARCHIVE, None, &[]), (ZIP64, Some(0), &[])],
+            ),
+        )
+        .scanning(
+            ENTRY,
+            sees(Verdict::StrongIndicator, &[(ENTRY, None, &["Html.Big"])]),
+        )
+        .extracting(ZIP64, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(ENTRY),
+            scanned_in: content_of(ENTRY),
+            links: vec![zip_link(&[ZIP64, ENTRY])],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+    assert_eq!(
+        reference.extracted_from(),
+        BTreeSet::from([content_of(ARCHIVE), content_of(ZIP64)])
+    );
+    assert_eq!(
+        reference.scanned(),
+        BTreeSet::from([content_of(ARCHIVE), content_of(ZIP64), content_of(ENTRY)])
+    );
+    assert_eq!(
+        reference.probed(),
+        BTreeSet::from([content_of(ARCHIVE), content_of(ZIP64)])
+    );
+}
+
+#[test]
+fn an_input_the_reference_trusts_cannot_hold_a_proved_object_even_when_nothing_in_its_own_run_alerts()
+ {
+    let scratch = Scratch::new("input-trusted-silently");
+    let request = scratch.request(ZIP64, &[ENTRY], "Html.Big");
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default()
+        .trusting(ZIP64)
+        .scanning(
+            ENTRY,
+            sees(Verdict::StrongIndicator, &[(ENTRY, None, &["Html.Big"])]),
+        )
+        .extracting(ZIP64, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::AncestorTrusted {
+            ancestor: content_of(ZIP64)
+        })
+    );
+}
+
+#[test]
+fn a_signature_bound_to_its_container_is_never_proved_on_the_object_scanned_alone() {
+    let scratch = Scratch::new("context-bound-alone");
+    let request = scratch.request(ZIP64, &[ENTRY], "Img.TopLevelOnly");
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default()
+        .bound_to_context("Img.TopLevelOnly")
+        .scanning(
+            ENTRY,
+            sees(
+                Verdict::StrongIndicator,
+                &[(ENTRY, None, &["Img.TopLevelOnly"])],
+            ),
+        )
+        .extracting(ZIP64, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::NeedsItsContext {
+            object: content_of(ENTRY),
+            signature: "Img.TopLevelOnly".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn an_object_whose_ancestor_the_reference_trusts_alone_cannot_be_proved() {
+    let scratch = Scratch::new("ancestor-trusted");
+    let request = scratch.request(ZIP64, &[ARCHIVE, ENTRY], "Html.Big");
+    scratch.export(ARCHIVE);
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default()
+        .trusting(ARCHIVE)
+        .scanning(
+            ENTRY,
+            sees(Verdict::StrongIndicator, &[(ENTRY, None, &["Html.Big"])]),
+        )
+        .extracting(ZIP64, &[ARCHIVE])
+        .extracting(ARCHIVE, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::AncestorTrusted {
+            ancestor: content_of(ARCHIVE)
+        })
+    );
+}
+
+#[test]
+fn a_signature_that_needs_its_container_is_proved_in_the_nearest_ancestor_that_carries_that_context()
+ {
+    let scratch = Scratch::new("context");
+    let request = scratch.request(ZIP64, &[ARCHIVE, ENTRY], "Html.InArchive");
+    scratch.export(ARCHIVE);
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default()
+        .bound_to_context("Html.InArchive")
+        .scanning(
+            ENTRY,
+            sees(
+                Verdict::StrongIndicator,
+                &[(ENTRY, None, &["Html.InArchive"])],
+            ),
+        )
+        .scanning(
+            ARCHIVE,
+            sees(
+                Verdict::StrongIndicator,
+                &[(ARCHIVE, None, &[]), (ENTRY, Some(0), &["Html.InArchive"])],
+            ),
+        )
+        .extracting(ZIP64, &[ARCHIVE])
+        .extracting(ARCHIVE, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(ENTRY),
+            scanned_in: content_of(ARCHIVE),
+            links: vec![zip_link(&[ARCHIVE]), zip_link(&[ARCHIVE, ENTRY])],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+#[test]
+fn an_object_extracted_independently_that_the_reference_does_not_detect_in_any_context_is_not_confirmed()
+ {
+    let scratch = Scratch::new("never-detected");
+    let request = scratch.request(ZIP64, &[ENTRY], "Html.Big");
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ENTRY,
+            sees(
+                Verdict::PotentiallyUnwanted,
+                &[(ENTRY, None, &["PUA.Other"])],
+            ),
+        )
+        .extracting(ZIP64, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::NotReportedAlone {
+            object: content_of(ENTRY),
+            reported: BTreeSet::from(["PUA.Other".to_owned()]),
+        })
+    );
+}
+
+#[test]
+fn an_exported_object_whose_content_is_not_what_debar_reported_cannot_be_proved() {
+    let scratch = Scratch::new("wrong-content");
+    let request = scratch.request(ZIP64, &[ENTRY], "Html.Big");
+    scratch.file(&format!("objects/{}", content_of(ENTRY)), CARVED);
+    let reference = ReferenceStandIn::default().extracting(ZIP64, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::ExportedContentDiffers {
+            object: content_of(ENTRY),
+            exported: content_of(CARVED),
+        })
+    );
+}
+
+#[test]
+fn each_input_is_judged_on_its_own_export_of_an_object_another_input_shares() {
+    const OTHER_ZIP64: &[u8] = b"another ZIP64 archive the reference cannot open";
+    for wrong_export_first in [false, true] {
+        let scratch = Scratch::new(&format!("own-export-{wrong_export_first}"));
+        let right = scratch.request(ZIP64, &[ENTRY], "Html.Big");
+        let mut wrong = scratch.request(OTHER_ZIP64, &[ENTRY], "Html.Big");
+        wrong.exported_objects = scratch.0.join("other-objects");
+        scratch.export(ENTRY);
+        scratch.file(&format!("other-objects/{}", content_of(ENTRY)), CARVED);
+        let reference = ReferenceStandIn::default()
+            .scanning(
+                ENTRY,
+                sees(Verdict::StrongIndicator, &[(ENTRY, None, &["Html.Big"])]),
+            )
+            .extracting(ZIP64, &[ENTRY])
+            .extracting(OTHER_ZIP64, &[ENTRY]);
+        let requests = if wrong_export_first {
+            vec![wrong.clone(), right.clone()]
+        } else {
+            vec![right.clone(), wrong.clone()]
+        };
+
+        let proofs = prove(&requests, &scratch.0.join("work"), &reference).unwrap();
+
+        assert_eq!(
+            proofs.of(&wrong.detection),
+            Proof::NotConfirmed(Unconfirmed::ExportedContentDiffers {
+                object: content_of(ENTRY),
+                exported: content_of(CARVED),
+            })
+        );
+        assert!(!matches!(
+            proofs.of(&right.detection),
+            Proof::NotConfirmed(Unconfirmed::ExportedContentDiffers { .. })
+        ));
+    }
+}
+
+#[test]
+fn a_detection_no_proof_scan_was_made_for_is_not_confirmed() {
+    let scratch = Scratch::new("no-scan");
+    let proofs = prove(&[], &scratch.0.join("work"), &ReferenceStandIn::default()).unwrap();
+
+    assert_eq!(
+        proofs.of(&AddedDetection {
+            input: content_of(b"input"),
+            debar_path: ObjectPath(vec![]),
+            signature: "Html.Big".to_owned(),
+        }),
+        Proof::NotConfirmed(Unconfirmed::NoProofScan)
+    );
+}
+
+#[test]
+fn every_kind_of_detection_only_debar_makes_asks_for_a_proof_on_debar_s_own_object() {
+    let input = content_of(b"input");
+    let child = content_of(b"child");
+    let kinds = [
+        DifferenceKind::DetectionOnlyInDebar {
+            path: ObjectPath(vec![content_of(b"reference's child")]),
+            debar_path: ObjectPath(vec![child]),
+            signature: "Html.Big".to_owned(),
+        },
+        DifferenceKind::DetectionNotReportedByReference {
+            debar_path: ObjectPath(vec![child]),
+            signature: "Html.Other".to_owned(),
+        },
+        DifferenceKind::DetectionOfAnotherClass {
+            debar_path: ObjectPath(vec![child]),
+            signature: "PUA.Html".to_owned(),
+        },
+        DifferenceKind::DetectionOnlyInReference {
+            path: ObjectPath(vec![]),
+            signature: "Eicar".to_owned(),
+        },
+    ];
+    let compared = ComparedInput {
+        name: "input".to_owned(),
+        input,
+        differences: kinds
+            .into_iter()
+            .map(|kind| Difference { input, kind })
+            .collect(),
+        reference_detections: BTreeSet::new(),
+        debar_detections: BTreeSet::new(),
+    };
+
+    let requests = proof_requests(&compared, Path::new("input"), Path::new("objects"));
+
+    let asked: Vec<(ObjectPath, String)> = requests
+        .into_iter()
+        .map(|request| (request.detection.debar_path, request.detection.signature))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            (ObjectPath(vec![child]), "Html.Big".to_owned()),
+            (ObjectPath(vec![child]), "Html.Other".to_owned()),
+            (ObjectPath(vec![child]), "PUA.Html".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn an_object_debar_invented_on_the_path_fails_even_when_a_deeper_object_is_reached_elsewhere_in_the_input()
+ {
+    let scratch = Scratch::new("invented-ancestor");
+    let request = scratch.request(ARCHIVE, &[INVENTED, NESTED, ENTRY], "Html.Big");
+    scratch.export(INVENTED);
+    scratch.export(NESTED);
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ARCHIVE,
+            sees(
+                Verdict::NothingFound,
+                &[(ARCHIVE, None, &[]), (NESTED, Some(0), &[])],
+            ),
+        )
+        .scanning(
+            INVENTED,
+            sees(
+                Verdict::StrongIndicator,
+                &[
+                    (INVENTED, None, &[]),
+                    (NESTED, Some(0), &[]),
+                    (ENTRY, Some(1), &["Html.Big"]),
+                ],
+            ),
+        )
+        .extracting(ARCHIVE, &[NESTED])
+        .extracting(INVENTED, &[NESTED])
+        .extracting(NESTED, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::NotAmongExtractedMembers {
+            container: content_of(ARCHIVE),
+            object: content_of(INVENTED),
+        })
+    );
+    assert!(!reference.scanned().contains(&content_of(INVENTED)));
+    assert!(!reference.probed().contains(&content_of(INVENTED)));
+    assert!(!reference.extracted_from().contains(&content_of(INVENTED)));
+}
+
+#[test]
+fn the_whole_input_run_proves_a_detection_only_on_the_object_at_debar_s_position_not_on_a_copy_elsewhere()
+ {
+    let scratch = Scratch::new("copy-elsewhere");
+    let request = scratch.request(ARCHIVE, &[ENTRY], "Html.Big");
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default().scanning(
+        ARCHIVE,
+        sees(
+            Verdict::StrongIndicator,
+            &[
+                (ARCHIVE, None, &[]),
+                (ENTRY, Some(0), &[]),
+                (NESTED, Some(0), &[]),
+                (ENTRY, Some(2), &["Html.Big"]),
+            ],
+        ),
+    );
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::NotReportedInWholeInput {
+            object: content_of(ENTRY),
+            reported: BTreeSet::new(),
+        })
+    );
+}
+
+#[test]
+fn an_object_the_whole_input_run_reaches_only_at_another_position_is_not_reached_on_debar_s_path() {
+    let scratch = Scratch::new("reached-elsewhere");
+    let request = scratch.request(ARCHIVE, &[ENTRY], "Html.Big");
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ARCHIVE,
+            sees(
+                Verdict::StrongIndicator,
+                &[
+                    (ARCHIVE, None, &[]),
+                    (NESTED, Some(0), &[]),
+                    (ENTRY, Some(1), &["Html.Big"]),
+                ],
+            ),
+        )
+        .scanning(
+            ENTRY,
+            sees(Verdict::StrongIndicator, &[(ENTRY, None, &["Html.Big"])]),
+        );
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::NotIndependentlyExtracted {
+            container: content_of(ARCHIVE),
+            object: content_of(ENTRY),
+            verified_links: vec![],
+        })
+    );
+    assert_eq!(reference.scanned(), BTreeSet::from([content_of(ARCHIVE)]));
+}
+
+#[test]
+fn a_lone_proof_fails_when_the_reference_lists_no_signature_bound_to_its_container() {
+    let scratch = Scratch::new("context-bound-unknown");
+    let request = scratch.request(ZIP64, &[ENTRY], "Html.Big");
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default()
+        .knowing_no_context_bound_signatures()
+        .scanning(
+            ENTRY,
+            sees(Verdict::StrongIndicator, &[(ENTRY, None, &["Html.Big"])]),
+        )
+        .extracting(ZIP64, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::ContextBoundSignaturesUnknown)
+    );
+}
+
+#[test]
+fn a_listed_context_bound_name_binds_only_that_exact_name_not_every_name_it_begins() {
+    let scratch = Scratch::new("context-bound-exact");
+    let request = scratch.request(ZIP64, &[ENTRY], "Img.TopLevelOnly-2");
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default()
+        .bound_to_context("Img.TopLevelOnly")
+        .scanning(
+            ENTRY,
+            sees(
+                Verdict::StrongIndicator,
+                &[(ENTRY, None, &["Img.TopLevelOnly-2"])],
+            ),
+        )
+        .extracting(ZIP64, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert!(
+        matches!(proof, Proof::Confirmed(_)),
+        "{proof:?} should be confirmed on the object scanned alone"
+    );
+    assert!(reference.scanned().contains(&content_of(ENTRY)));
+}
+
+#[test]
+fn a_lone_proof_names_the_extractor_that_found_each_link() {
+    let scratch = Scratch::new("extractor-named");
+    let request = scratch.request(ATTACHING_PDF, &[ENTRY], "Html.Big");
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ENTRY,
+            sees(Verdict::StrongIndicator, &[(ENTRY, None, &["Html.Big"])]),
+        )
+        .extracting_attachments(ATTACHING_PDF, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(ENTRY),
+            scanned_in: content_of(ENTRY),
+            links: vec![link(Extractor::PdfAttachments, &[ENTRY])],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+const SIGNED_PE: &[u8] = b"MZ a signed program the reference trusts";
+const HIDDEN: &[u8] = b"a member no independent extractor finds";
+const LIMIT_REACHED: &str = "Heuristics.Limits.Exceeded.MaxRecursion";
+
+#[test]
+fn a_member_no_extractor_finds_under_an_ancestor_the_reference_trusts_fails_on_that_trust() {
+    let scratch = Scratch::new("trusted-ancestor-unextractable");
+    let request = scratch.request(ARCHIVE, &[SIGNED_PE, HIDDEN], "Html.Big");
+    scratch.export(SIGNED_PE);
+    scratch.export(HIDDEN);
+    let reference = ReferenceStandIn::default().trusting(SIGNED_PE).scanning(
+        ARCHIVE,
+        sees(
+            Verdict::NothingFound,
+            &[(ARCHIVE, None, &[]), (SIGNED_PE, Some(0), &[])],
+        ),
+    );
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::AncestorTrusted {
+            ancestor: content_of(SIGNED_PE)
+        })
+    );
+    let differences = vec![
+        Difference {
+            input: content_of(ARCHIVE),
+            kind: DifferenceKind::ObjectOnlyInDebar {
+                path: ObjectPath(vec![content_of(SIGNED_PE), content_of(HIDDEN)]),
+                debar_path: request.detection.debar_path.clone(),
+                file_type: Some("CL_TYPE_HTML".to_owned()),
+                container_type: Some("CL_TYPE_ZIP".to_owned()),
+                detections: vec!["Html.Big".to_owned()],
+            },
+        },
+        Difference {
+            input: content_of(ARCHIVE),
+            kind: DifferenceKind::DetectionOnlyInDebar {
+                path: ObjectPath(vec![content_of(SIGNED_PE), content_of(HIDDEN)]),
+                debar_path: request.detection.debar_path.clone(),
+                signature: "Html.Big".to_owned(),
+            },
+        },
+    ];
+    let decision = serde_json::to_string(&differences[1]).unwrap();
+    let lines = format!(
+        "{}\n{},\"decision\":\"Kept by a person on 2026-12-01\",\"evidence\":\"No independent extractor reads this member\"}}",
+        r#"{"kind":"object_only_in_debar","container_type":"CL_TYPE_ZIP","cause":"The reference does not extract ZIP64 entries","verified_cause":"zip64-entry"}"#,
+        decision.strip_suffix('}').unwrap()
+    );
+    let proofs: Proofs = [(request.detection.clone(), proof)].into_iter().collect();
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &Additions::read(lines.as_bytes()).unwrap(),
+        &proofs,
+        &BTreeSet::from([content_of(ARCHIVE)]),
+        differences,
+    );
+
+    assert!(judgement.fails());
+    assert!(
+        judgement
+            .additions
+            .passing
+            .iter()
+            .all(|passing| AddedDetection::of(&passing.difference).is_none())
+    );
+}
+
+#[test]
+fn an_object_debar_did_not_export_is_proved_through_independent_extraction() {
+    let scratch = Scratch::new("not-exported");
+    let request = scratch.request(ZIP64, &[ENTRY], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ENTRY,
+            sees(Verdict::StrongIndicator, &[(ENTRY, None, &["Html.Big"])]),
+        )
+        .extracting(ZIP64, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(ENTRY),
+            scanned_in: content_of(ENTRY),
+            links: vec![zip_link(&[ENTRY])],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+#[test]
+fn a_whole_input_run_that_reached_a_limit_proves_nothing() {
+    let scratch = Scratch::new("whole-input-limit");
+    let request = scratch.request(ARCHIVE, &[ENTRY], "Html.Big");
+    let reference = ReferenceStandIn::default().scanning(
+        ARCHIVE,
+        sees(
+            Verdict::StrongIndicator,
+            &[
+                (ARCHIVE, None, &[LIMIT_REACHED]),
+                (ENTRY, Some(0), &["Html.Big"]),
+            ],
+        ),
+    );
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::ProofScanReachedALimit {
+            scanned: content_of(ARCHIVE),
+            limits: BTreeSet::from([LIMIT_REACHED.to_owned()]),
+        })
+    );
+}
+
+#[test]
+fn a_lone_scan_that_reached_a_limit_proves_nothing() {
+    let scratch = Scratch::new("lone-limit");
+    let request = scratch.request(ZIP64, &[ENTRY], "Html.Big");
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ENTRY,
+            sees(
+                Verdict::StrongIndicator,
+                &[(
+                    ENTRY,
+                    None,
+                    &["Html.Big", "Heuristics.Limits.Exceeded.MaxScanTime"],
+                )],
+            ),
+        )
+        .extracting(ZIP64, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::ProofScanReachedALimit {
+            scanned: content_of(ENTRY),
+            limits: BTreeSet::from(["Heuristics.Limits.Exceeded.MaxScanTime".to_owned()]),
+        })
+    );
+}
+
+#[test]
+fn a_detection_the_object_scanned_alone_lacks_fails_even_when_an_ancestor_scanned_alone_makes_it() {
+    let scratch = Scratch::new("alone-lacks");
+    let request = scratch.request(ZIP64, &[ARCHIVE, ENTRY], "Html.Big");
+    scratch.export(ARCHIVE);
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default()
+        .scanning(ENTRY, sees(Verdict::NothingFound, &[(ENTRY, None, &[])]))
+        .scanning(
+            ARCHIVE,
+            sees(
+                Verdict::StrongIndicator,
+                &[(ARCHIVE, None, &[]), (ENTRY, Some(0), &["Html.Big"])],
+            ),
+        )
+        .extracting(ZIP64, &[ARCHIVE])
+        .extracting(ARCHIVE, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::NotReportedAlone {
+            object: content_of(ENTRY),
+            reported: BTreeSet::new(),
+        })
+    );
+}
+
+#[test]
+fn content_the_whole_input_run_reaches_elsewhere_without_the_detection_fails_a_lone_proof() {
+    let scratch = Scratch::new("elsewhere-without");
+    let request = scratch.request(ARCHIVE, &[ZIP64, ENTRY], "Html.Big");
+    scratch.export(ZIP64);
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ARCHIVE,
+            sees(
+                Verdict::NothingFound,
+                &[
+                    (ARCHIVE, None, &[]),
+                    (ZIP64, Some(0), &[]),
+                    (NESTED, Some(0), &[]),
+                    (ENTRY, Some(2), &[]),
+                ],
+            ),
+        )
+        .scanning(
+            ENTRY,
+            sees(Verdict::StrongIndicator, &[(ENTRY, None, &["Html.Big"])]),
+        )
+        .extracting(ARCHIVE, &[ZIP64])
+        .extracting(ZIP64, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::ReachedElsewhereWithoutIt {
+            object: content_of(ENTRY),
+            elsewhere: vec![ReachedElsewhere {
+                reference_path: ObjectPath(vec![content_of(NESTED), content_of(ENTRY)]),
+                reported: BTreeSet::new(),
+            }],
+        })
+    );
+}
+
+#[test]
+fn content_reached_elsewhere_without_a_context_bound_detection_leaves_no_decision_eligible_reason()
+{
+    let scratch = Scratch::new("elsewhere-bound");
+    let request = scratch.request(ARCHIVE, &[ZIP64, ENTRY], "Html.InArchive");
+    scratch.export(ZIP64);
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default()
+        .bound_to_context("Html.InArchive")
+        .scanning(
+            ARCHIVE,
+            sees(
+                Verdict::NothingFound,
+                &[
+                    (ARCHIVE, None, &[]),
+                    (ZIP64, Some(0), &[]),
+                    (NESTED, Some(0), &[]),
+                    (ENTRY, Some(2), &[]),
+                ],
+            ),
+        )
+        .extracting(ARCHIVE, &[ZIP64]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::ReachedElsewhereWithoutIt {
+            object: content_of(ENTRY),
+            elsewhere: vec![ReachedElsewhere {
+                reference_path: ObjectPath(vec![content_of(NESTED), content_of(ENTRY)]),
+                reported: BTreeSet::new(),
+            }],
+        })
+    );
+}
+
+#[test]
+fn a_trust_probe_that_reached_a_limit_shows_no_trust() {
+    let scratch = Scratch::new("probe-limit");
+    let request = scratch.request(ZIP64, &[ENTRY], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .probing_into_a_limit(ZIP64)
+        .scanning(
+            ENTRY,
+            sees(Verdict::StrongIndicator, &[(ENTRY, None, &["Html.Big"])]),
+        )
+        .extracting(ZIP64, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::ProofScanReachedALimit {
+            scanned: content_of(ZIP64),
+            limits: BTreeSet::from(["Heuristics.Limits.Exceeded.MaxFiles".to_owned()]),
+        })
+    );
+}
+
+#[test]
+fn a_context_bound_detection_proved_in_its_container_reports_the_same_content_reached_elsewhere_without_it()
+ {
+    let scratch = Scratch::new("elsewhere-bound-proved");
+    let request = scratch.request(ARCHIVE, &[ZIP64, ENTRY], "Html.InArchive");
+    let reference = ReferenceStandIn::default()
+        .bound_to_context("Html.InArchive")
+        .scanning(
+            ARCHIVE,
+            sees(
+                Verdict::NothingFound,
+                &[
+                    (ARCHIVE, None, &[]),
+                    (ZIP64, Some(0), &[]),
+                    (NESTED, Some(0), &[]),
+                    (ENTRY, Some(2), &[]),
+                ],
+            ),
+        )
+        .scanning(
+            ZIP64,
+            sees(
+                Verdict::StrongIndicator,
+                &[(ZIP64, None, &[]), (ENTRY, Some(0), &["Html.InArchive"])],
+            ),
+        )
+        .extracting(ARCHIVE, &[ZIP64])
+        .extracting(ZIP64, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    let elsewhere = vec![ReachedElsewhere {
+        reference_path: ObjectPath(vec![content_of(NESTED), content_of(ENTRY)]),
+        reported: BTreeSet::new(),
+    }];
+    assert_eq!(
+        proof,
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(ENTRY),
+            scanned_in: content_of(ZIP64),
+            links: vec![zip_link(&[ZIP64, ENTRY])],
+            reached_elsewhere_without_it: elsewhere,
+        })
+    );
+    let Proof::Confirmed(confirmation) = proof else {
+        panic!("confirmed above");
+    };
+    assert!(confirmation.to_string().contains("elsewhere"));
+}
+
+const VERIFIED_ENTRY: &[u8] = b"a verified ZIP64 entry, itself an archive";
+const MEMBER: &[u8] = b"<html>a member of the verified entry</html>";
+const OTHER_MEMBER: &[u8] = b"<html>another member of the verified entry</html>";
+
+fn verified_entry_differences(signature: &str) -> Vec<Difference> {
+    vec![
+        Difference {
+            input: content_of(ARCHIVE),
+            kind: DifferenceKind::ObjectOnlyInDebar {
+                path: ObjectPath(vec![content_of(VERIFIED_ENTRY)]),
+                debar_path: ObjectPath(vec![content_of(VERIFIED_ENTRY)]),
+                file_type: Some("CL_TYPE_ZIP".to_owned()),
+                container_type: Some("CL_TYPE_ZIP".to_owned()),
+                detections: vec![],
+            },
+        },
+        Difference {
+            input: content_of(ARCHIVE),
+            kind: DifferenceKind::DetectionOnlyInDebar {
+                path: ObjectPath(vec![content_of(VERIFIED_ENTRY), content_of(MEMBER)]),
+                debar_path: ObjectPath(vec![content_of(VERIFIED_ENTRY), content_of(MEMBER)]),
+                signature: signature.to_owned(),
+            },
+        },
+    ]
+}
+
+fn judged_with_an_admission_and_a_decision(
+    request: &ProofRequest,
+    proof: Proof,
+) -> harness::ratchet::Judgement {
+    let differences = verified_entry_differences(&request.detection.signature);
+    let decision = serde_json::to_string(&differences[1]).unwrap();
+    let lines = format!(
+        "{}\n{},\"decision\":\"Kept by a person on 2026-12-01\",\"evidence\":\"No independent extractor reads this member\"}}",
+        r#"{"kind":"object_only_in_debar","container_type":"CL_TYPE_ZIP","cause":"The reference does not extract ZIP64 entries","verified_cause":"zip64-entry"}"#,
+        decision.strip_suffix('}').unwrap()
+    );
+    let proofs: Proofs = [(request.detection.clone(), proof)].into_iter().collect();
+    judge(
+        &KnownDifferences::default(),
+        &Additions::read(lines.as_bytes()).unwrap(),
+        &proofs,
+        &BTreeSet::from([content_of(ARCHIVE)]),
+        differences,
+    )
+}
+
+fn no_detection_passes(judgement: &harness::ratchet::Judgement) -> bool {
+    judgement.fails()
+        && judgement
+            .additions
+            .passing
+            .iter()
+            .all(|passing| AddedDetection::of(&passing.difference).is_none())
+}
+
+#[test]
+fn a_decision_never_passes_a_detection_that_an_ancestor_scanned_alone_reaches_without_making() {
+    let scratch = Scratch::new("ancestor-alone-contradicts");
+    let request = scratch.request(ARCHIVE, &[VERIFIED_ENTRY, MEMBER], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ARCHIVE,
+            sees(Verdict::NothingFound, &[(ARCHIVE, None, &[])]),
+        )
+        .scanning(
+            VERIFIED_ENTRY,
+            sees(
+                Verdict::NothingFound,
+                &[(VERIFIED_ENTRY, None, &[]), (MEMBER, Some(0), &[])],
+            ),
+        )
+        .extracting_with(Extractor::Zip64Entries, ARCHIVE, &[VERIFIED_ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::NotReportedInContext {
+            object: content_of(MEMBER),
+            scanned_in: content_of(VERIFIED_ENTRY),
+            reported: BTreeSet::new(),
+        })
+    );
+    assert!(no_detection_passes(
+        &judged_with_an_admission_and_a_decision(&request, proof)
+    ));
+}
+
+#[test]
+fn a_decision_never_passes_a_member_missing_from_a_container_an_extractor_opened() {
+    let scratch = Scratch::new("opened-without-member");
+    let request = scratch.request(ARCHIVE, &[VERIFIED_ENTRY, MEMBER], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ARCHIVE,
+            sees(Verdict::NothingFound, &[(ARCHIVE, None, &[])]),
+        )
+        .extracting_with(Extractor::Zip64Entries, ARCHIVE, &[VERIFIED_ENTRY])
+        .extracting(VERIFIED_ENTRY, &[OTHER_MEMBER]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::NotAmongExtractedMembers {
+            container: content_of(VERIFIED_ENTRY),
+            object: content_of(MEMBER),
+        })
+    );
+    assert!(no_detection_passes(
+        &judged_with_an_admission_and_a_decision(&request, proof)
+    ));
+}
+
+#[test]
+fn a_container_an_extractor_opened_without_extracting_anything_is_evidence_against_the_detection() {
+    let scratch = Scratch::new("opened-empty");
+    let request = scratch.request(ARCHIVE, &[VERIFIED_ENTRY, MEMBER], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ARCHIVE,
+            sees(Verdict::NothingFound, &[(ARCHIVE, None, &[])]),
+        )
+        .extracting_with(Extractor::Zip64Entries, ARCHIVE, &[VERIFIED_ENTRY])
+        .opening_without_extracting(VERIFIED_ENTRY, Extractor::Zip);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::NotAmongExtractedMembers {
+            container: content_of(VERIFIED_ENTRY),
+            object: content_of(MEMBER),
+        })
+    );
+}
+
+#[test]
+fn a_container_whose_extractor_refused_every_member_was_opened_and_is_evidence_against_the_detection()
+ {
+    let scratch = Scratch::new("refused-every-member");
+    let request = scratch.request(ARCHIVE, &[VERIFIED_ENTRY, MEMBER], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ARCHIVE,
+            sees(Verdict::NothingFound, &[(ARCHIVE, None, &[])]),
+        )
+        .extracting_with(Extractor::Zip64Entries, ARCHIVE, &[VERIFIED_ENTRY])
+        .listing_members_and_refusing_them_all(VERIFIED_ENTRY);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::NotAmongExtractedMembers {
+            container: content_of(VERIFIED_ENTRY),
+            object: content_of(MEMBER),
+        })
+    );
+    assert!(no_detection_passes(
+        &judged_with_an_admission_and_a_decision(&request, proof)
+    ));
+}
+
+#[test]
+fn a_decision_never_passes_a_detection_under_a_pdf_qpdf_opened_without_crediting_its_attachment() {
+    let scratch = Scratch::new("pdf-opened-attachment-uncredited");
+    let request = scratch.request(ARCHIVE, &[VERIFIED_ENTRY, MEMBER], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ARCHIVE,
+            sees(Verdict::NothingFound, &[(ARCHIVE, None, &[])]),
+        )
+        .extracting_with(Extractor::Zip64Entries, ARCHIVE, &[VERIFIED_ENTRY])
+        .listing_attachments_and_crediting_none(VERIFIED_ENTRY);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::NotAmongExtractedMembers {
+            container: content_of(VERIFIED_ENTRY),
+            object: content_of(MEMBER),
+        })
+    );
+    assert!(no_detection_passes(
+        &judged_with_an_admission_and_a_decision(&request, proof)
+    ));
+}
+
+#[test]
+fn a_decision_never_passes_a_member_of_a_container_an_extractor_was_stopped_on_by_a_limit() {
+    for extractor in [Extractor::Zip, Extractor::PdfAttachments] {
+        let scratch = Scratch::new(&format!("stopped-{}", extractor.name()));
+        let request = scratch.request(ARCHIVE, &[VERIFIED_ENTRY, MEMBER], "Html.Big");
+        let reference = ReferenceStandIn::default()
+            .scanning(
+                ARCHIVE,
+                sees(Verdict::NothingFound, &[(ARCHIVE, None, &[])]),
+            )
+            .extracting_with(Extractor::Zip64Entries, ARCHIVE, &[VERIFIED_ENTRY])
+            .stopped_by_a_limit(VERIFIED_ENTRY, extractor);
+
+        let proof = proof_of(&scratch, &request, &reference);
+
+        assert_eq!(
+            proof,
+            Proof::NotConfirmed(Unconfirmed::ExtractionStopped {
+                container: content_of(VERIFIED_ENTRY),
+                object: content_of(MEMBER),
+            })
+        );
+        assert!(no_detection_passes(
+            &judged_with_an_admission_and_a_decision(&request, proof)
+        ));
+    }
+}
+
+#[test]
+fn an_extractor_stopped_after_it_opened_the_container_is_reported_as_stopped() {
+    let scratch = Scratch::new("stopped-after-opening");
+    let request = scratch.request(ARCHIVE, &[VERIFIED_ENTRY, MEMBER], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ARCHIVE,
+            sees(Verdict::NothingFound, &[(ARCHIVE, None, &[])]),
+        )
+        .extracting_with(Extractor::Zip64Entries, ARCHIVE, &[VERIFIED_ENTRY])
+        .extracting(VERIFIED_ENTRY, &[OTHER_MEMBER])
+        .stopped_by_a_limit(VERIFIED_ENTRY, Extractor::Zip);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::ExtractionStopped {
+            container: content_of(VERIFIED_ENTRY),
+            object: content_of(MEMBER),
+        })
+    );
+    assert!(no_detection_passes(
+        &judged_with_an_admission_and_a_decision(&request, proof)
+    ));
+}
+
+#[test]
+fn an_extraction_that_did_not_finish_fails_the_proof_loudly_rather_than_count_as_unopened() {
+    let scratch = Scratch::new("extraction-unfinished");
+    let request = scratch.request(ARCHIVE, &[VERIFIED_ENTRY, MEMBER], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ARCHIVE,
+            sees(Verdict::NothingFound, &[(ARCHIVE, None, &[])]),
+        )
+        .extracting_with(Extractor::Zip64Entries, ARCHIVE, &[VERIFIED_ENTRY])
+        .leaving_the_extraction_unfinished(VERIFIED_ENTRY);
+
+    let proved = prove(
+        std::slice::from_ref(&request),
+        &scratch.0.join("work"),
+        &reference,
+    );
+
+    assert!(matches!(
+        proved,
+        Err(ProofError::ExtractionUnfinished { .. })
+    ));
+}
+
+#[test]
+fn a_decision_passes_only_a_member_of_a_container_no_extractor_could_open_and_no_scan_reaches() {
+    let scratch = Scratch::new("nothing-opens");
+    let request = scratch.request(ARCHIVE, &[VERIFIED_ENTRY, MEMBER], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ARCHIVE,
+            sees(Verdict::NothingFound, &[(ARCHIVE, None, &[])]),
+        )
+        .extracting_with(Extractor::Zip64Entries, ARCHIVE, &[VERIFIED_ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::NotIndependentlyExtracted {
+            container: content_of(VERIFIED_ENTRY),
+            object: content_of(MEMBER),
+            verified_links: vec![ExtractedLink {
+                debar_path: ObjectPath(vec![content_of(VERIFIED_ENTRY)]),
+                extractors: BTreeSet::from([Extractor::Zip64Entries]),
+            }],
+        })
+    );
+    assert!(reference.scanned().contains(&content_of(VERIFIED_ENTRY)));
+    assert!(!judged_with_an_admission_and_a_decision(&request, proof).fails());
+}
+
+#[test]
+fn an_unreviewed_context_bound_program_refuses_every_lone_proof_and_every_decision() {
+    let scratch = Scratch::new("unreviewed-program");
+    let request = scratch.request(ARCHIVE, &[VERIFIED_ENTRY, MEMBER], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .bound_to_context("{}")
+        .scanning(
+            ARCHIVE,
+            sees(Verdict::NothingFound, &[(ARCHIVE, None, &[])]),
+        )
+        .extracting_with(Extractor::Zip64Entries, ARCHIVE, &[VERIFIED_ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::ContextBoundSignaturesUnreviewed)
+    );
+    assert!(no_detection_passes(
+        &judged_with_an_admission_and_a_decision(&request, proof)
+    ));
+}
+
+#[test]
+fn an_unreviewed_context_bound_program_refuses_a_lone_proof_the_object_alone_would_make() {
+    let scratch = Scratch::new("unreviewed-program-alone");
+    let request = scratch.request(ZIP64, &[ENTRY], "Html.Big");
+    scratch.export(ENTRY);
+    let reference = ReferenceStandIn::default()
+        .bound_to_context("{}")
+        .scanning(
+            ENTRY,
+            sees(Verdict::StrongIndicator, &[(ENTRY, None, &["Html.Big"])]),
+        )
+        .extracting(ZIP64, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::ContextBoundSignaturesUnreviewed)
+    );
+}
+
+#[test]
+fn a_first_match_detection_the_whole_input_run_does_not_reach_is_never_proved_alone() {
+    let scratch = Scratch::new("first-match-alone");
+    let request = scratch.first_match_request(ZIP64, &[ENTRY], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ENTRY,
+            sees(Verdict::StrongIndicator, &[(ENTRY, None, &["Html.Big"])]),
+        )
+        .extracting(ZIP64, &[ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::NotReportedForTheFile {
+            object: content_of(ENTRY),
+        })
+    );
+    assert!(reference.extracted_from().is_empty());
+}
+
+#[test]
+fn a_first_match_detection_is_proved_by_the_whole_input_run_with_every_match() {
+    let scratch = Scratch::new("first-match-whole");
+    let request = scratch.first_match_request(ARCHIVE, &[ENTRY], "Html.Big");
+    let reference = ReferenceStandIn::default().scanning(
+        ARCHIVE,
+        sees(
+            Verdict::StrongIndicator,
+            &[
+                (ARCHIVE, None, &["Html.First"]),
+                (ENTRY, Some(0), &["Html.Big"]),
+            ],
+        ),
+    );
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::Confirmed(Confirmation::InWholeInput {
+            object: content_of(ENTRY)
+        })
+    );
+}
+
+#[test]
+fn only_a_detection_the_reference_reported_another_name_beside_is_provable_only_in_the_whole_input()
+{
+    let input = content_of(b"input");
+    let child = content_of(b"child");
+    let kinds = [
+        DifferenceKind::DetectionOnlyInDebar {
+            path: ObjectPath(vec![child]),
+            debar_path: ObjectPath(vec![child]),
+            signature: "Html.Big".to_owned(),
+        },
+        DifferenceKind::DetectionNotReportedByReference {
+            debar_path: ObjectPath(vec![child]),
+            signature: "Html.Other".to_owned(),
+        },
+        DifferenceKind::DetectionOfAnotherClass {
+            debar_path: ObjectPath(vec![child]),
+            signature: "PUA.Html".to_owned(),
+        },
+    ];
+    let compared = ComparedInput {
+        name: "input".to_owned(),
+        input,
+        differences: kinds
+            .into_iter()
+            .map(|kind| Difference { input, kind })
+            .collect(),
+        reference_detections: BTreeSet::new(),
+        debar_detections: BTreeSet::new(),
+    };
+
+    let provable_in: Vec<ProvableIn> =
+        proof_requests(&compared, Path::new("input"), Path::new("objects"))
+            .into_iter()
+            .map(|request| request.provable_in)
+            .collect();
+
+    assert_eq!(
+        provable_in,
+        [
+            ProvableIn::WholeInputOrAlone,
+            ProvableIn::WholeInputOnly,
+            ProvableIn::WholeInputOnly,
+        ]
+    );
+}
+
+#[test]
+fn an_extraction_the_harness_cannot_read_stops_the_proof_with_an_error() {
+    let scratch = Scratch::new("unreadable-extraction");
+    let request = scratch.request(ZIP64, &[ENTRY], "Html.Big");
+    let reference = ReferenceStandIn::default().extracting_into_an_unreadable_directory(ZIP64);
+
+    let proved = prove(
+        std::slice::from_ref(&request),
+        &scratch.0.join("work"),
+        &reference,
+    );
+
+    assert!(proved.is_err());
+}

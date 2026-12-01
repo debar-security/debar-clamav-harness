@@ -9,6 +9,7 @@ use crate::scan_options::{SCAN_OPTIONS_VARIABLE, ScanOptions};
 pub const INPUT_VARIABLE: &str = "HARNESS_INPUT";
 pub const REPORT_VARIABLE: &str = "HARNESS_REPORT";
 pub const DATABASES_VARIABLE: &str = "HARNESS_DATABASES";
+pub const OBJECTS_VARIABLE: &str = "HARNESS_OBJECTS";
 
 #[derive(Debug)]
 pub struct DebarCommand {
@@ -34,6 +35,7 @@ impl DebarCommand {
         report: &Path,
         matching: Matching,
         scan_options: &ScanOptions,
+        exported_objects: &Path,
     ) -> Result<(), DebarCommandError> {
         let status = Command::new("sh")
             .arg("-c")
@@ -43,6 +45,7 @@ impl DebarCommand {
             .env(REPORT_VARIABLE, report)
             .env(MATCHING_VARIABLE, matching.word())
             .env(SCAN_OPTIONS_VARIABLE, scan_options.as_text())
+            .env(OBJECTS_VARIABLE, exported_objects)
             .status()
             .map_err(|error| DebarCommandError::NotStarted { error })?;
         if status.success() {

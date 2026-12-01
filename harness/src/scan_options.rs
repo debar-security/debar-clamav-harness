@@ -8,6 +8,33 @@ const OPTIONS_WITH_A_NUMBER: [&str; 4] = [
     "--max-file-size",
     "--max-recursion",
 ];
+const LIMIT_OFF: &str = "0";
+const LARGEST_SIZE: &str = "9223372036854775807";
+const LARGEST_COUNT: &str = "4294967295";
+const DEEPEST_RECURSION_THE_REFERENCE_ACCEPTS: &str = "100";
+const PROOF_SCAN_TIME_MILLISECONDS: &str = "600000";
+const PROOF_WALL_CLOCK_SECONDS: &str = "900";
+const PROOF_PCRE_MATCH_LIMIT: &str = "100000000";
+const PROOF_PCRE_RECURSION_LIMIT: &str = "1000000";
+const LIMITS_RAISED_FOR_PROOF: [(&str, &str); 16] = [
+    ("--max-files", LIMIT_OFF),
+    ("--max-scan-size", LIMIT_OFF),
+    ("--max-file-size", LIMIT_OFF),
+    ("--max-recursion", DEEPEST_RECURSION_THE_REFERENCE_ACCEPTS),
+    ("--max-scan-time", PROOF_SCAN_TIME_MILLISECONDS),
+    ("--max-embedded-pe", LARGEST_SIZE),
+    ("--max-html-normalize", LARGEST_SIZE),
+    ("--max-html-no-tags", LARGEST_SIZE),
+    ("--max-script-normalize", LARGEST_SIZE),
+    ("--max-zip-type-rcg", LARGEST_SIZE),
+    ("--max-partitions", LARGEST_COUNT),
+    ("--max-icons-pe", LARGEST_COUNT),
+    ("--pcre-match-limit", PROOF_PCRE_MATCH_LIMIT),
+    ("--pcre-recmatch-limit", PROOF_PCRE_RECURSION_LIMIT),
+    ("--pcre-max-file-size", LIMIT_OFF),
+    ("--wall-clock-limit", PROOF_WALL_CLOCK_SECONDS),
+];
+const PROOF_FLAGS: [&str; 1] = ["--disable-cache"];
 const RAW_ONLY: &str = "--raw-only";
 const ALERT_EXCEEDS_MAX: &str = "--alert-exceeds-max";
 const OPTIONS_ALONE: [&str; 2] = [RAW_ONLY, ALERT_EXCEEDS_MAX];
@@ -57,6 +84,20 @@ impl ScanOptions {
     #[must_use]
     pub fn words(&self) -> &[String] {
         &self.words
+    }
+
+    #[must_use]
+    pub fn raised_for_proof(&self) -> Option<Vec<String>> {
+        if self.words.iter().any(|word| word == RAW_ONLY) {
+            return None;
+        }
+        let mut words = vec![ALERT_EXCEEDS_MAX.to_owned()];
+        for (option, raised) in LIMITS_RAISED_FOR_PROOF {
+            words.push(option.to_owned());
+            words.push(raised.to_owned());
+        }
+        words.extend(PROOF_FLAGS.iter().map(|flag| (*flag).to_owned()));
+        Some(words)
     }
 
     #[must_use]

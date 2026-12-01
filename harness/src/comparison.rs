@@ -3,7 +3,7 @@ use std::fmt;
 
 use harness_report::{Object, ObjectId, Report, Sha256};
 
-use crate::difference::{Difference, DifferenceKind, ObjectPath};
+use crate::difference::{DetectionClass, Difference, DifferenceKind, ObjectPath};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DifferentInputs {
@@ -24,7 +24,7 @@ impl fmt::Display for DifferentInputs {
 impl std::error::Error for DifferentInputs {}
 
 pub fn compare(reference: &Report, debar: &Report) -> Result<Vec<Difference>, DifferentInputs> {
-    compare_with(reference, debar, Detections::PerObjectSets)
+    compare_in_full(reference, None, debar)
 }
 
 pub fn compare_first_match(
@@ -32,52 +32,70 @@ pub fn compare_first_match(
     reference_every_match: &Report,
     debar: &Report,
 ) -> Result<Vec<Difference>, DifferentInputs> {
+    compare_in_full(reference, Some(reference_every_match), debar)
+}
+
+pub fn compare_in_full(
+    reference: &Report,
+    reference_every_match: Option<&Report>,
+    debar: &Report,
+) -> Result<Vec<Difference>, DifferentInputs> {
+    let Some(reference_every_match) = reference_every_match else {
+        return compare_with(reference, debar, Detections::PerObjectSets);
+    };
     same_input(reference, reference_every_match)?;
+    let allowed = every_detection(reference_every_match);
+    if allowed.is_empty() && every_detection(reference).is_empty() {
+        return compare_with(reference, debar, Detections::PerObjectSets);
+    }
     let mut differences = compare_with(reference, debar, Detections::FirstMatchName)?;
     let input = reference.top_level().sha256;
-    let allowed = every_detection(reference_every_match);
     let reference_classes: BTreeSet<DetectionClass> = every_detection(reference)
         .iter()
         .map(|signature| DetectionClass::of(signature))
         .collect();
-    for signature in every_detection(debar) {
-        let kind = if !allowed.contains(&signature) {
-            DifferenceKind::DetectionNotReportedByReference { signature }
-        } else if !reference_classes.contains(&DetectionClass::of(&signature)) {
-            DifferenceKind::DetectionOfAnotherClass { signature }
-        } else {
-            continue;
-        };
-        differences.push(Difference { input, kind });
+    let debar_paths = debar_paths(debar);
+    for object in debar.objects() {
+        let signatures: BTreeSet<&String> = object.detections.iter().collect();
+        for signature in signatures {
+            let debar_path = debar_paths.get(&object.id).cloned().unwrap_or_default();
+            let signature = signature.clone();
+            let kind = if !allowed.contains(&signature) {
+                DifferenceKind::DetectionNotReportedByReference {
+                    debar_path,
+                    signature,
+                }
+            } else if !reference_classes.contains(&DetectionClass::of(&signature)) {
+                DifferenceKind::DetectionOfAnotherClass {
+                    debar_path,
+                    signature,
+                }
+            } else {
+                continue;
+            };
+            differences.push(Difference { input, kind });
+        }
     }
     Ok(differences)
+}
+
+fn debar_paths(debar: &Report) -> BTreeMap<ObjectId, ObjectPath> {
+    let mut paths = BTreeMap::from([(debar.top_level().id, ObjectPath::default())]);
+    for object in debar.objects().skip(1) {
+        let parent_path = object
+            .parent
+            .and_then(|parent| paths.get(&parent))
+            .cloned()
+            .unwrap_or_default();
+        paths.insert(object.id, parent_path.child(object.sha256));
+    }
+    paths
 }
 
 #[derive(Clone, Copy)]
 enum Detections {
     PerObjectSets,
     FirstMatchName,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum DetectionClass {
-    Strong,
-    PotentiallyUnwanted,
-}
-
-const POTENTIALLY_UNWANTED_PREFIXES: [&str; 3] = ["PUA.", "Heuristics.", "BC.Heuristics."];
-
-impl DetectionClass {
-    fn of(signature: &str) -> Self {
-        if POTENTIALLY_UNWANTED_PREFIXES
-            .iter()
-            .any(|prefix| signature.starts_with(prefix))
-        {
-            Self::PotentiallyUnwanted
-        } else {
-            Self::Strong
-        }
-    }
 }
 
 #[must_use]
@@ -110,6 +128,7 @@ fn compare_with(
     let mut comparison = Comparison {
         reference: children_by_parent(reference),
         debar: children_by_parent(debar),
+        debar_paths: debar_paths(debar),
         detections,
         kinds: Vec::new(),
     };
@@ -152,6 +171,7 @@ fn children_by_parent(report: &Report) -> ChildrenByParent<'_> {
 struct Comparison<'report> {
     reference: ChildrenByParent<'report>,
     debar: ChildrenByParent<'report>,
+    debar_paths: BTreeMap<ObjectId, ObjectPath>,
     detections: Detections,
     kinds: Vec<DifferenceKind>,
 }
@@ -162,15 +182,25 @@ enum Side {
 }
 
 impl Comparison<'_> {
+    fn debar_path(&self, debar: &Object) -> ObjectPath {
+        self.debar_paths.get(&debar.id).cloned().unwrap_or_default()
+    }
+
     fn compare_paired(&mut self, path: &ObjectPath, reference: &Object, debar: &Object) {
         self.compare_facts(path, reference, debar);
         match self.detections {
             Detections::PerObjectSets => {
-                self.compare_detections(path, &reference.detections, &debar.detections);
+                let debar_path = self.debar_path(debar);
+                self.compare_detections(
+                    path,
+                    &debar_path,
+                    &reference.detections,
+                    &debar.detections,
+                );
             }
             Detections::FirstMatchName => {}
         }
-        self.compare_children(path, reference.id, debar.id);
+        self.compare_children(path, reference.id, debar);
     }
 
     fn compare_facts(&mut self, path: &ObjectPath, reference: &Object, debar: &Object) {
@@ -203,7 +233,13 @@ impl Comparison<'_> {
         }
     }
 
-    fn compare_detections(&mut self, path: &ObjectPath, reference: &[String], debar: &[String]) {
+    fn compare_detections(
+        &mut self,
+        path: &ObjectPath,
+        debar_path: &ObjectPath,
+        reference: &[String],
+        debar: &[String],
+    ) {
         let reference: BTreeSet<&String> = reference.iter().collect();
         let debar: BTreeSet<&String> = debar.iter().collect();
         for signature in reference.difference(&debar) {
@@ -215,21 +251,22 @@ impl Comparison<'_> {
         for signature in debar.difference(&reference) {
             self.kinds.push(DifferenceKind::DetectionOnlyInDebar {
                 path: path.clone(),
+                debar_path: debar_path.clone(),
                 signature: (*signature).clone(),
             });
         }
     }
 
-    fn compare_children(&mut self, path: &ObjectPath, reference: ObjectId, debar: ObjectId) {
+    fn compare_children(&mut self, path: &ObjectPath, reference: ObjectId, debar: &Object) {
         let reference_children = self.reference.get(&reference).cloned().unwrap_or_default();
-        let debar_children = self.debar.get(&debar).cloned().unwrap_or_default();
+        let debar_children = self.debar.get(&debar.id).cloned().unwrap_or_default();
         let pairing = pair_children(&reference_children, &debar_children);
         for (child, counterpart) in reference_children.iter().zip(&pairing.counterparts) {
             match counterpart.and_then(|index| debar_children.get(index)) {
                 Some(debar_child) => {
                     self.compare_paired(&path.child(child.sha256), child, debar_child);
                 }
-                None => self.report_unmatched(path, child, &Side::Reference),
+                None => self.report_unmatched(path, child, &Side::Reference, None),
             }
         }
         for debar_child in pairing
@@ -237,11 +274,17 @@ impl Comparison<'_> {
             .iter()
             .filter_map(|index| debar_children.get(*index))
         {
-            self.report_unmatched(path, debar_child, &Side::Debar);
+            self.report_unmatched(path, debar_child, &Side::Debar, debar.file_type.as_deref());
         }
     }
 
-    fn report_unmatched(&mut self, parent_path: &ObjectPath, object: &Object, side: &Side) {
+    fn report_unmatched(
+        &mut self,
+        parent_path: &ObjectPath,
+        object: &Object,
+        side: &Side,
+        container_type: Option<&str>,
+    ) {
         let path = parent_path.child(object.sha256);
         let file_type = object.file_type.clone();
         let detections = object.detections.clone();
@@ -257,15 +300,21 @@ impl Comparison<'_> {
             Side::Debar => (
                 DifferenceKind::ObjectOnlyInDebar {
                     path: path.clone(),
+                    debar_path: self.debar_path(object),
                     file_type,
+                    container_type: container_type.map(str::to_owned),
                     detections,
                 },
                 self.debar.get(&object.id).cloned().unwrap_or_default(),
             ),
         };
         self.kinds.push(kind);
+        if let (Side::Debar, Detections::PerObjectSets) = (side, self.detections) {
+            let debar_path = self.debar_path(object);
+            self.compare_detections(&path, &debar_path, &[], &object.detections);
+        }
         for child in children {
-            self.report_unmatched(&path, child, side);
+            self.report_unmatched(&path, child, side, object.file_type.as_deref());
         }
     }
 }

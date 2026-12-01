@@ -1,3 +1,4 @@
+pub mod clean;
 pub mod comparison;
 pub mod console;
 pub mod debar_command;
@@ -5,6 +6,7 @@ pub mod difference;
 pub mod inputs;
 pub mod matching;
 pub mod observer;
+pub mod proof;
 pub mod ratchet;
 pub mod run;
 pub mod scan_options;
