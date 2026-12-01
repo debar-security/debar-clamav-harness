@@ -37,14 +37,21 @@ jobs:
     outputs:
       debar-sha: ${{ steps.commit.outputs.sha }}
       judgement-key: ${{ steps.commit.outputs.judgement-key }}
+      reports: ${{ steps.commit.outputs.reports }}
       judge: ${{ steps.judged.outputs.cache-hit != 'true' || inputs.judge-again == true }}
     steps:
       - name: Resolve the Debar commit
         id: commit
         run: |
           sha="$(gh api "repos/debar-security/debar/commits/${DEBAR_REF:-main}" --jq .sha)"
+          if [ "$GITHUB_REF" = refs/heads/main ] && { [ -z "$DEBAR_REF" ] || [ "$DEBAR_REF" = main ]; }; then
+            reports=true
+          else
+            reports=false
+          fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "judgement-key=clean-files-debar-$sha-harness-$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "reports=$reports" >> "$GITHUB_OUTPUT"
+          echo "judgement-key=clean-files-debar-$sha-harness-$GITHUB_SHA-reported-$reports" >> "$GITHUB_OUTPUT"
           echo "Debar ${DEBAR_REF:-main} is $sha" >> "$GITHUB_STEP_SUMMARY"
         env:
           DEBAR_REF: ${{ inputs.debar-ref }}
@@ -157,19 +164,19 @@ jobs:
       - name: Read the judgement
         id: judged
         run: echo "judgement=$(cat judgement)" >> "$GITHUB_OUTPUT"
-      - name: Remember the judgement, so later runs skip this commit
-        if: steps.judged.outputs.judgement != 'error'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: judgement
-          key: ${{ needs.choose.outputs.judgement-key }}
       - name: Keep the false-positive issue up to date
-        if: github.ref == 'refs/heads/main' && (inputs.debar-ref == '' || inputs.debar-ref == 'main')
+        if: needs.choose.outputs.reports == 'true'
         run: ./report-judgement --clean-files "$(cat judgement)" "$DEBAR_SHA" "$RUN_URL"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           DEBAR_SHA: ${{ needs.choose.outputs.debar-sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      - name: Remember the judgement once it is reported, so later runs skip this commit
+        if: steps.judged.outputs.judgement != 'error'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: judgement
+          key: ${{ needs.choose.outputs.judgement-key }}
       - name: Fail when Debar made a detection the reference does not make on a clean file, or nothing was judged
         run: test "$(cat judgement)" = passed

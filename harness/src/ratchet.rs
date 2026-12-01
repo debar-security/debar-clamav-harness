@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::io::BufRead;
 
-use harness_report::Sha256;
+use harness_report::{Sha256, Verdict};
 use serde_json::{Map, Value};
 
 use crate::difference::{DetectionClass, Difference, DifferenceKind, ObjectPath};
@@ -12,6 +12,9 @@ use crate::proof::{
 
 const INPUT_FIELD: &str = "input";
 const KIND_FIELD: &str = "kind";
+const VERDICT_DIFFERS_KIND: &str = "verdict_differs";
+const REFERENCE_VERDICT_FIELD: &str = "reference";
+const DEBAR_VERDICT_FIELD: &str = "debar";
 const GAP_FIELD: &str = "gap";
 const CAUSE_FIELD: &str = "cause";
 const DECISION_FIELD: &str = "decision";
@@ -394,6 +397,7 @@ impl KnownDifferences {
                 .get(KIND_FIELD)
                 .and_then(Value::as_str)
                 .is_some_and(DifferenceKind::is_addition_by_kind)
+                || names_a_stronger_verdict_from_debar(&fields)
             {
                 return Err(malformed(
                     line,
@@ -557,8 +561,26 @@ fn decision(line: usize, fields: &mut Map<String, Value>) -> Result<Decision, Di
 
 fn sentence(fields: &mut Map<String, Value>, name: &str) -> Option<String> {
     match fields.remove(name) {
-        Some(Value::String(text)) => Some(text),
+        Some(Value::String(text)) if !text.trim().is_empty() => Some(text),
         _ => None,
+    }
+}
+
+fn names_a_stronger_verdict_from_debar(fields: &LineFields) -> bool {
+    let verdict = |name: &str| {
+        fields
+            .get(name)
+            .and_then(|value| serde_json::from_value::<Verdict>(value.clone()).ok())
+    };
+    match (
+        verdict(REFERENCE_VERDICT_FIELD),
+        verdict(DEBAR_VERDICT_FIELD),
+    ) {
+        (Some(reference), Some(debar)) => {
+            fields.get(KIND_FIELD).and_then(Value::as_str) == Some(VERDICT_DIFFERS_KIND)
+                && DifferenceKind::VerdictDiffers { reference, debar }.is_addition()
+        }
+        (None, _) | (_, None) => false,
     }
 }
 

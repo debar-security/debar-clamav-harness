@@ -8,13 +8,15 @@ docker_cli_image='docker.io/library/docker:28.5.2-cli@sha256:625d9431a9f54c5a2bc
 docker_cli="$repository/target/docker-cli/docker"
 temporary_directory="$repository/target/tmp"
 
-mkdir -p "$(dirname "$docker_cli")" "$temporary_directory"
-"$repository/in-toolchain" cargo build --release --locked --workspace >&2
+could_not_start=2
+
+mkdir -p "$(dirname "$docker_cli")" "$temporary_directory" || exit "$could_not_start"
+"$repository/in-toolchain" cargo build --release --locked --workspace >&2 || exit "$could_not_start"
 
 if [ ! -x "$docker_cli" ]; then
-    container="$(docker create "$docker_cli_image")"
-    docker cp "$container:/usr/local/bin/docker" "$docker_cli" >&2
-    docker rm "$container" > /dev/null
+    container="$(docker create "$docker_cli_image")" || exit "$could_not_start"
+    docker cp "$container:/usr/local/bin/docker" "$docker_cli" >&2 || exit "$could_not_start"
+    docker rm "$container" > /dev/null || exit "$could_not_start"
 fi
 
 exec docker run --rm \

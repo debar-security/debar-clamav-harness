@@ -785,6 +785,33 @@ fn the_known_differences_refuse_every_kind_of_addition() {
 }
 
 #[test]
+fn the_known_differences_refuse_a_stronger_verdict_from_debar_and_keep_a_weaker_one() {
+    for stronger in [
+        r#"{"kind":"verdict_differs","reference":"nothing_found","debar":"strong_indicator"}"#,
+        r#"{"kind":"verdict_differs","reference":"potentially_unwanted","debar":"strong_indicator"}"#,
+        r#"{"kind":"verdict_differs","reference":"nothing_found","debar":"potentially_unwanted","gap":"a gap"}"#,
+    ] {
+        assert!(
+            matches!(
+                KnownDifferences::read(stronger.as_bytes()),
+                Err(DifferenceListError::Malformed { line: 1, .. })
+            ),
+            "{stronger}"
+        );
+    }
+    for weaker_or_unordered in [
+        r#"{"kind":"verdict_differs","reference":"strong_indicator","debar":"nothing_found"}"#,
+        r#"{"kind":"verdict_differs","reference":"trusted","debar":"strong_indicator"}"#,
+        r#"{"kind":"verdict_differs","debar":"nothing_found","gap":"a gap"}"#,
+    ] {
+        assert!(
+            KnownDifferences::read(weaker_or_unordered.as_bytes()).is_ok(),
+            "{weaker_or_unordered}"
+        );
+    }
+}
+
+#[test]
 fn with_first_match_a_detection_of_another_class_passes_when_the_whole_input_run_confirms_it() {
     let another_class = Difference {
         input: sha(1),
@@ -846,6 +873,9 @@ fn a_decision_names_who_decided_and_the_evidence_as_sentences() {
         format!(r#"{open},"evidence":"Seen"}}"#),
         format!(r#"{open},"decision":3,"evidence":"Seen"}}"#),
         format!(r#"{open},"decision":"Kept","evidence":["Seen"]}}"#),
+        format!(r#"{open},"decision":"","evidence":"Seen"}}"#),
+        format!(r#"{open},"decision":"Kept","evidence":"  "}}"#),
+        format!(r#"{open},"decision":" \t","evidence":"\n"}}"#),
     ] {
         assert!(
             matches!(

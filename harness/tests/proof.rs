@@ -788,6 +788,45 @@ fn an_exported_object_whose_content_is_not_what_debar_reported_cannot_be_proved(
 }
 
 #[test]
+fn each_input_is_judged_on_its_own_export_of_an_object_another_input_shares() {
+    const OTHER_ZIP64: &[u8] = b"another ZIP64 archive the reference cannot open";
+    for wrong_export_first in [false, true] {
+        let scratch = Scratch::new(&format!("own-export-{wrong_export_first}"));
+        let right = scratch.request(ZIP64, &[ENTRY], "Html.Big");
+        let mut wrong = scratch.request(OTHER_ZIP64, &[ENTRY], "Html.Big");
+        wrong.exported_objects = scratch.0.join("other-objects");
+        scratch.export(ENTRY);
+        scratch.file(&format!("other-objects/{}", content_of(ENTRY)), CARVED);
+        let reference = ReferenceStandIn::default()
+            .scanning(
+                ENTRY,
+                sees(Verdict::StrongIndicator, &[(ENTRY, None, &["Html.Big"])]),
+            )
+            .extracting(ZIP64, &[ENTRY])
+            .extracting(OTHER_ZIP64, &[ENTRY]);
+        let requests = if wrong_export_first {
+            vec![wrong.clone(), right.clone()]
+        } else {
+            vec![right.clone(), wrong.clone()]
+        };
+
+        let proofs = prove(&requests, &scratch.0.join("work"), &reference).unwrap();
+
+        assert_eq!(
+            proofs.of(&wrong.detection),
+            Proof::NotConfirmed(Unconfirmed::ExportedContentDiffers {
+                object: content_of(ENTRY),
+                exported: content_of(CARVED),
+            })
+        );
+        assert!(!matches!(
+            proofs.of(&right.detection),
+            Proof::NotConfirmed(Unconfirmed::ExportedContentDiffers { .. })
+        ));
+    }
+}
+
+#[test]
 fn a_detection_no_proof_scan_was_made_for_is_not_confirmed() {
     let scratch = Scratch::new("no-scan");
     let proofs = prove(&[], &scratch.0.join("work"), &ReferenceStandIn::default()).unwrap();

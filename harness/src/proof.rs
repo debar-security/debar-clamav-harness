@@ -1,3 +1,4 @@
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File};
@@ -493,7 +494,7 @@ enum Export {
 }
 
 struct LoneProofs {
-    exports: BTreeMap<Sha256, Export>,
+    exports: BTreeMap<(PathBuf, Sha256), Export>,
     shown_in_input: BTreeMap<Sha256, PathBuf>,
     extracted: BTreeMap<Sha256, BTreeMap<Extractor, BTreeSet<Sha256>>>,
     opened: BTreeMap<Sha256, BTreeSet<Extractor>>,
@@ -527,9 +528,9 @@ impl LoneProofs {
             lone.shown_in_input
                 .insert(request.detection.input, request.input_file.clone());
             for object in &request.detection.debar_path.0 {
-                if !lone.exports.contains_key(object) {
-                    let export = exported_object(&request.exported_objects, *object)?;
-                    lone.exports.insert(*object, export);
+                let exported_by_this_input = (request.exported_objects.clone(), *object);
+                if let Entry::Vacant(unread) = lone.exports.entry(exported_by_this_input) {
+                    unread.insert(exported_object(&request.exported_objects, *object)?);
                 }
             }
         }
@@ -642,7 +643,8 @@ impl LoneProofs {
                 if self.shown_in_input.contains_key(object) {
                     continue;
                 }
-                if let Some(Export::Matches(file)) = self.exports.get(object) {
+                let exported_by_this_input = (unreached.request.exported_objects.clone(), *object);
+                if let Some(Export::Matches(file)) = self.exports.get(&exported_by_this_input) {
                     self.shown_in_input.insert(*object, file.clone());
                     taken = true;
                 }
@@ -781,7 +783,7 @@ impl LoneProofs {
         let detection = &unreached.request.detection;
         let object = detection.object();
         let chain = detection.chain();
-        self.exports_agree(&detection.debar_path)?;
+        self.exports_agree(unreached.request)?;
         let shown = self.shown_prefix(unreached);
         if shown <= unreached.deepest_reached {
             return Err(Unconfirmed::ObjectNotExported {
@@ -887,9 +889,10 @@ impl LoneProofs {
         Ok(confirmed_in)
     }
 
-    fn exports_agree(&self, debar_path: &ObjectPath) -> Result<(), Unconfirmed> {
-        for object in &debar_path.0 {
-            if let Some(Export::Differs(exported)) = self.exports.get(object) {
+    fn exports_agree(&self, request: &ProofRequest) -> Result<(), Unconfirmed> {
+        for object in &request.detection.debar_path.0 {
+            let exported_by_this_input = (request.exported_objects.clone(), *object);
+            if let Some(Export::Differs(exported)) = self.exports.get(&exported_by_this_input) {
                 return Err(Unconfirmed::ExportedContentDiffers {
                     object: *object,
                     exported: *exported,

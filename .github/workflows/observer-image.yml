@@ -70,6 +70,25 @@ jobs:
           if grep --quiet 'Heuristics.Limits.Exceeded' "$RUNNER_TEMP/reports/eicar-raised.jsonl"; then exit 1; fi
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Apply a PCRE match limit to matching, so a raised or lowered limit takes effect
+        run: |
+          mkdir -p "$RUNNER_TEMP/pcre-input" "$RUNNER_TEMP/pcre-reports"
+          chmod 777 "$RUNNER_TEMP/pcre-reports"
+          printf 'Harness.Pcre-Limit-1;Engine:81-255,Target:0;0&1;686172;0/har(ne|ss)*ok/\n' > "$RUNNER_TEMP/pcre-limit.ldb"
+          python3 -I -c 'import sys; open(sys.argv[1], "w").write("har" + "ness" * 300 + "ok\n")' "$RUNNER_TEMP/pcre-input/backtracking.txt"
+          for limit in default 2; do
+            if [ "$limit" = default ]; then limit_option=""; else limit_option="--pcre-match-limit $limit"; fi
+            docker run --rm --network none \
+              --volume "$RUNNER_TEMP/pcre-input:/input:ro" \
+              --volume "$RUNNER_TEMP/pcre-reports:/reports" \
+              --volume "$RUNNER_TEMP/pcre-limit.ldb:/pcre-limit.ldb:ro" \
+              "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" --trust-probe /pcre-limit.ldb --disable-cache $limit_option \
+              /input/backtracking.txt "/reports/$limit.jsonl"
+          done
+          grep --quiet '"detections":\[[^]]*"Harness.Pcre-Limit-1' "$RUNNER_TEMP/pcre-reports/default.jsonl"
+          if grep --quiet 'Harness.Pcre-Limit-1' "$RUNNER_TEMP/pcre-reports/2.jsonl"; then exit 1; fi
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
       - name: Report a limit a scan reaches, so a proof scan that did not finish proves nothing
         run: |
           mkdir -p "$RUNNER_TEMP/nested-input"
@@ -448,7 +467,7 @@ jobs:
           docker run --rm --network none \
             --volume "$RUNNER_TEMP/stopped-input:/input:ro" \
             --volume "$RUNNER_TEMP/stopped:/extracted" \
-            --env INDEPENDENT_EXTRACT_SECONDS_PER_OBJECT=0.005 \
+            --env INDEPENDENT_EXTRACT_SECONDS_PER_COMMAND=0.005 \
             --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
             /input/many-entries.zip /extracted/many-entries /input/large.pdf /extracted/large
           test -f "$RUNNER_TEMP/stopped/many-entries/zip.stopped"

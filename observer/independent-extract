@@ -1,7 +1,7 @@
 #!/bin/sh
 set -u
 
-seconds_per_object="${INDEPENDENT_EXTRACT_SECONDS_PER_OBJECT:-600}"
+seconds_per_command="${INDEPENDENT_EXTRACT_SECONDS_PER_COMMAND:-600}"
 largest_extracted_file_kib="${INDEPENDENT_EXTRACT_LARGEST_FILE_KIB:-2097152}"
 unmatchable_password='-pindependent-extract:no-entry-is-ever-decrypted:7f3c9a1e5b2d4086'
 
@@ -17,9 +17,9 @@ case "$largest_extracted_file_kib" in
         ;;
 esac
 
-case "$seconds_per_object" in
+case "$seconds_per_command" in
     "" | *[!0-9.]* | .* | *. | *.*.*)
-        echo "independent-extract: INDEPENDENT_EXTRACT_SECONDS_PER_OBJECT must be a number of seconds" >&2
+        echo "independent-extract: INDEPENDENT_EXTRACT_SECONDS_PER_COMMAND must be a number of seconds" >&2
         exit 2
         ;;
 esac
@@ -65,7 +65,7 @@ bound_each_file_written() {
 }
 
 zip_listing() {
-    timeout --kill-after=10 "$seconds_per_object" \
+    timeout --kill-after=10 "$seconds_per_command" \
         7z l -slt -tzip "$unmatchable_password" -- "$1" < /dev/null 2> "$2"
 }
 
@@ -186,7 +186,7 @@ extract_zip() {
     (
         cd "$work" || exit 1
         bound_each_file_written
-        timeout --kill-after=10 "$seconds_per_object" \
+        timeout --kill-after=10 "$seconds_per_command" \
             7z x -tzip -y "$unmatchable_password" -bso0 -bse0 -bsp0 -o"$work" -- "$archive" < /dev/null
     )
     extraction_status=$?
@@ -244,7 +244,7 @@ pdf_starts_at_its_first_byte() {
 extract_pdf_attachments() {
     mkdir -p "$2/pdf-attachments" || exit 1
     private="$(realpath -e -- "$(mktemp -d)")" || exit 1
-    listing="$(timeout --kill-after=10 "$seconds_per_object" \
+    listing="$(timeout --kill-after=10 "$seconds_per_command" \
         qpdf --warning-exit-0 --json --json-key=attachments -- "$1" < /dev/null 2> "$private/listing-errors")"
     listing_status=$?
     if [ "$listing_status" -ne 0 ]; then
@@ -269,7 +269,7 @@ extract_pdf_attachments() {
         fi
         (
             bound_each_file_written
-            timeout --kill-after=10 "$seconds_per_object" \
+            timeout --kill-after=10 "$seconds_per_command" \
                 qpdf --show-attachment="$key" -- "$1" < /dev/null 2> "$private/attachment-errors" > "$private/pdf-attachments/$number"
         )
         attachment_status=$?
