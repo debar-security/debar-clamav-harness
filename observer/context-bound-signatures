@@ -11,6 +11,13 @@ fail() {
 }
 
 [ -r "$reviewed_bytecode_names" ] || fail "cannot read $reviewed_bytecode_names"
+braces=0
+grep --quiet -e '{' -e '}' -- "$reviewed_bytecode_names" || braces=$?
+case "$braces" in
+    0) fail "a name in $reviewed_bytecode_names holds a brace, which marks an unreviewed program" ;;
+    1) ;;
+    *) fail "cannot read $reviewed_bytecode_names" ;;
+esac
 
 unpacked="$(mktemp -d)" || fail "cannot make a temporary directory"
 bound="$(mktemp)" || fail "cannot make a temporary file"

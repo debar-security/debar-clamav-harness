@@ -129,6 +129,15 @@ jobs:
             > "$RUNNER_TEMP/context-bound-no-review.txt" || listed=$?
           test "$listed" -ne 0
           test ! -s "$RUNNER_TEMP/context-bound-no-review.txt"
+          mkdir -p "$RUNNER_TEMP/brace-review"
+          printf '2a4721a01704a7cdb4916ddafd68f816b8e03dd3bc423ed61ca98fd36e0ab983\tBC.Legacy.Exploit.CVE_2011_4373-2.{}\n' \
+            > "$RUNNER_TEMP/brace-review/reviewed-bytecode-names"
+          listed=0
+          docker run --rm --network none --volume "$RUNNER_TEMP/brace-review:/usr/local/share/clamav-observer:ro" \
+            --entrypoint /usr/local/bin/context-bound-signatures "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            > "$RUNNER_TEMP/context-bound-brace-review.txt" || listed=$?
+          test "$listed" -ne 0
+          test ! -s "$RUNNER_TEMP/context-bound-brace-review.txt"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Extract a ZIP64 entry and a file attached inside a PDF independently, each verified as its cause, as a proof does
@@ -381,7 +390,10 @@ jobs:
           open(directory + "/forged-message.pdf", "wb").write(body)
           header_only = open(directory + "/header-only.pdf", "rb").read()
           open(directory + "/header-at-the-window-edge.pdf", "wb").write(b"J" * 1023 + header_only)
-          open(directory + "/header-beyond-the-window.pdf", "wb").write(b"J" * 1028 + header_only)' "$RUNNER_TEMP/format-input"
+          open(directory + "/header-at-byte-1024.pdf", "wb").write(b"J" * 1024 + header_only)
+          open(directory + "/header-at-byte-1025.pdf", "wb").write(b"J" * 1025 + header_only)
+          open(directory + "/lowercase-header.pdf", "wb").write(b"J" * 512 + header_only.replace(b"%PDF-", b"%pdf-"))
+          open(directory + "/header-past-the-window.pdf", "wb").write(b"J" * 1032 + header_only)' "$RUNNER_TEMP/format-input"
           forged=0
           docker run --rm --network none --volume "$RUNNER_TEMP/format-input:/work:ro" --workdir /work \
             --entrypoint qpdf "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" --warning-exit-0 --json --json-key=attachments -- forged-message.pdf \
@@ -405,15 +417,18 @@ jobs:
             /input/one-volume-of-several.zip /extracted/one-volume-of-several \
             /input/forged-message.pdf /extracted/forged-message \
             /input/header-at-the-window-edge.pdf /extracted/header-at-the-window-edge \
-            /input/header-beyond-the-window.pdf /extracted/header-beyond-the-window
+            /input/header-at-byte-1024.pdf /extracted/header-at-byte-1024 \
+            /input/header-at-byte-1025.pdf /extracted/header-at-byte-1025 \
+            /input/lowercase-header.pdf /extracted/lowercase-header \
+            /input/header-past-the-window.pdf /extracted/header-past-the-window
           for directory in text header-only whole cut-before-its-header one-volume-of-several forged-message \
-            header-at-the-window-edge header-beyond-the-window; do
+            header-at-the-window-edge header-at-byte-1024 header-at-byte-1025 lowercase-header header-past-the-window; do
             test -f "$RUNNER_TEMP/format/$directory/extraction.finished"
           done
-          for unopenable in text header-beyond-the-window; do
+          for unopenable in text header-past-the-window; do
             test -z "$(find "$RUNNER_TEMP/format/$unopenable" -name '*.opened' -o -name '*.stopped' -o -name '*.failed')"
           done
-          for stopped in header-only forged-message header-at-the-window-edge; do
+          for stopped in header-only forged-message header-at-the-window-edge header-at-byte-1024 header-at-byte-1025 lowercase-header; do
             test "$(cd "$RUNNER_TEMP/format/$stopped" && ls -- *.opened *.stopped *.failed 2> /dev/null)" = "pdf-attachments.stopped"
           done
           test "$(cd "$RUNNER_TEMP/format/cut-before-its-header" && ls -- *.opened *.stopped *.failed 2> /dev/null)" = "zip.stopped"
