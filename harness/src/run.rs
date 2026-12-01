@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::{self, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use harness_report::{Report, ReportError, Sha256};
 
@@ -261,7 +261,8 @@ pub fn measure_coverage(
             }
             Err(
                 fatal @ (DebarCommandError::NotStarted { .. }
-                | DebarCommandError::NotStopped { .. }),
+                | DebarCommandError::NotStopped { .. }
+                | DebarCommandError::ContainersNotCleared { .. }),
             ) => {
                 return Err(RunError::DebarCommand(fatal));
             }
@@ -465,14 +466,32 @@ const DIRECTORIES_THE_SETUP_DELETES: [&str; 6] = [
 
 #[must_use]
 pub fn lies_where_the_work_directory_setup_deletes(work_directory: &Path, path: &Path) -> bool {
-    let absolute = |path: &Path| {
-        std::env::current_dir().map_or_else(|_| path.to_owned(), |current| current.join(path))
-    };
-    let (work_directory, path) = (absolute(work_directory), absolute(path));
+    let (work_directory, path) = (resolved(work_directory), resolved(path));
     DIRECTORIES_THE_SETUP_DELETES.iter().any(|directory| {
         let owned = work_directory.join(directory);
         path.starts_with(&owned) || path == observer_error_log(&owned)
     })
+}
+
+fn resolved(path: &Path) -> PathBuf {
+    let absolute =
+        std::env::current_dir().map_or_else(|_| path.to_owned(), |current| current.join(path));
+    let mut resolved = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::CurDir => {}
+            other => {
+                resolved.push(other);
+                if let Ok(canonical) = resolved.canonicalize() {
+                    resolved = canonical;
+                }
+            }
+        }
+    }
+    resolved
 }
 
 impl WorkDirectory {

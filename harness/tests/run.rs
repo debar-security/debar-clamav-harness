@@ -646,12 +646,17 @@ fn a_results_file_inside_a_directory_the_work_directory_setup_deletes_is_refused
     let scratch = Scratch::new("results-in-work");
     scratch.file("inputs/a.txt", b"a");
     let work = scratch.0.join("work");
+    fs::create_dir_all(work.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(&work, scratch.0.join("link-to-work")).unwrap();
 
     for (results, refused) in [
         (work.join("debar/results.jsonl"), true),
         (work.join("reference/results.jsonl"), true),
         (work.join("reference.observer-errors.log"), true),
         (work.join("reference-every-match.observer-errors.log"), true),
+        (work.join("elsewhere/../debar/results.jsonl"), true),
+        (scratch.0.join("link-to-work/proofs/results.jsonl"), true),
+        (work.join("debar/../results.jsonl"), false),
         (work.join("results.jsonl"), false),
     ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_harness"))
@@ -767,7 +772,7 @@ fn a_timed_out_debar_command_whose_cleanup_reports_failure_is_not_stopped_rather
     let scratch = Scratch::new("cleanup-failed");
     let input = scratch.file("input.txt", b"input");
     let command = DebarCommand::with_time_limit(
-        r"trap 'exit 125' TERM; sleep 30 & wait".to_owned(),
+        r"trap 'exit 86' TERM; sleep 30 & wait".to_owned(),
         Duration::from_secs(1),
     );
 
@@ -936,4 +941,50 @@ fn every_proof_scan_raises_each_limit_the_job_lowered_and_alerts_on_any_limit_it
     assert_eq!(value_of("--max-files"), Some("0"));
     assert_eq!(value_of("--max-recursion"), Some("100"));
     assert!(words.iter().any(|word| word == "--alert-exceeds-max"));
+}
+
+#[test]
+fn a_debar_command_that_cannot_clear_the_run_s_containers_stops_the_run_whenever_it_exits() {
+    let scratch = Scratch::new("containers-not-cleared");
+    let input = scratch.file("input.txt", b"input");
+    for command in [
+        DebarCommand::new("exit 86".to_owned()),
+        DebarCommand::with_time_limit("exit 86".to_owned(), Duration::from_secs(30)),
+    ] {
+        let started = std::time::Instant::now();
+
+        let outcome = command.run(
+            &input,
+            Path::new("/databases"),
+            &scratch.0.join("report"),
+            Matching::EveryMatch,
+            &ScanOptions::default(),
+            Path::new("/objects"),
+        );
+
+        assert!(
+            matches!(outcome, Err(DebarCommandError::ContainersNotCleared { .. })),
+            "{outcome:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+}
+
+#[test]
+fn a_failed_watch_followed_by_a_stop_that_cannot_be_confirmed_says_the_observer_may_still_be_alive()
+{
+    let mut command = std::process::Command::new("sh");
+    command.arg("-c").arg("exec sleep 30");
+
+    let outcome = run_until_stalled(
+        command,
+        || Err(std::io::Error::other("the reports directory went away")),
+        Duration::from_secs(60),
+        Duration::from_secs(1),
+        |_| false,
+    );
+
+    let error = outcome.err().unwrap().to_string();
+    assert!(error.contains("the reports directory went away"), "{error}");
+    assert!(error.contains("may still be alive"), "{error}");
 }

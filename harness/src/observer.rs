@@ -477,10 +477,12 @@ pub fn run_until_stalled(
     match watch(&mut child, progress, time_limit_without_progress) {
         Ok(Watched::Finished(status)) => Ok(RunUntilStalled::Finished(status)),
         Ok(Watched::Stalled) => stop_within(&mut child, time_limit_to_stop, stop),
-        Err(watch_failed) => {
-            stop_within(&mut child, time_limit_to_stop, stop)?;
-            Err(watch_failed)
-        }
+        Err(watch_failed) => match stop_within(&mut child, time_limit_to_stop, stop)? {
+            RunUntilStalled::NotStopped => Err(io::Error::other(format!(
+                "{watch_failed}; the observer may still be alive: its stop could not be confirmed"
+            ))),
+            RunUntilStalled::Finished(_) | RunUntilStalled::Stalled => Err(watch_failed),
+        },
     }
 }
 

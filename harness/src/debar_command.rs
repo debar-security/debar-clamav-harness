@@ -15,7 +15,7 @@ pub const OBJECTS_VARIABLE: &str = "HARNESS_OBJECTS";
 const GRACE_BEFORE_KILL: Duration = Duration::from_secs(10);
 const COMPLETION_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 const OWN_PROCESS_GROUP: i32 = 0;
-const CLEANUP_FAILED_STATUS: i32 = 125;
+pub const CONTAINERS_NOT_CLEARED_STATUS: i32 = 86;
 
 #[derive(Debug)]
 pub struct DebarCommand {
@@ -39,6 +39,9 @@ pub enum DebarCommandError {
     NotStopped {
         input: PathBuf,
         error: io::Error,
+    },
+    ContainersNotCleared {
+        input: PathBuf,
     },
 }
 
@@ -106,6 +109,10 @@ impl DebarCommand {
         };
         if status.success() {
             Ok(())
+        } else if status.code() == Some(CONTAINERS_NOT_CLEARED_STATUS) {
+            Err(DebarCommandError::ContainersNotCleared {
+                input: input.to_owned(),
+            })
         } else {
             Err(DebarCommandError::Failed {
                 input: input.to_owned(),
@@ -123,9 +130,11 @@ fn finish_within(mut child: Child, time_limit: Duration) -> io::Result<Option<Ex
     let status_on_term = wait_for(&mut child, GRACE_BEFORE_KILL)?;
     signal_process_group(&mut child, "KILL")?;
     match status_on_term {
-        Some(status) if status.code() == Some(CLEANUP_FAILED_STATUS) => Err(io::Error::other(
-            "the timed-out Debar command reported that it could not stop what it started",
-        )),
+        Some(status) if status.code() == Some(CONTAINERS_NOT_CLEARED_STATUS) => {
+            Err(io::Error::other(
+                "the timed-out Debar command reported that it could not stop what it started",
+            ))
+        }
         None if wait_for(&mut child, GRACE_BEFORE_KILL)?.is_none() => Err(io::Error::other(
             "the timed-out Debar command did not exit after KILL",
         )),
@@ -178,6 +187,11 @@ impl fmt::Display for DebarCommandError {
             Self::NotStopped { input, error } => write!(
                 formatter,
                 "the Debar command on {} timed out and could not be confirmed stopped: {error}",
+                input.display()
+            ),
+            Self::ContainersNotCleared { input } => write!(
+                formatter,
+                "the Debar command could not clear the run's containers before scanning {}; the run stops rather than scan beside one that may still be running",
                 input.display()
             ),
             Self::TimedOut { input, time_limit } => write!(
