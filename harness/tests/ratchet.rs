@@ -282,28 +282,109 @@ fn a_limit_rule_naming_an_unknown_limit_is_refused() {
     }
 }
 
+const DEBAR_LISTS: [(&str, &str); 1] = [(
+    "debar-known-differences.jsonl",
+    include_str!("../../debar-known-differences.jsonl"),
+)];
+
+fn inputs_listed_with_undecoded_compression(text: &str) -> Vec<Sha256> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|line| {
+            line.get("limit").and_then(serde_json::Value::as_str) == Some("undecoded-compression")
+        })
+        .map(|line| {
+            line.get("input")
+                .and_then(serde_json::Value::as_str)
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
+        .collect()
+}
+
+fn on(input: Sha256, kind: DifferenceKind) -> Difference {
+    Difference { input, kind }
+}
+
 #[test]
-fn every_undecoded_compression_limit_debar_names_is_counted_as_a_known_gap_in_both_lists() {
-    for (list, text) in [
-        (
-            "debar-known-differences.jsonl",
-            include_str!("../../debar-known-differences.jsonl"),
-        ),
-        (
-            "debar-known-differences-first-match.jsonl",
-            include_str!("../../debar-known-differences-first-match.jsonl"),
-        ),
-    ] {
-        let judgement = judge_known(
-            &KnownDifferences::read(text.as_bytes()).unwrap(),
-            &inputs(&[1, 2]),
-            vec![
-                limit_only_in_debar(1, Limit::UndecodedCompression),
-                limit_only_in_debar(2, Limit::UndecodedCompression),
-            ],
+fn undecoded_compression_is_known_only_on_the_inputs_the_debar_lists_pin_it_to() {
+    for (list, text) in DEBAR_LISTS {
+        let known = KnownDifferences::read(text.as_bytes()).unwrap();
+        let pinned = inputs_listed_with_undecoded_compression(text);
+        assert!(!pinned.is_empty(), "{list}");
+        let unlisted = sha(0xee);
+        assert!(!pinned.contains(&unlisted), "{list}");
+        let undecoded = DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::UndecodedCompression,
+        };
+        let held_bytes = DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::HeldBytes,
+        };
+        let compared: BTreeSet<Sha256> = pinned.iter().copied().chain([unlisted]).collect();
+        let mut differences: Vec<Difference> = pinned
+            .iter()
+            .map(|input| on(*input, undecoded.clone()))
+            .collect();
+        differences.push(on(unlisted, undecoded.clone()));
+        differences.push(on(pinned[0], held_bytes.clone()));
+
+        let judgement = judge(
+            &known,
+            &Additions::default(),
+            &Proofs::default(),
+            &compared,
+            differences,
         );
-        assert_eq!(judgement.new, Vec::<Difference>::new(), "{list}");
-        assert_eq!(judgement.known.len(), 2, "{list}");
-        assert!(!judgement.fails(), "{list}");
+
+        assert_eq!(judgement.known.len(), pinned.len(), "{list}");
+        assert_eq!(
+            judgement.new,
+            [on(unlisted, undecoded.clone()), on(pinned[0], held_bytes)],
+            "{list}"
+        );
+        assert!(judgement.fails(), "{list}");
+    }
+}
+
+#[test]
+fn a_detection_in_a_file_debar_left_undecoded_still_fails_the_run() {
+    for (list, text) in DEBAR_LISTS {
+        let known = KnownDifferences::read(text.as_bytes()).unwrap();
+        let input = inputs_listed_with_undecoded_compression(text)[0];
+        let undecoded = on(
+            input,
+            DifferenceKind::LimitOnlyInDebar {
+                limit: Limit::UndecodedCompression,
+            },
+        );
+        let unextracted = on(
+            input,
+            DifferenceKind::ObjectOnlyInReference {
+                path: ObjectPath(vec![sha(0xdd)]),
+                file_type: Some("CL_TYPE_BINARY_DATA".to_owned()),
+                detections: vec!["Test.InsideAnLzxFolder".to_owned()],
+            },
+        );
+        let missed = on(
+            input,
+            DifferenceKind::DetectionOnlyInReference {
+                path: ObjectPath(vec![]),
+                signature: "Test.InsideAnLzxFolder".to_owned(),
+            },
+        );
+
+        let judgement = judge(
+            &known,
+            &Additions::default(),
+            &Proofs::default(),
+            &BTreeSet::from([input]),
+            vec![undecoded.clone(), unextracted.clone(), missed.clone()],
+        );
+
+        assert_eq!(judgement.known, [undecoded], "{list}");
+        assert_eq!(judgement.new, [unextracted, missed], "{list}");
+        assert!(judgement.fails(), "{list}");
     }
 }

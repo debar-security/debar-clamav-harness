@@ -1117,3 +1117,39 @@ fn a_damaged_structure_debar_names_is_left_to_the_run_whether_or_not_the_run_ale
         );
     }
 }
+
+#[test]
+fn a_file_the_reference_detected_inside_a_cabinet_debar_left_undecoded_is_still_a_difference() {
+    let cabinet = object(0, None, 0, "CL_TYPE_MSCAB", 1);
+    let reference = report(
+        Verdict::StrongIndicator,
+        vec![
+            cabinet.clone(),
+            detected(
+                object(1, Some(0), 1, "CL_TYPE_BINARY_DATA", 2),
+                &["Test.InsideAnLzxFolder"],
+            ),
+        ],
+    );
+    let debar = reaching(
+        report(Verdict::NothingFound, vec![cabinet]),
+        &[Limit::UndecodedCompression],
+    );
+    assert_eq!(
+        kinds(&reference, &debar),
+        [
+            DifferenceKind::VerdictDiffers {
+                reference: Verdict::StrongIndicator,
+                debar: Verdict::NothingFound,
+            },
+            DifferenceKind::LimitOnlyInDebar {
+                limit: Limit::UndecodedCompression
+            },
+            DifferenceKind::ObjectOnlyInReference {
+                path: path(&[2]),
+                file_type: Some("CL_TYPE_BINARY_DATA".to_owned()),
+                detections: vec!["Test.InsideAnLzxFolder".to_owned()],
+            },
+        ]
+    );
+}
