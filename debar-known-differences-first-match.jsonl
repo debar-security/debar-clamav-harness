@@ -1,1 +1,1 @@
-
+{"kind":"limit_only_in_debar","limit":"undecoded-compression","gap":"LZX and Quantum are not decoded (Debar piece 6): a cabinet file in an LZX or Quantum folder is tested against container signatures but its content is not scanned, and Debar names undecoded-compression"}

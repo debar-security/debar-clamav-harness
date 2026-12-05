@@ -40,9 +40,10 @@ it. The default, every, scans with all-match only, and compares each object's de
 a set. harness compare judges a report made without all-match that way when
 --reference-every-match names the reference's report of the same input with all-match. It
 takes no scan options, so it judges limits as a run that sets none and does not alert on
-them: a held-bytes or decoded-script-size limit Debar names, Debar-only bounds, is a
-difference unless the reference's reports name it; every other limit, one the reference
-shares, is printed as left to the run. In a run with --alert-exceeds-max, a shared limit is
+them: a held-bytes, decoded-script-size or undecoded-compression limit Debar names,
+Debar-only bounds, is a difference unless the reference's reports name it; damaged-structure,
+damage in the input, and every other limit, one the reference shares, is printed as left to
+the run. In a run with --alert-exceeds-max, a shared limit is
 a difference unless the reference names it, gives its alert, or spent its one shared limit
 alert on the input, and a limit the run sets is left to the run. With --manifest, the builder's
 manifest of the inputs, it also counts how many inputs each scanner detected under the

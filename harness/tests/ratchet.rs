@@ -281,3 +281,29 @@ fn a_limit_rule_naming_an_unknown_limit_is_refused() {
         );
     }
 }
+
+#[test]
+fn every_undecoded_compression_limit_debar_names_is_counted_as_a_known_gap_in_both_lists() {
+    for (list, text) in [
+        (
+            "debar-known-differences.jsonl",
+            include_str!("../../debar-known-differences.jsonl"),
+        ),
+        (
+            "debar-known-differences-first-match.jsonl",
+            include_str!("../../debar-known-differences-first-match.jsonl"),
+        ),
+    ] {
+        let judgement = judge_known(
+            &KnownDifferences::read(text.as_bytes()).unwrap(),
+            &inputs(&[1, 2]),
+            vec![
+                limit_only_in_debar(1, Limit::UndecodedCompression),
+                limit_only_in_debar(2, Limit::UndecodedCompression),
+            ],
+        );
+        assert_eq!(judgement.new, Vec::<Difference>::new(), "{list}");
+        assert_eq!(judgement.known.len(), 2, "{list}");
+        assert!(!judgement.fails(), "{list}");
+    }
+}

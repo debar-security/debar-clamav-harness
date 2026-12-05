@@ -1078,3 +1078,42 @@ fn without_every_match_a_limit_only_debar_reached_is_a_difference_even_when_the_
         }]
     );
 }
+
+#[test]
+fn an_undecoded_compression_limit_only_debar_reached_is_a_difference() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::UndecodedCompression]);
+    assert_eq!(
+        kinds(&reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::UndecodedCompression
+        }]
+    );
+    assert_eq!(
+        first_match_kinds(&reference, &reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::UndecodedCompression
+        }]
+    );
+    assert_eq!(
+        limits_left_to_the_run(&reference, None, &debar, &RunLimits::default()),
+        BTreeSet::new()
+    );
+}
+
+#[test]
+fn a_damaged_structure_debar_names_is_left_to_the_run_whether_or_not_the_run_alerts() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::DamagedStructure]);
+    assert_eq!(kinds(&reference, &debar), []);
+    for run in [RunLimits::default(), alerting_run()] {
+        assert_eq!(
+            compare(&reference, &debar, &run).unwrap(),
+            Vec::<Difference>::new()
+        );
+        assert_eq!(
+            limits_left_to_the_run(&reference, None, &debar, &run),
+            BTreeSet::from([Limit::DamagedStructure])
+        );
+    }
+}
