@@ -1078,3 +1078,78 @@ fn without_every_match_a_limit_only_debar_reached_is_a_difference_even_when_the_
         }]
     );
 }
+
+#[test]
+fn an_undecoded_compression_limit_only_debar_reached_is_a_difference() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::UndecodedCompression]);
+    assert_eq!(
+        kinds(&reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::UndecodedCompression
+        }]
+    );
+    assert_eq!(
+        first_match_kinds(&reference, &reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::UndecodedCompression
+        }]
+    );
+    assert_eq!(
+        limits_left_to_the_run(&reference, None, &debar, &RunLimits::default()),
+        BTreeSet::new()
+    );
+}
+
+#[test]
+fn a_damaged_structure_debar_names_is_left_to_the_run_whether_or_not_the_run_alerts() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::DamagedStructure]);
+    assert_eq!(kinds(&reference, &debar), []);
+    for run in [RunLimits::default(), alerting_run()] {
+        assert_eq!(
+            compare(&reference, &debar, &run).unwrap(),
+            Vec::<Difference>::new()
+        );
+        assert_eq!(
+            limits_left_to_the_run(&reference, None, &debar, &run),
+            BTreeSet::from([Limit::DamagedStructure])
+        );
+    }
+}
+
+#[test]
+fn a_file_the_reference_detected_inside_a_cabinet_debar_left_undecoded_is_still_a_difference() {
+    let cabinet = object(0, None, 0, "CL_TYPE_MSCAB", 1);
+    let reference = report(
+        Verdict::StrongIndicator,
+        vec![
+            cabinet.clone(),
+            detected(
+                object(1, Some(0), 1, "CL_TYPE_BINARY_DATA", 2),
+                &["Test.InsideAnLzxFolder"],
+            ),
+        ],
+    );
+    let debar = reaching(
+        report(Verdict::NothingFound, vec![cabinet]),
+        &[Limit::UndecodedCompression],
+    );
+    assert_eq!(
+        kinds(&reference, &debar),
+        [
+            DifferenceKind::VerdictDiffers {
+                reference: Verdict::StrongIndicator,
+                debar: Verdict::NothingFound,
+            },
+            DifferenceKind::LimitOnlyInDebar {
+                limit: Limit::UndecodedCompression
+            },
+            DifferenceKind::ObjectOnlyInReference {
+                path: path(&[2]),
+                file_type: Some("CL_TYPE_BINARY_DATA".to_owned()),
+                detections: vec!["Test.InsideAnLzxFolder".to_owned()],
+            },
+        ]
+    );
+}

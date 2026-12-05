@@ -264,7 +264,7 @@ fn a_report_without_limits_does_not_say_which_were_reached() {
 fn each_limit_is_named_as_the_schema_names_it() {
     let every_limit = with_limits(
         TOP_LEVEL_ZIP,
-        r#"["scan-time","file-size","scan-size","files","recursion","vba-module-size","decoded-script-size","held-bytes","email-line-folds","email-header-bytes","email-headers","email-mime-arguments","email-mime-parts"]"#,
+        r#"["scan-time","file-size","scan-size","files","recursion","vba-module-size","decoded-script-size","held-bytes","undecoded-compression","damaged-structure","email-line-folds","email-header-bytes","email-headers","email-mime-arguments","email-mime-parts"]"#,
     );
     assert_eq!(
         read(&[&every_limit]).unwrap().limits_reached(),
@@ -277,6 +277,8 @@ fn each_limit_is_named_as_the_schema_names_it() {
             Limit::VbaModuleSize,
             Limit::DecodedScriptSize,
             Limit::HeldBytes,
+            Limit::UndecodedCompression,
+            Limit::DamagedStructure,
             Limit::EmailLineFolds,
             Limit::EmailHeaderBytes,
             Limit::EmailHeaders,
@@ -305,6 +307,8 @@ fn each_limit_is_named_as_the_schema_names_it() {
             "vba-module-size",
             "decoded-script-size",
             "held-bytes",
+            "undecoded-compression",
+            "damaged-structure",
             "email-line-folds",
             "email-header-bytes",
             "email-headers",
@@ -321,6 +325,8 @@ fn each_limit_is_named_as_the_schema_names_it() {
         Limit::VbaModuleSize,
         Limit::DecodedScriptSize,
         Limit::HeldBytes,
+        Limit::UndecodedCompression,
+        Limit::DamagedStructure,
         Limit::EmailLineFolds,
         Limit::EmailHeaderBytes,
         Limit::EmailHeaders,
