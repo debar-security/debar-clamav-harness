@@ -3,7 +3,7 @@ use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::matching::{MATCHING_VARIABLE, Matching};
 use crate::printable_name::printable_path;
@@ -13,6 +13,7 @@ pub const INPUT_VARIABLE: &str = "HARNESS_INPUT";
 pub const REPORT_VARIABLE: &str = "HARNESS_REPORT";
 pub const DATABASES_VARIABLE: &str = "HARNESS_DATABASES";
 pub const OBJECTS_VARIABLE: &str = "HARNESS_OBJECTS";
+pub const STARTED_AT_VARIABLE: &str = "HARNESS_STARTED_AT";
 const GRACE_BEFORE_KILL: Duration = Duration::from_secs(10);
 const COMPLETION_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 const OWN_PROCESS_GROUP: i32 = 0;
@@ -22,6 +23,20 @@ pub const CONTAINERS_NOT_CLEARED_STATUS: i32 = 86;
 pub struct DebarCommand {
     shell_command: String,
     time_limit: Option<Duration>,
+    started_at: SecondsSinceTheEpoch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SecondsSinceTheEpoch(u64);
+
+impl SecondsSinceTheEpoch {
+    fn now() -> Self {
+        Self(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs()),
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -52,6 +67,7 @@ impl DebarCommand {
         Self {
             shell_command,
             time_limit: None,
+            started_at: SecondsSinceTheEpoch::now(),
         }
     }
 
@@ -60,6 +76,7 @@ impl DebarCommand {
         Self {
             shell_command,
             time_limit: Some(time_limit),
+            started_at: SecondsSinceTheEpoch::now(),
         }
     }
 
@@ -82,6 +99,7 @@ impl DebarCommand {
             .env(MATCHING_VARIABLE, matching.word())
             .env(SCAN_OPTIONS_VARIABLE, scan_options.as_text())
             .env(OBJECTS_VARIABLE, exported_objects)
+            .env(STARTED_AT_VARIABLE, self.started_at.0.to_string())
             .stdout(io::stderr());
         let not_started = |error| DebarCommandError::NotStarted { error };
         let status = match self.time_limit {
