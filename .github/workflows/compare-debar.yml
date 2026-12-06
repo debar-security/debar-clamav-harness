@@ -223,6 +223,7 @@ jobs:
         --image debar.image --account debar-account.json; }
         && mkdir -p "$HARNESS_OBJECTS"
         && debar/target/release/debar comparison-report --image debar.image --objects "$HARNESS_OBJECTS"
+        --certificate-validity-time "$HARNESS_STARTED_AT"
         $( [ "$HARNESS_MATCHING" = every ] && echo --every-match ) $HARNESS_SCAN_OPTIONS
         "$HARNESS_INPUT" "$HARNESS_REPORT"
 
