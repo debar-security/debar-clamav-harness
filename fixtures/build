@@ -28,4 +28,57 @@ with open(f"{destination}/eicar.com", "rb") as eicar:
 with zipfile.ZipFile(f"{destination}/eicar.zip", "w") as archive:
     archive.writestr(stored_entry("eicar.com"), eicar_bytes)
     archive.writestr(stored_entry("clean.txt"), b"A clean entry beside the test file.\n")
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+OLE1_MAGIC = bytes.fromhex("0105000002000000")
+
+
+def filler(length, seed):
+    line = f"filler {seed} for an embedded object, ".encode()
+    return (line * (length // len(line) + 1))[:length]
+
+
+def ole1(class_name, native, declared=None):
+    size = len(native) if declared is None else declared
+    return (OLE1_MAGIC + len(class_name).to_bytes(4, "little") + class_name + bytes(8)
+            + size.to_bytes(4, "little") + native)
+
+
+def package(label, payload):
+    return (b"\x02\x00" + label + b"\x00C:\\files\\" + label + b"\x00\x00\x00\x03\x00\x00\x00\x00\x00"
+            + b"C:\\temp\\" + label + b"\x00" + len(payload).to_bytes(4, "little") + payload)
+
+
+def packaged(label, payload):
+    return ole1(b"Package\x00", package(label, payload))
+
+
+def rtf(object_data):
+    return (b"{\\rtf1\\ansi{\\fonttbl{\\f0 Arial;}}\\pard before\\par\n{\\object\\objemb{\\*\\objclass Package}"
+            b"\\objw100\\objh100{\\*\\objdata " + object_data + b"}}\\par after}\n")
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+generic_file = filler(2000, "generic") + GENERIC + filler(500, "after")
+compound = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + filler(4096, "compound") + GENERIC
+eicar_hex = packaged(b"eicar.com", eicar_bytes).hex().encode()
+write("rtf-package-eicar.rtf", rtf(eicar_hex))
+write("rtf-compound-generic.rtf", rtf(ole1(b"Word.Document.8\x00", compound).hex().encode()))
+interrupted = eicar_hex.upper()
+write("rtf-interrupted-eicar.rtf", rtf(interrupted[:120] + interrupted[120:121] + b"zz\r\n g"
+      + interrupted[121:122] + b"\\'" + interrupted[122:124] + b"{\\foo 4142434445}"
+      + interrupted[124:150] + b"\\par " + interrupted[150:]))
+write("rtf-two-objects.rtf", rtf(eicar_hex + packaged(b"generic.bin", generic_file).hex().encode()))
+write("rtf-ole1-cut-short.rtf",
+      rtf(ole1(b"Paint.Picture\x00", filler(1000, "cut") + GENERIC + filler(9000, "rest"), 20000).hex().encode()))
+eicar_class_end = 2 * (8 + 4 + len(b"Package\x00"))
+write("rtf-split-header.rtf", rtf(eicar_hex[:eicar_class_end + 4] + b"\\par " + eicar_hex[eicar_class_end + 4:]))
+generic_hex = packaged(b"generic.bin", generic_file).hex().encode()
+write("rtf-object-inside-object.rtf",
+      rtf(generic_hex[:600] + b"{\\objdata " + eicar_hex + b"}" + generic_hex[600:]))
+write("rtf-shifted.rtf", b" " + rtf(eicar_hex))
 PYTHON
