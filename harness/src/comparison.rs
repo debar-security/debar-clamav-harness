@@ -220,6 +220,7 @@ impl Bound {
             Limit::HeldBytes
             | Limit::DecodedScriptSize
             | Limit::UndecodedCompression
+            | Limit::Encrypted
             | Limit::Decoder
             | Limit::DecodedFolderSize
             | Limit::SectionHashBytesPerObjectByte
@@ -232,8 +233,7 @@ impl Bound {
             Limit::DamagedStructure
             | Limit::MissingVolume
             | Limit::AlternateDataStream
-            | Limit::ServiceData
-            | Limit::Encrypted => Self::OfTheInput,
+            | Limit::ServiceData => Self::OfTheInput,
             Limit::ExtraSize
             | Limit::ExtraFiles
             | Limit::AddedScanTime

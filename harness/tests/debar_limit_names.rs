@@ -6,6 +6,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn debar_naming(test: &str, names: &[&str]) -> PathBuf {
+    let mut arms = String::new();
+    for (index, name) in names.iter().enumerate() {
+        writeln!(arms, "        Limit::Named{index} => \"{name}\",").unwrap();
+    }
+    debar_with_arms(test, &arms)
+}
+
+fn debar_with_arms(test: &str, arms: &str) -> PathBuf {
     let checkout = std::env::temp_dir().join(format!(
         "harness-debar-limit-names-test-{}-{test}",
         std::process::id()
@@ -13,10 +21,6 @@ fn debar_naming(test: &str, names: &[&str]) -> PathBuf {
     let _ = fs::remove_dir_all(&checkout);
     let source = checkout.join("crates/interfaces/src");
     fs::create_dir_all(&source).unwrap();
-    let mut arms = String::new();
-    for (index, name) in names.iter().enumerate() {
-        writeln!(arms, "        Limit::Named{index} => \"{name}\",").unwrap();
-    }
     fs::write(
         source.join("comparison_report.rs"),
         format!(
@@ -63,4 +67,37 @@ fn a_limit_name_the_schema_does_not_know_is_refused_by_its_name() {
 fn a_debar_whose_limit_names_cannot_be_found_is_refused() {
     let output = checked(&debar_naming("none", &[]));
     assert_eq!(output.status.code(), Some(2), "{output:?}");
+}
+
+#[test]
+fn a_name_rustfmt_wraps_onto_the_next_line_is_still_read() {
+    let wrapped = debar_with_arms(
+        "wrapped",
+        "        Limit::ScanTime => \"scan-time\",\n        Limit::RegularExpressionInstructionsPerStep =>\n            \"patience\",\n",
+    );
+    let output = checked(&wrapped);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("patience"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn an_arm_whose_name_cannot_be_read_is_refused() {
+    let unreadable = debar_with_arms(
+        "unreadable",
+        "        Limit::ScanTime => \"scan-time\",\n        Limit::Encrypted => ENCRYPTED_NAME,\n",
+    );
+    assert_eq!(checked(&unreadable).status.code(), Some(2));
+}
+
+#[test]
+fn a_name_with_characters_the_schema_never_uses_is_refused_by_its_name() {
+    let output = checked(&debar_naming("characters", &["scan-time", "Scan Time"]));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Scan Time"),
+        "{output:?}"
+    );
 }
