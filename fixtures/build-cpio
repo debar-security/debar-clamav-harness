@@ -57,12 +57,13 @@ def odc(name, mode, data):
     return header + name_bytes + data
 
 
-def newc(magic):
+def newc(magic, with_checksum):
     def record(name, mode, data):
         name_bytes = name.encode() + b"\0"
+        checksum = sum(data) & 0xFFFFFFFF if with_checksum else 0
         header = magic + b"".join(
             b"%08X" % value for value in (
-                0, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name_bytes), 0))
+                0, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name_bytes), checksum))
         return padded(header + name_bytes, 4) + padded(data, 4)
     return record
 
@@ -71,8 +72,8 @@ VARIANTS = {
     "old-little-endian": old_binary("<"),
     "old-big-endian": old_binary(">"),
     "odc": odc,
-    "newc": newc(b"070701"),
-    "crc": newc(b"070702"),
+    "newc": newc(b"070701", False),
+    "crc": newc(b"070702", True),
 }
 
 
