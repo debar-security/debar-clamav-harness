@@ -65,20 +65,21 @@ def write(name, content):
 
 generic_file = filler(2000, "generic") + GENERIC + filler(500, "after")
 compound = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + filler(4096, "compound") + GENERIC
-eicar_hex = packaged(b"eicar.com", eicar_bytes).hex().encode()
-write("rtf-package-eicar.rtf", rtf(eicar_hex))
+payload_file = filler(300, "payload") + GENERIC + filler(100, "payload end")
+payload_hex = packaged(b"payload.bin", payload_file).hex().encode()
+write("rtf-package-generic.rtf", rtf(payload_hex))
 write("rtf-compound-generic.rtf", rtf(ole1(b"Word.Document.8\x00", compound).hex().encode()))
-interrupted = eicar_hex.upper()
-write("rtf-interrupted-eicar.rtf", rtf(interrupted[:120] + interrupted[120:121] + b"zz\r\n g"
+interrupted = payload_hex.upper()
+write("rtf-interrupted-generic.rtf", rtf(interrupted[:120] + interrupted[120:121] + b"zz\r\n g"
       + interrupted[121:122] + b"\\'" + interrupted[122:124] + b"{\\foo 4142434445}"
       + interrupted[124:150] + b"\\par " + interrupted[150:]))
-write("rtf-two-objects.rtf", rtf(eicar_hex + packaged(b"generic.bin", generic_file).hex().encode()))
+write("rtf-two-objects.rtf", rtf(payload_hex + packaged(b"generic.bin", generic_file).hex().encode()))
 write("rtf-ole1-cut-short.rtf",
       rtf(ole1(b"Paint.Picture\x00", filler(1000, "cut") + GENERIC + filler(9000, "rest"), 20000).hex().encode()))
-eicar_class_end = 2 * (8 + 4 + len(b"Package\x00"))
-write("rtf-split-header.rtf", rtf(eicar_hex[:eicar_class_end + 4] + b"\\par " + eicar_hex[eicar_class_end + 4:]))
+payload_class_end = 2 * (8 + 4 + len(b"Package\x00"))
+write("rtf-split-header.rtf", rtf(payload_hex[:payload_class_end + 4] + b"\\par " + payload_hex[payload_class_end + 4:]))
 generic_hex = packaged(b"generic.bin", generic_file).hex().encode()
 write("rtf-object-inside-object.rtf",
-      rtf(generic_hex[:600] + b"{\\objdata " + eicar_hex + b"}" + generic_hex[600:]))
-write("rtf-shifted.rtf", b" " + rtf(eicar_hex))
+      rtf(generic_hex[:600] + b"{\\objdata " + payload_hex + b"}" + generic_hex[600:]))
+write("rtf-shifted.rtf", b" " + rtf(payload_hex))
 PYTHON
