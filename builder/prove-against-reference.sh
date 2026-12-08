@@ -15,7 +15,7 @@ chmod 777 "$work_directory"
 
 "$repository/builder/build-inputs.sh" "$work_directory"
 
-docker run --rm --entrypoint clamscan \
+docker run --rm --entrypoint clamscan --env LC_ALL=C \
     --volume "$work_directory:/work" "$reference_image" \
     --allmatch --no-summary --disable-cache --recursive /work/sample/inputs \
     > "$work_directory/scan-output.txt" || [ "$?" -eq 1 ]

@@ -516,7 +516,7 @@ fn the_debar_command_output_never_reaches_the_harness_output() {
 }
 
 #[test]
-fn the_observer_container_is_named_labelled_and_locked_down_and_runs_as_the_reports_owner_reading_the_harness_databases_read_only()
+fn the_observer_container_is_named_labelled_and_locked_down_and_runs_in_the_posix_locale_as_the_reports_owner_reading_the_harness_databases_read_only()
  {
     let arguments = observer_container_arguments(
         "observer-image",
@@ -556,6 +556,8 @@ fn the_observer_container_is_named_labelled_and_locked_down_and_runs_as_the_repo
             "256",
             "--user",
             "1001:1001",
+            "--env",
+            "LC_ALL=C",
             "--volume",
             "/work/inputs:/input:ro",
             "--volume",
