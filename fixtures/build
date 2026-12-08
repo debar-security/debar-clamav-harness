@@ -7,6 +7,7 @@ mkdir -p "$destination"
 printf '%s' 'X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*' > "$destination/eicar.com"
 printf 'A clean text file with nothing to detect.\n' > "$destination/clean.txt"
 printf 'tiny' > "$destination/tiny.bin"
+cp "$(dirname "$0")/cabinets/"*.cab "$destination/"
 
 python3 -I - "$destination" <<'PYTHON'
 import sys
