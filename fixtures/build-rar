@@ -1,0 +1,321 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import random
+import struct
+import sys
+import zlib
+
+destination = sys.argv[1]
+generator = random.Random("debar-clamav-harness-rar-1")
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+COMMENT_TEXT = b"An archive comment that quotes a batch file: echo .BAT virus '@@' v\r\n"
+DOS_TIME = 0x5A8E3100
+
+
+def binary(length):
+    return bytes(generator.getrandbits(8) for _ in range(length))
+
+
+def with_generic(length):
+    return binary(length) + GENERIC
+
+
+def crc32(data):
+    return zlib.crc32(data) & 0xFFFFFFFF
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+class Rar4:
+    MARKER = b"Rar!\x1a\x07\x00"
+    MAIN, FILE, SERVICE, END = 0x73, 0x74, 0x7A, 0x7B
+    LONG_BLOCK = 0x8000
+    SPLIT_AFTER = 0x02
+    ENCRYPTED = 0x04
+    DIRECTORY = 0xE0
+    UNICODE_NAME = 0x200
+    MAIN_VOLUME = 0x0001
+    MAIN_OLD_COMMENT = 0x0002
+    MAIN_NEW_NUMBERING = 0x0010
+    MAIN_HEADERS_ENCRYPTED = 0x0080
+    MAIN_FIRST_VOLUME = 0x0100
+    END_NEXT_VOLUME = 0x0001
+    WINDOWS, UNIX = 2, 3
+    STORED = 0x30
+    BEST = 0x35
+
+    @staticmethod
+    def block(kind, flags, fields, damaged_checksum=False):
+        header = struct.pack("<BHH", kind, flags, 7 + len(fields)) + fields
+        checksum = crc32(header) & 0xFFFF
+        if damaged_checksum:
+            checksum ^= 0xFFFF
+        return struct.pack("<H", checksum) + header
+
+    @classmethod
+    def main(cls, flags=0):
+        return cls.block(cls.MAIN, flags, bytes(6))
+
+    @classmethod
+    def entry(cls, name, data, kind=None, flags=0, host=WINDOWS, method=STORED, version=29,
+              attributes=None, damaged_checksum=False, packed=None, cut_to=None):
+        packed = data if packed is None else packed
+        if attributes is None:
+            attributes = 0o100644 if host == cls.UNIX else 0x20
+        fields = struct.pack(
+            "<IIBIIBBHI", len(packed), len(data), host, crc32(data), DOS_TIME, version, method,
+            len(name), attributes) + name
+        header = cls.block(kind or cls.FILE, flags | cls.LONG_BLOCK, fields, damaged_checksum)
+        return header + packed[:cut_to]
+
+    @classmethod
+    def directory(cls, name):
+        return cls.entry(name, b"", flags=cls.DIRECTORY, attributes=0x10)
+
+    @classmethod
+    def comment(cls, text):
+        return cls.entry(b"CMT", text, kind=cls.SERVICE)
+
+    @classmethod
+    def main_with_old_style_comment(cls, text):
+        comment_fields = struct.pack("<BHHHBBH", 0x75, 0, 13 + len(text), len(text), 15,
+                                     cls.STORED, crc32(text) & 0xFFFF)
+        comment = struct.pack("<H", crc32(comment_fields) & 0xFFFF) + comment_fields + text
+        fixed_part = struct.pack("<BHH", cls.MAIN, cls.MAIN_OLD_COMMENT, 13 + len(comment))
+        fixed_part += bytes(6)
+        return struct.pack("<H", crc32(fixed_part) & 0xFFFF) + fixed_part + comment
+
+    @classmethod
+    def end(cls, flags=0):
+        return cls.block(cls.END, 0x4000 | flags, b"")
+
+    @classmethod
+    def archive(cls, *blocks, main_flags=0, end_flags=0, ended=True):
+        return (cls.MARKER + cls.main(main_flags) + b"".join(blocks)
+                + (cls.end(end_flags) if ended else b""))
+
+
+def rar4_unicode_name(text):
+    narrow = "".join(character if ord(character) < 0x80 else "_" for character in text).encode()
+    encoded = bytearray([0])
+    characters = [ord(character) for character in text]
+    for start in range(0, len(characters), 4):
+        group = characters[start:start + 4]
+        flags = 0
+        payload = bytearray()
+        for position, code in enumerate(group):
+            if code < 0x100:
+                payload.append(code)
+            else:
+                flags |= 2 << (6 - 2 * position)
+                payload += struct.pack("<H", code)
+        encoded.append(flags)
+        encoded += payload
+    return narrow + b"\0" + bytes(encoded)
+
+
+def vint(value):
+    encoded = bytearray()
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        if value:
+            encoded.append(byte | 0x80)
+        else:
+            encoded.append(byte)
+            return bytes(encoded)
+
+
+class Rar5:
+    MARKER = b"Rar!\x1a\x07\x01\x00"
+    MAIN, FILE, SERVICE, ENCRYPTION, END = 1, 2, 3, 4, 5
+    HAS_EXTRA, HAS_DATA, SPLIT_AFTER = 0x01, 0x02, 0x10
+    DIRECTORY, HAS_CRC = 0x01, 0x04
+    MAIN_VOLUME = 0x01
+    END_NOT_LAST_VOLUME = 0x01
+    WINDOWS, UNIX = 0, 1
+    STORED = 0
+    BEST = 5 << 7
+
+    @staticmethod
+    def block(kind, flags, fields, extra=b"", data_size=None, damaged_checksum=False):
+        header = vint(kind)
+        header += vint(flags | (Rar5.HAS_EXTRA if extra else 0)
+                       | (Rar5.HAS_DATA if data_size is not None else 0))
+        if extra:
+            header += vint(len(extra))
+        if data_size is not None:
+            header += vint(data_size)
+        header += fields + extra
+        sized = vint(len(header)) + header
+        checksum = crc32(sized)
+        if damaged_checksum:
+            checksum ^= 0xFFFFFFFF
+        return struct.pack("<I", checksum) + sized
+
+    @classmethod
+    def main(cls, flags=0):
+        return cls.block(cls.MAIN, 0, vint(flags))
+
+    @classmethod
+    def entry(cls, name, data, kind=None, flags=0, header_flags=0, host=WINDOWS,
+              compression=STORED, extra=b"", damaged_checksum=False, packed=None, cut_to=None):
+        packed = data if packed is None else packed
+        fields = (vint(flags | cls.HAS_CRC) + vint(len(data)) + vint(0o100644 if host == cls.UNIX else 0x20)
+                  + struct.pack("<I", crc32(data)) + vint(compression) + vint(host)
+                  + vint(len(name)) + name)
+        header = cls.block(kind or cls.FILE, header_flags, fields, extra, len(packed),
+                           damaged_checksum)
+        return header + packed[:cut_to]
+
+    @classmethod
+    def directory(cls, name):
+        fields = vint(cls.DIRECTORY) + vint(0) + vint(0x10) + vint(0) + vint(cls.WINDOWS)
+        return cls.block(cls.FILE, 0, fields + vint(len(name)) + name, data_size=0)
+
+    @classmethod
+    def comment(cls, text):
+        return cls.entry(b"CMT", text, kind=cls.SERVICE)
+
+    @staticmethod
+    def extra_record(kind, fields):
+        record = vint(kind) + fields
+        return vint(len(record)) + record
+
+    @classmethod
+    def file_version(cls, version):
+        return cls.extra_record(4, vint(0) + vint(version))
+
+    @classmethod
+    def file_encryption(cls):
+        return cls.extra_record(1, vint(0) + vint(0) + bytes([15]) + binary(16) + binary(16))
+
+    @classmethod
+    def archive_encryption(cls):
+        return cls.block(cls.ENCRYPTION, 0, vint(0) + vint(0) + bytes([15]) + binary(16))
+
+    @classmethod
+    def end(cls, flags=0):
+        return cls.block(cls.END, 0, vint(flags))
+
+    @classmethod
+    def archive(cls, *blocks, main_flags=0, end_flags=0, ended=True):
+        return (cls.MARKER + cls.main(main_flags) + b"".join(blocks)
+                + (cls.end(end_flags) if ended else b""))
+
+
+CLEAN = b"A clean entry with nothing to detect.\n"
+E_ACUTE = chr(0xE9)
+SPLIT = GENERIC + binary(400)
+CUT = GENERIC + binary(1000)
+
+write("rar4-members.rar", Rar4.archive(
+    Rar4.directory(b"docs"),
+    Rar4.entry(b"docs\\generic.bin", with_generic(2048)),
+    Rar4.entry(b"clean.txt", CLEAN),
+    Rar4.entry(b"unix/path/generic.bin", with_generic(512), host=Rar4.UNIX),
+    Rar4.entry(b"dir\\photo.exe", CLEAN),
+    Rar4.entry(b"scan_12.exe", CLEAN),
+))
+write("rar4-unicode-name.rar", Rar4.archive(
+    Rar4.entry(rar4_unicode_name("photo.exe" + E_ACUTE), with_generic(256),
+               flags=Rar4.UNICODE_NAME),
+    Rar4.entry(rar4_unicode_name("caf" + E_ACUTE + "/scan_12.exe"), CLEAN,
+               flags=Rar4.UNICODE_NAME),
+    Rar4.entry(rar4_unicode_name("plain\\photo.exe"), CLEAN, flags=Rar4.UNICODE_NAME),
+))
+write("rar4-high-byte-name.rar", Rar4.archive(
+    Rar4.entry(b"\xe9scan_12.exe", with_generic(256)),
+    Rar4.entry(b"caf\xe9\\photo.exe", CLEAN),
+))
+write("rar4-encrypted-entry.rar", Rar4.archive(
+    Rar4.entry(b"scan_12.exe", binary(300), flags=Rar4.ENCRYPTED),
+    Rar4.entry(b"after.bin", with_generic(256)),
+))
+write("rar4-encrypted-headers.rar", Rar4.archive(
+    Rar4.entry(b"scan_12.exe", with_generic(256)),
+    main_flags=Rar4.MAIN_HEADERS_ENCRYPTED,
+))
+write("rar4-comment.rar", Rar4.archive(
+    Rar4.comment(COMMENT_TEXT),
+    Rar4.entry(b"generic.bin", with_generic(256)),
+))
+write("rar4-old-style-comment.rar",
+      Rar4.MARKER + Rar4.main_with_old_style_comment(COMMENT_TEXT)
+      + Rar4.entry(b"generic.bin", with_generic(256)) + Rar4.end())
+write("rar4-compressed-entry.rar", Rar4.archive(
+    Rar4.entry(b"scan_12.exe", bytes(64), method=Rar4.BEST, packed=bytes(16)),
+    Rar4.entry(b"after.bin", with_generic(256)),
+))
+write("rar4-bad-header-checksum.rar", Rar4.archive(
+    Rar4.entry(b"damaged.bin", with_generic(256), damaged_checksum=True),
+    Rar4.entry(b"after.bin", with_generic(512)),
+))
+write("rar4-cut-data.rar", Rar4.archive(
+    Rar4.entry(b"first.bin", with_generic(256)),
+    Rar4.entry(b"cut.bin", CUT, cut_to=400),
+    ended=False,
+))
+write("rar4-split.part1.rar", Rar4.archive(
+    Rar4.entry(b"before.bin", with_generic(256)),
+    Rar4.entry(b"scan_12.exe", SPLIT, flags=Rar4.SPLIT_AFTER, packed=SPLIT[:200]),
+    main_flags=Rar4.MAIN_VOLUME | Rar4.MAIN_NEW_NUMBERING | Rar4.MAIN_FIRST_VOLUME,
+    end_flags=Rar4.END_NEXT_VOLUME,
+))
+
+write("rar5-members.rar", Rar5.archive(
+    Rar5.directory(b"docs"),
+    Rar5.entry(b"docs/generic.bin", with_generic(2048)),
+    Rar5.entry(b"clean.txt", CLEAN),
+    Rar5.entry(b"win\\generic.bin", with_generic(512)),
+    Rar5.entry(b"unix\\generic.bin", with_generic(512), host=Rar5.UNIX),
+    Rar5.entry(b"dir\\photo.exe", CLEAN),
+    Rar5.entry(b"unix/photo.exe", CLEAN, host=Rar5.UNIX),
+))
+write("rar5-utf8-name.rar", Rar5.archive(
+    Rar5.entry(("photo.exe" + E_ACUTE).encode(), with_generic(256)),
+    Rar5.entry(("caf" + E_ACUTE + "/scan_12.exe").encode(), CLEAN),
+))
+write("rar5-file-version.rar", Rar5.archive(
+    Rar5.entry(b"scan_12.exe", with_generic(256), extra=Rar5.file_version(3)),
+    Rar5.entry(b"photo.exe", CLEAN, extra=Rar5.file_version(0)),
+))
+write("rar5-encrypted-entry.rar", Rar5.archive(
+    Rar5.entry(b"scan_12.exe", binary(300), extra=Rar5.file_encryption()),
+    Rar5.entry(b"after.bin", with_generic(256)),
+))
+write("rar5-encrypted-headers.rar",
+      Rar5.MARKER + Rar5.archive_encryption() + Rar5.main()
+      + Rar5.entry(b"scan_12.exe", with_generic(256)) + Rar5.end())
+write("rar5-comment.rar", Rar5.archive(
+    Rar5.comment(COMMENT_TEXT),
+    Rar5.entry(b"generic.bin", with_generic(256)),
+))
+write("rar5-compressed-entry.rar", Rar5.archive(
+    Rar5.entry(b"scan_12.exe", bytes(64), compression=Rar5.BEST, packed=bytes(16)),
+    Rar5.entry(b"after.bin", with_generic(256)),
+))
+write("rar5-bad-header-checksum.rar", Rar5.archive(
+    Rar5.entry(b"damaged.bin", with_generic(256), damaged_checksum=True),
+    Rar5.entry(b"after.bin", with_generic(512)),
+))
+write("rar5-cut-data.rar", Rar5.archive(
+    Rar5.entry(b"first.bin", with_generic(256)),
+    Rar5.entry(b"cut.bin", CUT, cut_to=400),
+    ended=False,
+))
+write("rar5-split.part1.rar", Rar5.archive(
+    Rar5.entry(b"before.bin", with_generic(256)),
+    Rar5.entry(b"scan_12.exe", SPLIT, header_flags=Rar5.SPLIT_AFTER, packed=SPLIT[:200]),
+    main_flags=Rar5.MAIN_VOLUME,
+    end_flags=Rar5.END_NOT_LAST_VOLUME,
+))
+PYTHON

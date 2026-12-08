@@ -156,6 +156,13 @@ jobs:
             known-differences: debar-known-differences-cpio.jsonl
             fixture-sets: cpio
             matching: first
+          - name: the RAR fixtures
+            known-differences: debar-known-differences-rar.jsonl
+            fixture-sets: rar
+          - name: the RAR fixtures, without every match
+            known-differences: debar-known-differences-rar.jsonl
+            fixture-sets: rar
+            matching: first
           - name: every fixture, raw-only
             known-differences: debar-known-differences-scan-core.jsonl
             fixture-sets: basic scan-core containers
