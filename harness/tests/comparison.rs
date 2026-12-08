@@ -1119,6 +1119,37 @@ fn a_damaged_structure_debar_names_is_left_to_the_run_whether_or_not_the_run_ale
 }
 
 #[test]
+fn a_fact_of_the_input_or_a_bound_beyond_the_reference_is_left_to_the_run_whether_or_not_the_run_alerts()
+ {
+    for limit in [
+        Limit::Encrypted,
+        Limit::MissingVolume,
+        Limit::AlternateDataStream,
+        Limit::ServiceData,
+        Limit::ExtraSize,
+        Limit::ExtraFiles,
+        Limit::AddedScanTime,
+        Limit::ExtraContentFailed,
+        Limit::ExtraDepth,
+    ] {
+        let reference = zip_with(vec![]);
+        let debar = reaching(zip_with(vec![]), &[limit]);
+        for run in [RunLimits::default(), alerting_run()] {
+            assert_eq!(
+                compare(&reference, &debar, &run).unwrap(),
+                Vec::<Difference>::new(),
+                "{limit}"
+            );
+            assert_eq!(
+                limits_left_to_the_run(&reference, None, &debar, &run),
+                BTreeSet::from([limit]),
+                "{limit}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_file_the_reference_detected_inside_a_cabinet_debar_left_undecoded_is_still_a_difference() {
     let cabinet = object(0, None, 0, "CL_TYPE_MSCAB", 1);
     let reference = report(

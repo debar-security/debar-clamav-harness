@@ -264,27 +264,37 @@ fn a_report_without_limits_does_not_say_which_were_reached() {
 fn each_limit_is_named_as_the_schema_names_it() {
     let every_limit = with_limits(
         TOP_LEVEL_ZIP,
-        r#"["scan-time","file-size","scan-size","files","recursion","vba-module-size","decoded-script-size","held-bytes","undecoded-compression","damaged-structure","email-line-folds","email-header-bytes","email-headers","email-mime-arguments","email-mime-parts"]"#,
+        r#"["scan-time","file-size","scan-size","files","recursion","vba-module-size","decoded-script-size","held-bytes","undecoded-compression","damaged-structure","missing-volume","alternate-data-stream","service-data","encrypted","extra-size","extra-files","added-scan-time","extra-content-failed","extra-depth","email-line-folds","email-header-bytes","email-headers","email-mime-arguments","email-mime-parts"]"#,
     );
+    let every_limit_read = BTreeSet::from([
+        Limit::ScanTime,
+        Limit::FileSize,
+        Limit::ScanSize,
+        Limit::Files,
+        Limit::Recursion,
+        Limit::VbaModuleSize,
+        Limit::DecodedScriptSize,
+        Limit::HeldBytes,
+        Limit::UndecodedCompression,
+        Limit::DamagedStructure,
+        Limit::MissingVolume,
+        Limit::AlternateDataStream,
+        Limit::ServiceData,
+        Limit::Encrypted,
+        Limit::ExtraSize,
+        Limit::ExtraFiles,
+        Limit::AddedScanTime,
+        Limit::ExtraContentFailed,
+        Limit::ExtraDepth,
+        Limit::EmailLineFolds,
+        Limit::EmailHeaderBytes,
+        Limit::EmailHeaders,
+        Limit::EmailMimeArguments,
+        Limit::EmailMimeParts,
+    ]);
     assert_eq!(
         read(&[&every_limit]).unwrap().limits_reached(),
-        Some(&BTreeSet::from([
-            Limit::ScanTime,
-            Limit::FileSize,
-            Limit::ScanSize,
-            Limit::Files,
-            Limit::Recursion,
-            Limit::VbaModuleSize,
-            Limit::DecodedScriptSize,
-            Limit::HeldBytes,
-            Limit::UndecodedCompression,
-            Limit::DamagedStructure,
-            Limit::EmailLineFolds,
-            Limit::EmailHeaderBytes,
-            Limit::EmailHeaders,
-            Limit::EmailMimeArguments,
-            Limit::EmailMimeParts,
-        ]))
+        Some(&every_limit_read)
     );
     let schema: serde_json::Value =
         serde_json::from_str(include_str!("../report.schema.json")).unwrap();
@@ -309,6 +319,15 @@ fn each_limit_is_named_as_the_schema_names_it() {
             "held-bytes",
             "undecoded-compression",
             "damaged-structure",
+            "missing-volume",
+            "alternate-data-stream",
+            "service-data",
+            "encrypted",
+            "extra-size",
+            "extra-files",
+            "added-scan-time",
+            "extra-content-failed",
+            "extra-depth",
             "email-line-folds",
             "email-header-bytes",
             "email-headers",
@@ -316,23 +335,7 @@ fn each_limit_is_named_as_the_schema_names_it() {
             "email-mime-parts"
         ]
     );
-    for limit in [
-        Limit::ScanTime,
-        Limit::FileSize,
-        Limit::ScanSize,
-        Limit::Files,
-        Limit::Recursion,
-        Limit::VbaModuleSize,
-        Limit::DecodedScriptSize,
-        Limit::HeldBytes,
-        Limit::UndecodedCompression,
-        Limit::DamagedStructure,
-        Limit::EmailLineFolds,
-        Limit::EmailHeaderBytes,
-        Limit::EmailHeaders,
-        Limit::EmailMimeArguments,
-        Limit::EmailMimeParts,
-    ] {
+    for limit in every_limit_read {
         assert_eq!(
             serde_json::to_string(&limit).unwrap(),
             format!("\"{limit}\"")
