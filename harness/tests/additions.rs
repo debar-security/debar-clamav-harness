@@ -687,7 +687,7 @@ fn an_admitted_kind_covers_only_objects_in_the_container_type_it_names() {
 }
 
 #[test]
-fn an_admitted_kind_names_a_cause_an_extractor_in_the_observer_image_verifies() {
+fn an_admitted_kind_names_a_cause_the_harness_knows() {
     let line = format!(
         r#"{{"kind":"object_only_in_debar","type":"CL_TYPE_HTML","container_type":"CL_TYPE_RAR",{ZIP64_CAUSE},"verified_cause":"rar-entry"}}"#
     );
@@ -1172,4 +1172,117 @@ fn an_object_only_the_reference_reached_still_fails_as_a_new_difference() {
     );
     assert_eq!(judgement.additions.passing, Vec::<PassingAddition>::new());
     assert!(judgement.fails());
+}
+
+fn upx_lzma_image(input: u8, image: u8) -> Difference {
+    Difference {
+        input: sha(input),
+        kind: DifferenceKind::ObjectOnlyInDebar {
+            path: ObjectPath(vec![sha(image)]),
+            debar_path: ObjectPath(vec![sha(image)]),
+            file_type: Some("CL_TYPE_MSEXE".to_owned()),
+            container_type: Some("CL_TYPE_MSEXE".to_owned()),
+            detections: vec![],
+        },
+    }
+}
+
+const UPX_LZMA_ADMISSION: &str = r#"{"kind":"object_only_in_debar","path":["0707070707070707070707070707070707070707070707070707070707070707"],"type":"CL_TYPE_MSEXE","container_type":"CL_TYPE_MSEXE","cause":"The reference does not unpack a Windows executable packed by UPX 3.94 or later with its LZMA method","verified_cause":"upx-lzma-image"}"#;
+
+#[test]
+fn a_cause_no_extractor_verifies_admits_its_objects_and_never_a_detection_under_them() {
+    let admitted = judge(
+        &KnownDifferences::default(),
+        &additions(UPX_LZMA_ADMISSION),
+        &Proofs::default(),
+        &inputs(&[1]),
+        vec![upx_lzma_image(1, 7)],
+    );
+    assert!(!admitted.fails());
+
+    for extractor in [
+        Extractor::Zip,
+        Extractor::Zip64Entries,
+        Extractor::PdfAttachments,
+    ] {
+        let detected_under_it = judge(
+            &KnownDifferences::default(),
+            &additions(UPX_LZMA_ADMISSION),
+            &proved_alone_by(extractor),
+            &inputs(&[1]),
+            vec![upx_lzma_image(1, 7), added_below(1, 7, "Html.Big")],
+        );
+        assert_eq!(
+            detected_under_it.additions.failing,
+            [failing(
+                added_below(1, 7, "Html.Big"),
+                AdditionFailure::AdmittedCauseNotVerified {
+                    debar_path: ObjectPath(vec![sha(7)]),
+                    extractors: BTreeSet::from([extractor]),
+                }
+            )]
+        );
+    }
+}
+
+fn image_unpacked_by_upx_lzma(image: Sha256) -> Difference {
+    Difference {
+        input: sha(1),
+        kind: DifferenceKind::ObjectOnlyInDebar {
+            path: ObjectPath(vec![image]),
+            debar_path: ObjectPath(vec![image]),
+            file_type: Some("CL_TYPE_MSEXE".to_owned()),
+            container_type: Some("CL_TYPE_MSEXE".to_owned()),
+            detections: vec![],
+        },
+    }
+}
+
+#[test]
+fn the_committed_additions_admit_only_the_image_debar_unpacks_from_upx_lzma() {
+    let committed =
+        Additions::read(include_str!("../../debar-additions.jsonl").as_bytes()).unwrap();
+    let unpacked: Sha256 = "2db14b47fc351a095bf90330fc5a85cc9b3fd0d831a1a304133c508b921505a9"
+        .parse()
+        .unwrap();
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &committed,
+        &Proofs::default(),
+        &inputs(&[1]),
+        vec![
+            image_unpacked_by_upx_lzma(unpacked),
+            image_unpacked_by_upx_lzma(sha(7)),
+        ],
+    );
+
+    assert_eq!(
+        judgement.additions.failing,
+        [failing(
+            image_unpacked_by_upx_lzma(sha(7)),
+            AdditionFailure::NotListed
+        )]
+    );
+    assert_eq!(judgement.additions.passing.len(), 1);
+}
+
+#[test]
+fn an_admitted_kind_whose_cause_no_extractor_verifies_names_the_content_it_admits() {
+    let image_path =
+        r#""path":["0707070707070707070707070707070707070707070707070707070707070707"],"#;
+    for line in [
+        UPX_LZMA_ADMISSION.replace(image_path, ""),
+        UPX_LZMA_ADMISSION.replace(image_path, r#""path":[],"#),
+    ] {
+        assert!(
+            matches!(
+                Additions::read(line.as_bytes()),
+                Err(DifferenceListError::Malformed { line: 1, .. })
+            ),
+            "{line}"
+        );
+    }
+    assert!(Additions::read(UPX_LZMA_ADMISSION.as_bytes()).is_ok());
+    assert!(Additions::read(zip64_admission().as_bytes()).is_ok());
 }
