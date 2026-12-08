@@ -1,0 +1,126 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import random
+import struct
+import sys
+
+destination = sys.argv[1]
+generator = random.Random("debar-clamav-harness-cpio-1")
+KIB = 1024
+MIB = 1024 * KIB
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+REGULAR_FILE = 0o100644
+DIRECTORY = 0o040755
+SYMBOLIC_LINK = 0o120777
+TRAILER = "TRAILER!!!"
+
+
+def binary(length):
+    return bytes(0 if index % 8 == 0 else generator.getrandbits(8) for index in range(length))
+
+
+def with_generic_at(length, offset):
+    filler = binary(length)
+    return filler[:offset] + GENERIC + filler[offset + len(GENERIC):]
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def padded(content, multiple):
+    return content + bytes(-len(content) % multiple)
+
+
+def old_binary(order):
+    def record(name, mode, data):
+        name_bytes = name.encode() + b"\0"
+        header = struct.pack(
+            order + "13H", 0o070707, 0, 0, mode, 0, 0, 1, 0, 0, 0,
+            len(name_bytes), len(data) >> 16, len(data) & 0xFFFF)
+        return header + padded(name_bytes, 2) + padded(data, 2)
+    return record
+
+
+def odc(name, mode, data):
+    name_bytes = name.encode() + b"\0"
+    header = b"070707" + b"".join(
+        b"%0*o" % (width, value) for width, value in (
+            (6, 0), (6, 0), (6, mode), (6, 0), (6, 0), (6, 1), (6, 0),
+            (11, 0), (6, len(name_bytes)), (11, len(data))))
+    return header + name_bytes + data
+
+
+def newc(magic, with_checksum):
+    def record(name, mode, data):
+        name_bytes = name.encode() + b"\0"
+        checksum = sum(data) & 0xFFFFFFFF if with_checksum else 0
+        header = magic + b"".join(
+            b"%08X" % value for value in (
+                0, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name_bytes), checksum))
+        return padded(header + name_bytes, 4) + padded(data, 4)
+    return record
+
+
+VARIANTS = {
+    "old-little-endian": old_binary("<"),
+    "old-big-endian": old_binary(">"),
+    "odc": odc,
+    "newc": newc(b"070701", False),
+    "crc": newc(b"070702", True),
+}
+
+
+def archive(record, entries):
+    return b"".join(record(name, mode, data) for name, mode, data in entries) + record(TRAILER, 0, b"")
+
+
+def members_of(record):
+    return archive(record, [
+        ("dir", DIRECTORY, b""),
+        ("dir/generic.bin", REGULAR_FILE, binary(2 * KIB) + GENERIC),
+        ("clean.txt", REGULAR_FILE, b"A clean entry.\n"),
+        ("link", SYMBOLIC_LINK, binary(KIB) + GENERIC),
+        ("clean-odd-length.txt", REGULAR_FILE, b"An entry of odd length\n" + b"x"),
+    ])
+
+
+def damaged_header_of(record):
+    return (
+        record("first.bin", REGULAR_FILE, binary(KIB) + GENERIC)
+        + b"damaged header, not a CPIO header at all: " * 5
+        + record("after.bin", REGULAR_FILE, binary(KIB) + GENERIC))
+
+
+def large_entry_of(record):
+    return archive(record, [
+        ("clean.txt", REGULAR_FILE, b"A clean entry.\n"),
+        ("large.bin", REGULAR_FILE, with_generic_at(300 * KIB, 200 * KIB)),
+    ])
+
+
+for variant, record in VARIANTS.items():
+    write(f"cpio-{variant}-members.cpio", members_of(record))
+    write(f"cpio-{variant}-damaged-header.cpio", damaged_header_of(record))
+    write(f"cpio-{variant}-large-entry.cpio", large_entry_of(record))
+
+write("cpio-newc-large-entry-3m.cpio", archive(VARIANTS["newc"], [
+    ("large.bin", REGULAR_FILE, with_generic_at(3 * MIB, 2 * MIB)),
+]))
+
+inner_odc = archive(VARIANTS["odc"], [("inner/generic.bin", REGULAR_FILE, binary(KIB) + GENERIC)])
+write("cpio-newc-nested-odc.cpio", archive(VARIANTS["newc"], [
+    ("clean.txt", REGULAR_FILE, b"A clean entry.\n"),
+    ("inner.cpio", REGULAR_FILE, inner_odc),
+]))
+inner_newc = archive(VARIANTS["newc"], [("inner/generic.bin", REGULAR_FILE, binary(KIB) + GENERIC)])
+write("cpio-old-little-endian-nested-newc.cpio", archive(VARIANTS["old-little-endian"], [
+    ("inner.cpio", REGULAR_FILE, inner_newc),
+]))
+PYTHON
