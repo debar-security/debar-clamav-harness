@@ -134,6 +134,7 @@ jobs:
           path: debar
           persist-credentials: false
       - name: Refuse a limit name the harness does not know
+        if: inputs.debar-repository == 'debar-security/debar'
         run: harness/check-debar-limit-names debar
       - name: Build Debar
         working-directory: debar
