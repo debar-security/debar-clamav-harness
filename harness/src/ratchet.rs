@@ -22,6 +22,7 @@ const EVIDENCE_FIELD: &str = "evidence";
 const EXTRACTOR_FIELD: &str = "extractor";
 const VERIFIED_CAUSE_FIELD: &str = "verified_cause";
 const CONTAINER_TYPE_FIELD: &str = "container_type";
+const PATH_FIELD: &str = "path";
 const OBJECT_ONLY_IN_DEBAR: &str = "object_only_in_debar";
 const DETECTIONS_ONLY_IN_DEBAR: [&str; 3] = [
     "detection_only_in_debar",
@@ -446,6 +447,7 @@ impl Additions {
                         )
                     })?;
                     let verified_cause = admitted_cause(line, &mut fields)?;
+                    refuse_an_unverified_cause_naming_no_content(line, &fields, verified_cause)?;
                     additions.admitted_kinds.add(
                         line,
                         fields,
@@ -511,6 +513,22 @@ fn admitted_cause(
             "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment or upx-lzma-image",
         )),
     }
+}
+
+fn refuse_an_unverified_cause_naming_no_content(
+    line: usize,
+    fields: &Map<String, Value>,
+    verified_cause: AdmittedCause,
+) -> Result<(), DifferenceListError> {
+    let names_its_content =
+        matches!(fields.get(PATH_FIELD), Some(Value::Array(hashes)) if !hashes.is_empty());
+    if verified_cause.verified_by().is_none() && !names_its_content {
+        return Err(malformed(
+            line,
+            "an admitted kind whose cause no extractor verifies names the content it admits, as path",
+        ));
+    }
+    Ok(())
 }
 
 impl AdmittedCause {

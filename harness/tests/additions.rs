@@ -1187,7 +1187,7 @@ fn upx_lzma_image(input: u8, image: u8) -> Difference {
     }
 }
 
-const UPX_LZMA_ADMISSION: &str = r#"{"kind":"object_only_in_debar","type":"CL_TYPE_MSEXE","container_type":"CL_TYPE_MSEXE","cause":"The reference does not unpack a Windows executable packed by UPX 3.94 or later with its LZMA method","verified_cause":"upx-lzma-image"}"#;
+const UPX_LZMA_ADMISSION: &str = r#"{"kind":"object_only_in_debar","path":["0707070707070707070707070707070707070707070707070707070707070707"],"type":"CL_TYPE_MSEXE","container_type":"CL_TYPE_MSEXE","cause":"The reference does not unpack a Windows executable packed by UPX 3.94 or later with its LZMA method","verified_cause":"upx-lzma-image"}"#;
 
 #[test]
 fn a_cause_no_extractor_verifies_admits_its_objects_and_never_a_detection_under_them() {
@@ -1265,4 +1265,24 @@ fn the_committed_additions_admit_only_the_image_debar_unpacks_from_upx_lzma() {
         )]
     );
     assert_eq!(judgement.additions.passing.len(), 1);
+}
+
+#[test]
+fn an_admitted_kind_whose_cause_no_extractor_verifies_names_the_content_it_admits() {
+    let image_path =
+        r#""path":["0707070707070707070707070707070707070707070707070707070707070707"],"#;
+    for line in [
+        UPX_LZMA_ADMISSION.replace(image_path, ""),
+        UPX_LZMA_ADMISSION.replace(image_path, r#""path":[],"#),
+    ] {
+        assert!(
+            matches!(
+                Additions::read(line.as_bytes()),
+                Err(DifferenceListError::Malformed { line: 1, .. })
+            ),
+            "{line}"
+        );
+    }
+    assert!(Additions::read(UPX_LZMA_ADMISSION.as_bytes()).is_ok());
+    assert!(Additions::read(zip64_admission().as_bytes()).is_ok());
 }
