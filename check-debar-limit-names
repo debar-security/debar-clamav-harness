@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+
+usage="usage: check-debar-limit-names DEBAR_CHECKOUT"
+debar="${1:?$usage}"
+schema="$(dirname "$0")/schema/report.schema.json"
+source="$debar/crates/interfaces/src/comparison_report.rs"
+
+emitted=$(sed -n '/fn limit_name(/,/^}/p' "$source" | grep -o '=> "[a-z0-9-]*"' | sed 's/^=> "//; s/"$//' | sort -u)
+if [ -z "$emitted" ]; then
+    echo "check-debar-limit-names: found no limit names in limit_name in $source; teach it where Debar now names its limits" >&2
+    exit 2
+fi
+known=$(sed -n '/"limits": {/,/^    }/p' "$schema" | grep '"enum"' | grep -o '"[a-z0-9-]*"' | tr -d '"' | grep -v '^enum$' | sort -u)
+unknown=$(printf '%s\n' "$emitted" | grep -vxF "$known" || true)
+if [ -n "$unknown" ]; then
+    echo "check-debar-limit-names: Debar names limits schema 1 does not know; teach the harness each of them before judging Debar:" >&2
+    printf '  %s\n' $unknown >&2
+    exit 1
+fi

@@ -217,9 +217,18 @@ enum Bound {
 impl Bound {
     const fn of(limit: Limit) -> Self {
         match limit {
-            Limit::HeldBytes | Limit::DecodedScriptSize | Limit::UndecodedCompression => {
-                Self::DebarOnly
-            }
+            Limit::HeldBytes
+            | Limit::DecodedScriptSize
+            | Limit::UndecodedCompression
+            | Limit::Decoder
+            | Limit::DecodedFolderSize
+            | Limit::SectionHashBytesPerObjectByte
+            | Limit::LargestHashedSection
+            | Limit::RegularExpressionObjectSize
+            | Limit::RegularExpressionSteps
+            | Limit::RegularExpressionChoices
+            | Limit::RegularExpressionStack
+            | Limit::RegularExpressionInstructionsPerStep => Self::DebarOnly,
             Limit::DamagedStructure
             | Limit::MissingVolume
             | Limit::AlternateDataStream
@@ -236,6 +245,7 @@ impl Bound {
             | Limit::Files
             | Limit::Recursion
             | Limit::VbaModuleSize
+            | Limit::IconGroupEntries
             | Limit::EmailLineFolds
             | Limit::EmailHeaderBytes
             | Limit::EmailHeaders

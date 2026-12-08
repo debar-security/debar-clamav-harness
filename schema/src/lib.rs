@@ -64,9 +64,19 @@ pub enum Limit {
     EmailHeaders,
     EmailMimeArguments,
     EmailMimeParts,
+    Decoder,
+    DecodedFolderSize,
+    SectionHashBytesPerObjectByte,
+    LargestHashedSection,
+    IconGroupEntries,
+    RegularExpressionObjectSize,
+    RegularExpressionSteps,
+    RegularExpressionChoices,
+    RegularExpressionStack,
+    RegularExpressionInstructionsPerStep,
 }
 
-const EVERY_LIMIT: [Limit; 24] = [
+const EVERY_LIMIT: [Limit; 34] = [
     Limit::ScanTime,
     Limit::FileSize,
     Limit::ScanSize,
@@ -91,6 +101,16 @@ const EVERY_LIMIT: [Limit; 24] = [
     Limit::EmailHeaders,
     Limit::EmailMimeArguments,
     Limit::EmailMimeParts,
+    Limit::Decoder,
+    Limit::DecodedFolderSize,
+    Limit::SectionHashBytesPerObjectByte,
+    Limit::LargestHashedSection,
+    Limit::IconGroupEntries,
+    Limit::RegularExpressionObjectSize,
+    Limit::RegularExpressionSteps,
+    Limit::RegularExpressionChoices,
+    Limit::RegularExpressionStack,
+    Limit::RegularExpressionInstructionsPerStep,
 ];
 
 impl Limit {
@@ -126,6 +146,18 @@ impl Limit {
             Self::EmailHeaders => "email-headers",
             Self::EmailMimeArguments => "email-mime-arguments",
             Self::EmailMimeParts => "email-mime-parts",
+            Self::Decoder => "decoder",
+            Self::DecodedFolderSize => "decoded-folder-size",
+            Self::SectionHashBytesPerObjectByte => "section-hash-bytes-per-object-byte",
+            Self::LargestHashedSection => "largest-hashed-section",
+            Self::IconGroupEntries => "icon-group-entries",
+            Self::RegularExpressionObjectSize => "regular-expression-object-size",
+            Self::RegularExpressionSteps => "regular-expression-steps",
+            Self::RegularExpressionChoices => "regular-expression-choices",
+            Self::RegularExpressionStack => "regular-expression-stack",
+            Self::RegularExpressionInstructionsPerStep => {
+                "regular-expression-instructions-per-step"
+            }
         }
     }
 
