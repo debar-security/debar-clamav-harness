@@ -48,6 +48,7 @@ pub struct Admission {
 pub enum AdmittedCause {
     Zip64Entry,
     PdfAttachment,
+    UpxLzmaImage,
 }
 
 struct AdmittedObject {
@@ -328,9 +329,10 @@ fn extracted_by_admitted_extractors(
         let cause_verified = admitted.iter().any(|object| {
             object.input == input
                 && object.debar_path == link.debar_path
-                && link
-                    .extractors
-                    .contains(&object.verified_cause.verified_by())
+                && object
+                    .verified_cause
+                    .verified_by()
+                    .is_some_and(|extractor| link.extractors.contains(&extractor))
         });
         if !cause_verified {
             return Err(AdditionFailure::AdmittedCauseNotVerified {
@@ -501,24 +503,25 @@ fn admitted_cause(
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names the cause an independent extractor verifies on each link, one of zip64-entry and pdf-attachment",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment and upx-lzma-image",
             )
         }),
         _ => Err(malformed(
             line,
-            "an admitted kind names the cause an independent extractor verifies on each link, as verified_cause: zip64-entry or pdf-attachment",
+            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment or upx-lzma-image",
         )),
     }
 }
 
 impl AdmittedCause {
-    const ALL: [Self; 2] = [Self::Zip64Entry, Self::PdfAttachment];
+    const ALL: [Self; 3] = [Self::Zip64Entry, Self::PdfAttachment, Self::UpxLzmaImage];
 
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Self::Zip64Entry => "zip64-entry",
             Self::PdfAttachment => "pdf-attachment",
+            Self::UpxLzmaImage => "upx-lzma-image",
         }
     }
 
@@ -528,10 +531,11 @@ impl AdmittedCause {
     }
 
     #[must_use]
-    pub fn verified_by(self) -> Extractor {
+    pub fn verified_by(self) -> Option<Extractor> {
         match self {
-            Self::Zip64Entry => Extractor::Zip64Entries,
-            Self::PdfAttachment => Extractor::PdfAttachments,
+            Self::Zip64Entry => Some(Extractor::Zip64Entries),
+            Self::PdfAttachment => Some(Extractor::PdfAttachments),
+            Self::UpxLzmaImage => None,
         }
     }
 }
