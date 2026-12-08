@@ -6,6 +6,10 @@ all-features = true
 yanked = "deny"
 unmaintained = "all"
 unsound = "all"
+ignore = [
+    { id = "RUSTSEC-2026-0649", reason = "not exposed: a CI-only tool that parses only the report Debar wrote, never shipped or linked into Debar; the fixed 1.0.157 is under the 14-day age rule; remove when bumping, see #31" },
+    { id = "RUSTSEC-2026-0650", reason = "not exposed: a CI-only tool that parses only the report Debar wrote, never shipped or linked into Debar; the fixed 1.0.157 is under the 14-day age rule; remove when bumping, see #31" },
+]
 
 [licenses]
 allow = [
