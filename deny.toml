@@ -9,6 +9,7 @@ unsound = "all"
 ignore = [
     { id = "RUSTSEC-2026-0649", reason = "not exposed: a CI-only tool that parses the reports Debar and the reference scanner write and the known-differences JSONL, never shipped or linked into Debar; the fixed 1.0.157 is under the 14-day age rule; remove when bumping, see #31" },
     { id = "RUSTSEC-2026-0650", reason = "not exposed: a CI-only tool that parses the reports Debar and the reference scanner write and the known-differences JSONL, never shipped or linked into Debar; the fixed 1.0.157 is under the 14-day age rule; remove when bumping, see #31" },
+    { id = "RUSTSEC-2026-0659", reason = "not exposed: the harness never deserializes into a map with a bool key; remove when bumping serde_json past the 14-day age rule, see #31" },
 ]
 
 [licenses]
