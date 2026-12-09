@@ -232,6 +232,7 @@ impl Bound {
             | Limit::RegularExpressionStack
             | Limit::RegularExpressionInstructionsPerStep
             | Limit::WaitingCandidates
+            | Limit::SpillSpace
             | Limit::MissingVolume
             | Limit::AlternateDataStream
             | Limit::ServiceData
