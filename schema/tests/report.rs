@@ -260,7 +260,7 @@ fn a_report_without_limits_does_not_say_which_were_reached() {
     assert_eq!(read(&[TOP_LEVEL_ZIP]).unwrap().limits_reached(), None);
 }
 
-const EVERY_LIMIT_NAME: [&str; 37] = [
+const EVERY_LIMIT_NAME: [&str; 38] = [
     "scan-time",
     "file-size",
     "scan-size",
@@ -298,6 +298,7 @@ const EVERY_LIMIT_NAME: [&str; 37] = [
     "regular-expression-stack",
     "regular-expression-instructions-per-step",
     "waiting-candidates",
+    "spill-space",
 ];
 
 #[test]
@@ -344,6 +345,7 @@ fn each_limit_is_named_as_the_schema_names_it() {
         Limit::RegularExpressionStack,
         Limit::RegularExpressionInstructionsPerStep,
         Limit::WaitingCandidates,
+        Limit::SpillSpace,
     ]);
     assert_eq!(
         read(&[&every_limit]).unwrap().limits_reached(),
