@@ -1121,11 +1121,13 @@ fn a_damaged_structure_debar_names_is_left_to_the_run_whether_or_not_the_run_ale
 #[test]
 fn a_debar_only_bound_debar_names_is_a_difference_and_never_left_to_the_run() {
     for limit in [
+        Limit::NotBuilt,
         Limit::Encrypted,
         Limit::Decoder,
         Limit::DecodedFolderSize,
         Limit::SectionHashBytesPerObjectByte,
         Limit::LargestHashedSection,
+        Limit::RtfObjectDataDepth,
         Limit::RegularExpressionObjectSize,
         Limit::RegularExpressionSteps,
         Limit::RegularExpressionChoices,

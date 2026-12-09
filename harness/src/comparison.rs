@@ -219,11 +219,13 @@ impl Bound {
             Limit::HeldBytes
             | Limit::DecodedScriptSize
             | Limit::UndecodedCompression
+            | Limit::NotBuilt
             | Limit::Encrypted
             | Limit::Decoder
             | Limit::DecodedFolderSize
             | Limit::SectionHashBytesPerObjectByte
             | Limit::LargestHashedSection
+            | Limit::RtfObjectDataDepth
             | Limit::RegularExpressionObjectSize
             | Limit::RegularExpressionSteps
             | Limit::RegularExpressionChoices
