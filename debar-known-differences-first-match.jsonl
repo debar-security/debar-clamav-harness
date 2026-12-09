@@ -1,1 +1,2 @@
 
+{"input":"a6a37255d4a62cdd7e9d9a59a52a332216bd4b8d13a4e10c2230702a1208f616","kind":"limit_only_in_debar","limit":"not-built","gap":"OLE1 native data of a class neither Package nor a compound file is not read as its own format (debar-security/debar#317): this input, rtf-ole1-cut-short.rtf, holds a Paint.Picture object cut short, so Debar hands on the same whole blocks of native data as the reference and names not-built for the class it does not read"}
