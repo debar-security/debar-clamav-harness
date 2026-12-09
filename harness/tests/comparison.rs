@@ -1131,6 +1131,14 @@ fn a_debar_only_bound_debar_names_is_a_difference_and_never_left_to_the_run() {
         Limit::RegularExpressionChoices,
         Limit::RegularExpressionStack,
         Limit::RegularExpressionInstructionsPerStep,
+        Limit::MissingVolume,
+        Limit::AlternateDataStream,
+        Limit::ServiceData,
+        Limit::ExtraSize,
+        Limit::ExtraFiles,
+        Limit::AddedScanTime,
+        Limit::ExtraContentFailed,
+        Limit::ExtraDepth,
     ] {
         let reference = zip_with(vec![]);
         let debar = reaching(zip_with(vec![]), &[limit]);
@@ -1143,36 +1151,6 @@ fn a_debar_only_bound_debar_names_is_a_difference_and_never_left_to_the_run() {
             assert_eq!(
                 limits_left_to_the_run(&reference, None, &debar, &run),
                 BTreeSet::new(),
-                "{limit}"
-            );
-        }
-    }
-}
-
-#[test]
-fn a_fact_of_the_input_or_a_bound_beyond_the_reference_is_left_to_the_run_whether_or_not_the_run_alerts()
- {
-    for limit in [
-        Limit::MissingVolume,
-        Limit::AlternateDataStream,
-        Limit::ServiceData,
-        Limit::ExtraSize,
-        Limit::ExtraFiles,
-        Limit::AddedScanTime,
-        Limit::ExtraContentFailed,
-        Limit::ExtraDepth,
-    ] {
-        let reference = zip_with(vec![]);
-        let debar = reaching(zip_with(vec![]), &[limit]);
-        for run in [RunLimits::default(), alerting_run()] {
-            assert_eq!(
-                compare(&reference, &debar, &run).unwrap(),
-                Vec::<Difference>::new(),
-                "{limit}"
-            );
-            assert_eq!(
-                limits_left_to_the_run(&reference, None, &debar, &run),
-                BTreeSet::from([limit]),
                 "{limit}"
             );
         }

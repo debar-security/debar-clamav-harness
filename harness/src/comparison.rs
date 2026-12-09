@@ -210,8 +210,7 @@ struct SortedLimits {
 enum Bound {
     DebarOnly,
     SharedWithTheReference,
-    OfTheInput,
-    OnWorkBeyondTheReference,
+    DamageInTheInput,
 }
 
 impl Bound {
@@ -229,16 +228,16 @@ impl Bound {
             | Limit::RegularExpressionSteps
             | Limit::RegularExpressionChoices
             | Limit::RegularExpressionStack
-            | Limit::RegularExpressionInstructionsPerStep => Self::DebarOnly,
-            Limit::DamagedStructure
+            | Limit::RegularExpressionInstructionsPerStep
             | Limit::MissingVolume
             | Limit::AlternateDataStream
-            | Limit::ServiceData => Self::OfTheInput,
-            Limit::ExtraSize
+            | Limit::ServiceData
+            | Limit::ExtraSize
             | Limit::ExtraFiles
             | Limit::AddedScanTime
             | Limit::ExtraContentFailed
-            | Limit::ExtraDepth => Self::OnWorkBeyondTheReference,
+            | Limit::ExtraDepth => Self::DebarOnly,
+            Limit::DamagedStructure => Self::DamageInTheInput,
             Limit::ScanTime
             | Limit::FileSize
             | Limit::ScanSize
@@ -272,7 +271,7 @@ fn sort_debar_limits(
         }
         let unconfirmable = match Bound::of(limit) {
             Bound::DebarOnly => false,
-            Bound::OfTheInput | Bound::OnWorkBeyondTheReference => true,
+            Bound::DamageInTheInput => true,
             Bound::SharedWithTheReference => {
                 !run_limits.alerts_on_limits
                     || run_limits.set_by_the_run.contains(&limit)
