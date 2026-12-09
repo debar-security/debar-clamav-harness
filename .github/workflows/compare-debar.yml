@@ -149,6 +149,13 @@ jobs:
             fixture-sets: scan-core
             scan-options: "--max-files 3 --max-scan-size 1500000 --max-file-size 2000000 --max-recursion 2 --alert-exceeds-max"
             matching: first
+          - name: the CPIO fixtures
+            known-differences: debar-known-differences-cpio.jsonl
+            fixture-sets: cpio
+          - name: the CPIO fixtures, without every match
+            known-differences: debar-known-differences-cpio.jsonl
+            fixture-sets: cpio
+            matching: first
           - name: every fixture, raw-only
             known-differences: debar-known-differences-scan-core.jsonl
             fixture-sets: basic scan-core containers

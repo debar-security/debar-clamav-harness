@@ -5,6 +5,7 @@ use std::io::BufRead;
 use harness_report::{Limit, Sha256, Verdict};
 use serde_json::{Map, Value};
 
+use crate::comparison::left_to_the_run_on_every_input;
 use crate::difference::{DetectionClass, Difference, DifferenceKind, ObjectPath};
 use crate::proof::{
     AddedDetection, Confirmation, ExtractedLink, Extractor, Proof, Proofs, Unconfirmed,
@@ -22,6 +23,7 @@ const EVIDENCE_FIELD: &str = "evidence";
 const EXTRACTOR_FIELD: &str = "extractor";
 const VERIFIED_CAUSE_FIELD: &str = "verified_cause";
 const CONTAINER_TYPE_FIELD: &str = "container_type";
+const PATH_FIELD: &str = "path";
 const OBJECT_ONLY_IN_DEBAR: &str = "object_only_in_debar";
 const DETECTIONS_ONLY_IN_DEBAR: [&str; 3] = [
     "detection_only_in_debar",
@@ -48,6 +50,7 @@ pub struct Admission {
 pub enum AdmittedCause {
     Zip64Entry,
     PdfAttachment,
+    UpxLzmaImage,
 }
 
 struct AdmittedObject {
@@ -328,9 +331,10 @@ fn extracted_by_admitted_extractors(
         let cause_verified = admitted.iter().any(|object| {
             object.input == input
                 && object.debar_path == link.debar_path
-                && link
-                    .extractors
-                    .contains(&object.verified_cause.verified_by())
+                && object
+                    .verified_cause
+                    .verified_by()
+                    .is_some_and(|extractor| link.extractors.contains(&extractor))
         });
         if !cause_verified {
             return Err(AdditionFailure::AdmittedCauseNotVerified {
@@ -444,6 +448,7 @@ impl Additions {
                         )
                     })?;
                     let verified_cause = admitted_cause(line, &mut fields)?;
+                    refuse_an_unverified_cause_naming_no_content(line, &fields, verified_cause)?;
                     additions.admitted_kinds.add(
                         line,
                         fields,
@@ -501,24 +506,41 @@ fn admitted_cause(
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names the cause an independent extractor verifies on each link, one of zip64-entry and pdf-attachment",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment and upx-lzma-image",
             )
         }),
         _ => Err(malformed(
             line,
-            "an admitted kind names the cause an independent extractor verifies on each link, as verified_cause: zip64-entry or pdf-attachment",
+            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment or upx-lzma-image",
         )),
     }
 }
 
+fn refuse_an_unverified_cause_naming_no_content(
+    line: usize,
+    fields: &Map<String, Value>,
+    verified_cause: AdmittedCause,
+) -> Result<(), DifferenceListError> {
+    let names_its_content =
+        matches!(fields.get(PATH_FIELD), Some(Value::Array(hashes)) if !hashes.is_empty());
+    if verified_cause.verified_by().is_none() && !names_its_content {
+        return Err(malformed(
+            line,
+            "an admitted kind whose cause no extractor verifies names the content it admits, as path",
+        ));
+    }
+    Ok(())
+}
+
 impl AdmittedCause {
-    const ALL: [Self; 2] = [Self::Zip64Entry, Self::PdfAttachment];
+    const ALL: [Self; 3] = [Self::Zip64Entry, Self::PdfAttachment, Self::UpxLzmaImage];
 
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Self::Zip64Entry => "zip64-entry",
             Self::PdfAttachment => "pdf-attachment",
+            Self::UpxLzmaImage => "upx-lzma-image",
         }
     }
 
@@ -528,10 +550,11 @@ impl AdmittedCause {
     }
 
     #[must_use]
-    pub fn verified_by(self) -> Extractor {
+    pub fn verified_by(self) -> Option<Extractor> {
         match self {
-            Self::Zip64Entry => Extractor::Zip64Entries,
-            Self::PdfAttachment => Extractor::PdfAttachments,
+            Self::Zip64Entry => Some(Extractor::Zip64Entries),
+            Self::PdfAttachment => Some(Extractor::PdfAttachments),
+            Self::UpxLzmaImage => None,
         }
     }
 }
@@ -598,9 +621,17 @@ fn refuse_a_limit_rule_naming_no_known_limit(
     if !is_limit_rule {
         return Ok(());
     }
-    match fields.get(LIMIT_FIELD).and_then(Value::as_str) {
-        Some(name) if Limit::named(name).is_some() => Ok(()),
-        Some(_) | None => Err(malformed(
+    match fields
+        .get(LIMIT_FIELD)
+        .and_then(Value::as_str)
+        .and_then(Limit::named)
+    {
+        Some(limit) if left_to_the_run_on_every_input(limit) => Ok(()),
+        Some(_) => Err(malformed(
+            line,
+            "a limit_only_in_debar line names the one input it covers by its SHA-256 in its input field: without one it would admit the limit on every input, and only a limit left to the run on every input (damaged-structure) may be named without one",
+        )),
+        None => Err(malformed(
             line,
             "a limit_only_in_debar rule names the one known limit it covers in its limit field",
         )),
