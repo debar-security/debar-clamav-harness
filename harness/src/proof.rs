@@ -58,7 +58,13 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 3] = [Self::Zip, Self::Zip64Entries, Self::PdfAttachments];
+    pub const ALL: [Self; 5] = [
+        Self::Zip,
+        Self::Zip64Entries,
+        Self::PdfAttachments,
+        Self::Rar,
+        Self::RarExtraContent,
+    ];
 
     #[must_use]
     pub fn name(self) -> &'static str {
@@ -66,6 +72,8 @@ impl Extractor {
             Self::Zip => "zip",
             Self::Zip64Entries => "zip64-entries",
             Self::PdfAttachments => "pdf-attachments",
+            Self::Rar => "rar",
+            Self::RarExtraContent => "rar-extra-content",
         }
     }
 }
@@ -116,6 +124,8 @@ pub enum Extractor {
     Zip,
     Zip64Entries,
     PdfAttachments,
+    Rar,
+    RarExtraContent,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -51,6 +51,12 @@ pub enum AdmittedCause {
     Zip64Entry,
     PdfAttachment,
     UpxLzmaImage,
+    RarExtraContent,
+}
+
+struct VerifiedLink {
+    debar_path: ObjectPath,
+    verified_cause: AdmittedCause,
 }
 
 struct AdmittedObject {
@@ -327,21 +333,21 @@ fn extracted_by_admitted_extractors(
     input: Sha256,
     links: &[ExtractedLink],
 ) -> Result<(), AdditionFailure> {
+    let mut its_container: Option<VerifiedLink> = None;
     for link in links {
-        let cause_verified = admitted.iter().any(|object| {
-            object.input == input
-                && object.debar_path == link.debar_path
-                && object
-                    .verified_cause
-                    .verified_by()
-                    .is_some_and(|extractor| link.extractors.contains(&extractor))
-        });
-        if !cause_verified {
-            return Err(AdditionFailure::AdmittedCauseNotVerified {
+        let verified_cause = admitted
+            .iter()
+            .filter(|object| object.input == input && object.debar_path == link.debar_path)
+            .map(|object| object.verified_cause)
+            .find(|cause| cause.is_verified_on(link, its_container.as_ref()))
+            .ok_or_else(|| AdditionFailure::AdmittedCauseNotVerified {
                 debar_path: link.debar_path.clone(),
                 extractors: link.extractors.clone(),
-            });
-        }
+            })?;
+        its_container = Some(VerifiedLink {
+            debar_path: link.debar_path.clone(),
+            verified_cause,
+        });
     }
     Ok(())
 }
@@ -506,12 +512,12 @@ fn admitted_cause(
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names its cause, one of zip64-entry, pdf-attachment and upx-lzma-image",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, rar-extra-content and upx-lzma-image",
             )
         }),
         _ => Err(malformed(
             line,
-            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment or upx-lzma-image",
+            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, rar-extra-content or upx-lzma-image",
         )),
     }
 }
@@ -533,13 +539,19 @@ fn refuse_an_unverified_cause_naming_no_content(
 }
 
 impl AdmittedCause {
-    const ALL: [Self; 3] = [Self::Zip64Entry, Self::PdfAttachment, Self::UpxLzmaImage];
+    const ALL: [Self; 4] = [
+        Self::Zip64Entry,
+        Self::PdfAttachment,
+        Self::RarExtraContent,
+        Self::UpxLzmaImage,
+    ];
 
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Self::Zip64Entry => "zip64-entry",
             Self::PdfAttachment => "pdf-attachment",
+            Self::RarExtraContent => "rar-extra-content",
             Self::UpxLzmaImage => "upx-lzma-image",
         }
     }
@@ -554,7 +566,31 @@ impl AdmittedCause {
         match self {
             Self::Zip64Entry => Some(Extractor::Zip64Entries),
             Self::PdfAttachment => Some(Extractor::PdfAttachments),
+            Self::RarExtraContent => Some(Extractor::RarExtraContent),
             Self::UpxLzmaImage => None,
+        }
+    }
+
+    fn is_verified_on(self, link: &ExtractedLink, its_container: Option<&VerifiedLink>) -> bool {
+        let found_by_the_extractor_of_its_cause = self
+            .verified_by()
+            .is_some_and(|extractor| link.extractors.contains(&extractor));
+        found_by_the_extractor_of_its_cause || self.is_a_member_of_its_own_kind(link, its_container)
+    }
+
+    fn is_a_member_of_its_own_kind(
+        self,
+        link: &ExtractedLink,
+        its_container: Option<&VerifiedLink>,
+    ) -> bool {
+        match self {
+            Self::RarExtraContent => its_container.is_some_and(|container| {
+                container.verified_cause == self
+                    && link.debar_path.0.split_last().map(|(_, path)| path)
+                        == Some(container.debar_path.0.as_slice())
+                    && link.extractors.contains(&Extractor::Rar)
+            }),
+            Self::Zip64Entry | Self::PdfAttachment | Self::UpxLzmaImage => false,
         }
     }
 }

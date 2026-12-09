@@ -496,6 +496,101 @@ jobs:
           done
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Find RAR content the reference never reads, a RAR 5 archive inside another file, an archive past its marker search and the entries after a skipped one continuing into a missing volume, and nothing else
+        run: |
+          mkdir -p "$RUNNER_TEMP/rar-input" "$RUNNER_TEMP/rar-extracted"
+          chmod 777 "$RUNNER_TEMP/rar-input" "$RUNNER_TEMP/rar-extracted"
+          fixtures/build-rar "$RUNNER_TEMP/rar-input"
+          python3 -I -c 'import struct, sys, zlib
+          directory = sys.argv[1]
+          def read(name): return open(directory + "/" + name, "rb").read()
+          def write(name, data): open(directory + "/" + name, "wb").write(data)
+          def rar4_header_checksum(header): return struct.pack("<H", zlib.crc32(header) & 0xFFFF)
+          carrier = read("rar5-self-extractor.exe")
+          marker = carrier.find(b"Rar!\x1a\x07\x01\x00")
+          stub, archive = carrier[:marker], carrier[marker:]
+          write("expected-archive", archive)
+          write("expected-archive-after-data", read("rar5-after-data.bin")[read("rar5-after-data.bin").find(b"Rar!\x1a\x07\x01\x00"):])
+          late = read("rar5-late-marker.rar")
+          write("at-its-first-byte.rar", archive)
+          write("rar4-self-extractor.exe", stub + read("rar4-late-marker.rar")[2097137:])
+          write("after-a-rar-prefix.rar", b"Rar!" + b"." * 30 + archive)
+          write("self-extractor-holding-a-rar4-marker.exe", stub[:200] + b"Rar!\x1a\x07\x00" + stub[207:] + archive)
+          write("marker-at-2097136.rar", late[:100] + late[101:])
+          write("marker-at-2097145.rar", late[:100] + b"." * 8 + late[100:])
+          write("marker-at-2097146.rar", late[:100] + b"." * 9 + late[100:])
+          write("late-marker-after-an-earlier-one.rar", late[:100] + b"Rar!\x1a\x07\x05" + late[107:])
+          def with_rar4_file_flags(archive, name, set_flags, cleared_flags):
+              changed = bytearray(archive)
+              header = changed.find(name) - 32
+              size = struct.unpack("<H", changed[header + 5:header + 7])[0]
+              flags = struct.unpack("<H", changed[header + 3:header + 5])[0]
+              changed[header + 3:header + 5] = struct.pack("<H", (flags | set_flags) & ~cleared_flags)
+              changed[header:header + 2] = rar4_header_checksum(bytes(changed[header + 2:header + size]))
+              return bytes(changed)
+          after_a_directory = read("rar4-after-a-split-directory.part1.rar")
+          not_a_volume = bytearray(after_a_directory)
+          not_a_volume[10:12] = struct.pack("<H", struct.unpack("<H", not_a_volume[10:12])[0] & ~0x0101)
+          not_a_volume[7:9] = rar4_header_checksum(bytes(not_a_volume[9:20]))
+          write("split-directory-not-in-a-volume.rar", bytes(not_a_volume))
+          write("encrypted-entry-after-a-split-directory.part1.rar", with_rar4_file_flags(after_a_directory, b"after.bin", 0x04, 0))
+          write("after-a-split-file-the-reference-extracts.part1.rar", with_rar4_file_flags(read("rar4-after-a-split-encrypted-entry.part1.rar"), b"secret.bin", 0, 0x04))
+          damaged = bytearray(read("rar5-after-a-split-directory.part1.rar"))
+          damaged[damaged.find(b"after.bin") + len(b"after.bin") + 5] ^= 0xFF
+          write("damaged-entry-after-a-split-directory.part1.rar", bytes(damaged))' "$RUNNER_TEMP/rar-input"
+          set --
+          for input in "$RUNNER_TEMP"/rar-input/*; do
+            name="$(basename "$input")"
+            case "$name" in expected-*) continue ;; esac
+            set -- "$@" "/input/$name" "/extracted/$name"
+          done
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/rar-input:/input:ro" \
+            --volume "$RUNNER_TEMP/rar-extracted:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
+          extracted="$RUNNER_TEMP/rar-extracted"
+          content() { sha256sum < "$1" | cut -d ' ' -f 1; }
+          extra_content() { find "$extracted/$1/rar-extra-content" -type f | sort; }
+          for name in $(cd "$RUNNER_TEMP/rar-input" && ls); do
+            case "$name" in expected-*) continue ;; esac
+            test -f "$extracted/$name/extraction.finished"
+          done
+          test "$(extra_content rar5-self-extractor.exe)" = "$extracted/rar5-self-extractor.exe/rar-extra-content/rar5-archive"
+          test "$(content "$extracted/rar5-self-extractor.exe/rar-extra-content/rar5-archive")" = "$(content "$RUNNER_TEMP/rar-input/expected-archive")"
+          test "$(content "$extracted/rar5-after-data.bin/rar-extra-content/rar5-archive")" = "$(content "$RUNNER_TEMP/rar-input/expected-archive-after-data")"
+          for late in rar4-late-marker.rar:rar-1 rar5-late-marker.rar:rar5-1 marker-at-2097145.rar:rar5-1 \
+            rar4-after-a-split-directory.part1.rar:rar-2 rar5-after-a-split-directory.part1.rar:rar5-2 \
+            rar4-after-a-split-encrypted-entry.part1.rar:rar-2 rar5-after-a-split-encrypted-entry.part1.rar:rar5-2; do
+            name="${late%%:*}" member="${late#*:}"
+            test "$(extra_content "$name")" = "$extracted/$name/rar-extra-content/$member"
+            cmp "$extracted/$name/rar-extra-content/$member" "$extracted/$name/rar/$member"
+            test ! -e "$extracted/$name/rar.stopped"
+          done
+          for split in rar4-after-a-split-encrypted-entry.part1.rar rar5-after-a-split-encrypted-entry.part1.rar; do
+            grep --quiet "encrypted.secret.bin" "$extracted/$split/rar.failed"
+          done
+          for look_alike in at-its-first-byte.rar rar4-self-extractor.exe after-a-rar-prefix.rar self-extractor-holding-a-rar4-marker.exe \
+            marker-at-2097136.rar marker-at-2097146.rar late-marker-after-an-earlier-one.rar split-directory-not-in-a-volume.rar \
+            encrypted-entry-after-a-split-directory.part1.rar damaged-entry-after-a-split-directory.part1.rar \
+            after-a-split-file-the-reference-extracts.part1.rar \
+            rar4-split-file-then-photo.part1.rar rar5-split-file-then-photo.part1.rar \
+            rar4-split.part1.rar rar5-split.part1.rar; do
+            test -f "$extracted/$look_alike/rar.opened"
+            test -z "$(extra_content "$look_alike")"
+          done
+          for verified_member_only in at-its-first-byte.rar marker-at-2097136.rar marker-at-2097146.rar split-directory-not-in-a-volume.rar \
+            after-a-split-file-the-reference-extracts.part1.rar; do
+            test -n "$(find "$extracted/$verified_member_only/rar" -type f)"
+          done
+          grep --quiet "encrypted.after.bin" "$extracted/encrypted-entry-after-a-split-directory.part1.rar/rar.failed"
+          grep --quiet "after.bin" "$extracted/damaged-entry-after-a-split-directory.part1.rar/rar.failed"
+          test -z "$(find "$extracted/damaged-entry-after-a-split-directory.part1.rar/rar" -type f)"
+          for refused in rar5-comment.rar rar4-cut-data.rar rar5-bad-header-checksum.rar rar5-encrypted-headers.rar \
+            self-extractor-holding-a-rar4-marker.exe; do
+            test -f "$extracted/$refused/rar.stopped"
+          done
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
       - name: Log in to the GitHub container registry
         run: echo "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
         env:
