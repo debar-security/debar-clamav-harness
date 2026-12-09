@@ -1134,6 +1134,7 @@ fn a_debar_only_bound_debar_names_is_a_difference_and_never_left_to_the_run() {
         Limit::RegularExpressionStack,
         Limit::RegularExpressionInstructionsPerStep,
         Limit::WaitingCandidates,
+        Limit::SignatureTrustMemory,
         Limit::SpillSpace,
         Limit::MissingVolume,
         Limit::AlternateDataStream,

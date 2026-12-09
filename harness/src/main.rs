@@ -43,7 +43,7 @@ a set. harness compare judges a report made without all-match that way when
 takes no scan options, so it judges limits as a run that sets none and does not alert on
 them: a held-bytes, decoded-script-size, undecoded-compression, not-built, encrypted,
 decoder, decoded-folder-size, section-hash, rtf-object-data-depth, regular-expression,
-waiting-candidates, spill-space, missing-volume, alternate-data-stream, service-data or extra-content limit Debar names, Debar-only bounds,
+waiting-candidates, signature-trust-memory, spill-space, missing-volume, alternate-data-stream, service-data or extra-content limit Debar names, Debar-only bounds,
 is a difference unless the reference's reports name it; damaged-structure, damage in the
 input, and every other limit, one the reference shares, is printed as left to
 the run. In a run with --alert-exceeds-max, a shared limit is

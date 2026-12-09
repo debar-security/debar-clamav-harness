@@ -77,10 +77,11 @@ pub enum Limit {
     RegularExpressionStack,
     RegularExpressionInstructionsPerStep,
     WaitingCandidates,
+    SignatureTrustMemory,
     SpillSpace,
 }
 
-const EVERY_LIMIT: [Limit; 38] = [
+const EVERY_LIMIT: [Limit; 39] = [
     Limit::ScanTime,
     Limit::FileSize,
     Limit::ScanSize,
@@ -118,6 +119,7 @@ const EVERY_LIMIT: [Limit; 38] = [
     Limit::RegularExpressionStack,
     Limit::RegularExpressionInstructionsPerStep,
     Limit::WaitingCandidates,
+    Limit::SignatureTrustMemory,
     Limit::SpillSpace,
 ];
 
@@ -169,6 +171,7 @@ impl Limit {
                 "regular-expression-instructions-per-step"
             }
             Self::WaitingCandidates => "waiting-candidates",
+            Self::SignatureTrustMemory => "signature-trust-memory",
             Self::SpillSpace => "spill-space",
         }
     }
