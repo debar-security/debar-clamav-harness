@@ -573,6 +573,7 @@ jobs:
             marker-at-2097136.rar marker-at-2097146.rar late-marker-after-an-earlier-one.rar split-directory-not-in-a-volume.rar \
             encrypted-entry-after-a-split-directory.part1.rar damaged-entry-after-a-split-directory.part1.rar \
             after-a-split-file-the-reference-extracts.part1.rar \
+            rar4-split-file-then-photo.part1.rar rar5-split-file-then-photo.part1.rar \
             rar4-split.part1.rar rar5-split.part1.rar; do
             test -f "$extracted/$look_alike/rar.opened"
             test -z "$(extra_content "$look_alike")"

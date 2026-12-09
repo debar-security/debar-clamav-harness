@@ -368,4 +368,14 @@ write("rar5-after-a-split-encrypted-entry.part1.rar", Rar5.archive(
     Rar5.entry(b"after.bin", with_generic(256)),
     **RAR5_FIRST_VOLUME,
 ))
+write("rar4-split-file-then-photo.part1.rar", Rar4.archive(
+    Rar4.entry(b"begun.bin", SPLIT, flags=Rar4.SPLIT_AFTER, packed=SPLIT[:200]),
+    Rar4.entry(b"dir\\photo.exe", CLEAN),
+    **RAR4_FIRST_VOLUME,
+))
+write("rar5-split-file-then-photo.part1.rar", Rar5.archive(
+    Rar5.entry(b"begun.bin", SPLIT, header_flags=Rar5.SPLIT_AFTER, packed=SPLIT[:200]),
+    Rar5.entry(b"dir\\photo.exe", CLEAN, host=Rar5.UNIX),
+    **RAR5_FIRST_VOLUME,
+))
 PYTHON
