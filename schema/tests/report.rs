@@ -260,11 +260,50 @@ fn a_report_without_limits_does_not_say_which_were_reached() {
     assert_eq!(read(&[TOP_LEVEL_ZIP]).unwrap().limits_reached(), None);
 }
 
+const EVERY_LIMIT_NAME: [&str; 36] = [
+    "scan-time",
+    "file-size",
+    "scan-size",
+    "files",
+    "recursion",
+    "vba-module-size",
+    "decoded-script-size",
+    "held-bytes",
+    "undecoded-compression",
+    "not-built",
+    "damaged-structure",
+    "missing-volume",
+    "alternate-data-stream",
+    "service-data",
+    "encrypted",
+    "extra-size",
+    "extra-files",
+    "added-scan-time",
+    "extra-content-failed",
+    "extra-depth",
+    "email-line-folds",
+    "email-header-bytes",
+    "email-headers",
+    "email-mime-arguments",
+    "email-mime-parts",
+    "decoder",
+    "decoded-folder-size",
+    "section-hash-bytes-per-object-byte",
+    "largest-hashed-section",
+    "icon-group-entries",
+    "rtf-object-data-depth",
+    "regular-expression-object-size",
+    "regular-expression-steps",
+    "regular-expression-choices",
+    "regular-expression-stack",
+    "regular-expression-instructions-per-step",
+];
+
 #[test]
 fn each_limit_is_named_as_the_schema_names_it() {
     let every_limit = with_limits(
         TOP_LEVEL_ZIP,
-        r#"["scan-time","file-size","scan-size","files","recursion","vba-module-size","decoded-script-size","held-bytes","undecoded-compression","not-built","damaged-structure","missing-volume","alternate-data-stream","service-data","encrypted","extra-size","extra-files","added-scan-time","extra-content-failed","extra-depth","email-line-folds","email-header-bytes","email-headers","email-mime-arguments","email-mime-parts","decoder","decoded-folder-size","section-hash-bytes-per-object-byte","largest-hashed-section","icon-group-entries","rtf-object-data-depth","regular-expression-object-size","regular-expression-steps","regular-expression-choices","regular-expression-stack","regular-expression-instructions-per-step"]"#,
+        &serde_json::to_string(&EVERY_LIMIT_NAME).unwrap(),
     );
     let every_limit_read = BTreeSet::from([
         Limit::ScanTime,
@@ -318,47 +357,7 @@ fn each_limit_is_named_as_the_schema_names_it() {
         .iter()
         .map(|name| name.as_str().unwrap())
         .collect();
-    assert_eq!(
-        names,
-        [
-            "scan-time",
-            "file-size",
-            "scan-size",
-            "files",
-            "recursion",
-            "vba-module-size",
-            "decoded-script-size",
-            "held-bytes",
-            "undecoded-compression",
-            "not-built",
-            "damaged-structure",
-            "missing-volume",
-            "alternate-data-stream",
-            "service-data",
-            "encrypted",
-            "extra-size",
-            "extra-files",
-            "added-scan-time",
-            "extra-content-failed",
-            "extra-depth",
-            "email-line-folds",
-            "email-header-bytes",
-            "email-headers",
-            "email-mime-arguments",
-            "email-mime-parts",
-            "decoder",
-            "decoded-folder-size",
-            "section-hash-bytes-per-object-byte",
-            "largest-hashed-section",
-            "icon-group-entries",
-            "rtf-object-data-depth",
-            "regular-expression-object-size",
-            "regular-expression-steps",
-            "regular-expression-choices",
-            "regular-expression-stack",
-            "regular-expression-instructions-per-step"
-        ]
-    );
+    assert_eq!(names, EVERY_LIMIT_NAME);
     for limit in every_limit_read {
         assert_eq!(
             serde_json::to_string(&limit).unwrap(),
