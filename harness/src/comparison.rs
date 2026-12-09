@@ -254,6 +254,11 @@ impl Bound {
     }
 }
 
+#[must_use]
+pub const fn left_to_the_run_on_every_input(limit: Limit) -> bool {
+    matches!(Bound::of(limit), Bound::DamageInTheInput)
+}
+
 fn sort_debar_limits(
     reference: &Report,
     reference_every_match: Option<&Report>,
