@@ -52,3 +52,4 @@
 {"input":"bbd4aa6a5f7fbce8a37329217870798dc2bce2e29488433d74306c81f4b0264c","kind":"type_differs","path":[],"reference":"CL_TYPE_MSCAB","debar":null}
 {"input":"bbd4aa6a5f7fbce8a37329217870798dc2bce2e29488433d74306c81f4b0264c","kind":"object_only_in_reference","path":["0dadaeccfe8bb1d81ad819f46ca9854ab501b6a55507db97a457a4676c671fc0"],"type":"CL_TYPE_TEXT_ASCII","detections":[]}
 {"input":"bbd4aa6a5f7fbce8a37329217870798dc2bce2e29488433d74306c81f4b0264c","kind":"object_only_in_reference","path":["275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f"],"type":"CL_TYPE_TEXT_ASCII","detections":["Eicar-Test-Signature"]}
+{"input":"25ad9aafa5c1f9afd744cb3a802f772e7c1fbe79424a9e9a2457ba8819ad39e2","kind":"object_only_in_reference","path":["071f184c41942c60539043a5d6936fcaaa37fb5937007662da45900c01177642"],"type":"CL_TYPE_TEXT_ASCII","detections":[]}
