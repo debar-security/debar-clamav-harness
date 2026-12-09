@@ -216,9 +216,27 @@ enum Bound {
 impl Bound {
     const fn of(limit: Limit) -> Self {
         match limit {
-            Limit::HeldBytes | Limit::DecodedScriptSize | Limit::UndecodedCompression => {
-                Self::DebarOnly
-            }
+            Limit::HeldBytes
+            | Limit::DecodedScriptSize
+            | Limit::UndecodedCompression
+            | Limit::Encrypted
+            | Limit::Decoder
+            | Limit::DecodedFolderSize
+            | Limit::SectionHashBytesPerObjectByte
+            | Limit::LargestHashedSection
+            | Limit::RegularExpressionObjectSize
+            | Limit::RegularExpressionSteps
+            | Limit::RegularExpressionChoices
+            | Limit::RegularExpressionStack
+            | Limit::RegularExpressionInstructionsPerStep
+            | Limit::MissingVolume
+            | Limit::AlternateDataStream
+            | Limit::ServiceData
+            | Limit::ExtraSize
+            | Limit::ExtraFiles
+            | Limit::AddedScanTime
+            | Limit::ExtraContentFailed
+            | Limit::ExtraDepth => Self::DebarOnly,
             Limit::DamagedStructure => Self::DamageInTheInput,
             Limit::ScanTime
             | Limit::FileSize
@@ -226,6 +244,7 @@ impl Bound {
             | Limit::Files
             | Limit::Recursion
             | Limit::VbaModuleSize
+            | Limit::IconGroupEntries
             | Limit::EmailLineFolds
             | Limit::EmailHeaderBytes
             | Limit::EmailHeaders
@@ -233,6 +252,11 @@ impl Bound {
             | Limit::EmailMimeParts => Self::SharedWithTheReference,
         }
     }
+}
+
+#[must_use]
+pub const fn left_to_the_run_on_every_input(limit: Limit) -> bool {
+    matches!(Bound::of(limit), Bound::DamageInTheInput)
 }
 
 fn sort_debar_limits(

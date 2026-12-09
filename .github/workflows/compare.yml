@@ -133,6 +133,9 @@ jobs:
           ref: ${{ inputs.debar-ref || github.sha }}
           path: debar
           persist-credentials: false
+      - name: Refuse a limit name the harness does not know
+        if: (inputs.debar-repository || github.repository) == 'debar-security/debar'
+        run: harness/check-debar-limit-names debar
       - name: Build Debar
         working-directory: debar
         run: sh -c "$BUILD_COMMAND"

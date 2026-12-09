@@ -5,6 +5,7 @@ use std::io::BufRead;
 use harness_report::{Limit, Sha256, Verdict};
 use serde_json::{Map, Value};
 
+use crate::comparison::left_to_the_run_on_every_input;
 use crate::difference::{DetectionClass, Difference, DifferenceKind, ObjectPath};
 use crate::proof::{
     AddedDetection, Confirmation, ExtractedLink, Extractor, Proof, Proofs, Unconfirmed,
@@ -620,9 +621,17 @@ fn refuse_a_limit_rule_naming_no_known_limit(
     if !is_limit_rule {
         return Ok(());
     }
-    match fields.get(LIMIT_FIELD).and_then(Value::as_str) {
-        Some(name) if Limit::named(name).is_some() => Ok(()),
-        Some(_) | None => Err(malformed(
+    match fields
+        .get(LIMIT_FIELD)
+        .and_then(Value::as_str)
+        .and_then(Limit::named)
+    {
+        Some(limit) if left_to_the_run_on_every_input(limit) => Ok(()),
+        Some(_) => Err(malformed(
+            line,
+            "a limit_only_in_debar line names the one input it covers by its SHA-256 in its input field: without one it would admit the limit on every input, and only a limit left to the run on every input (damaged-structure) may be named without one",
+        )),
+        None => Err(malformed(
             line,
             "a limit_only_in_debar rule names the one known limit it covers in its limit field",
         )),

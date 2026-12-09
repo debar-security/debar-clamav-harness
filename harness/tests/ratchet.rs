@@ -240,7 +240,7 @@ fn a_limit_only_debar_reached_is_judged_by_the_known_differences_not_as_an_addit
 #[test]
 fn a_known_difference_rule_can_name_a_limit() {
     let rule = KnownDifferences::read(
-        r#"{"kind":"limit_only_in_debar","limit":"email-headers","gap":"Mail headers are capped differently"}"#
+        r#"{"kind":"limit_only_in_debar","limit":"damaged-structure","gap":"The input's damage is left to the run"}"#
             .as_bytes(),
     )
     .unwrap();
@@ -248,15 +248,47 @@ fn a_known_difference_rule_can_name_a_limit() {
         &rule,
         &inputs(&[1, 2]),
         vec![
-            limit_only_in_debar(1, Limit::EmailHeaders),
+            limit_only_in_debar(1, Limit::DamagedStructure),
             limit_only_in_debar(2, Limit::Files),
         ],
     );
     assert_eq!(
         judgement.known,
-        [limit_only_in_debar(1, Limit::EmailHeaders)]
+        [limit_only_in_debar(1, Limit::DamagedStructure)]
     );
     assert_eq!(judgement.new, [limit_only_in_debar(2, Limit::Files)]);
+}
+
+#[test]
+fn a_limit_line_without_an_input_is_refused_unless_its_limit_is_left_to_the_run_on_every_input() {
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../schema/report.schema.json")).unwrap();
+    let names = schema["$defs"]["limits"]["items"]["enum"]
+        .as_array()
+        .unwrap();
+    assert_ne!(*names, Vec::<serde_json::Value>::new());
+    for name in names {
+        let limit = Limit::named(name.as_str().unwrap()).unwrap();
+        let wholesale = format!(r#"{{"kind":"limit_only_in_debar","limit":"{limit}"}}"#);
+        let read = KnownDifferences::read(wholesale.as_bytes());
+        if limit == Limit::DamagedStructure {
+            assert!(read.is_ok(), "{limit}");
+            continue;
+        }
+        assert!(
+            matches!(
+                &read,
+                Err(DifferenceListError::Malformed { line: 1, reason })
+                    if reason.contains("names the one input it covers")
+            ),
+            "{limit}"
+        );
+        let pinned = format!(
+            r#"{{"input":"{}","kind":"limit_only_in_debar","limit":"{limit}"}}"#,
+            "ab".repeat(32)
+        );
+        assert!(KnownDifferences::read(pinned.as_bytes()).is_ok(), "{limit}");
+    }
 }
 
 #[test]
