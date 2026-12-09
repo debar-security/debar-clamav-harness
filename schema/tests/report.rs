@@ -304,7 +304,7 @@ const EVERY_LIMIT_NAME: [&str; 37] = [
 fn each_limit_is_named_as_the_schema_names_it() {
     let every_limit = with_limits(
         TOP_LEVEL_ZIP,
-        &serde_json::to_string(&EVERY_LIMIT_NAME).unwrap(),
+        &serde_json::to_string(EVERY_LIMIT_NAME.as_slice()).unwrap(),
     );
     let every_limit_read = BTreeSet::from([
         Limit::ScanTime,
