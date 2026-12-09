@@ -69,7 +69,7 @@ zip_listing() {
         7z l -slt -tzip "$unmatchable_password" -- "$1" < /dev/null 2> "$2"
 }
 
-zip_was_listed() {
+seven_zip_listed_an_archive() {
     printf '%s\n' "$1" | grep --quiet --line-regexp -- '----------'
 }
 
@@ -82,16 +82,19 @@ zip_starts_at_its_first_byte() {
     '
 }
 
+entry_name_rules='
+    function or_dash(value) { return value == "" ? "-" : value }
+    function is_unsafe(name,   parts, count, part) {
+        if (name ~ /[^ -~]/ || index(name, "\\") > 0) return 1
+        count = split(name, parts, "/")
+        for (part = 1; part <= count; part++)
+            if (parts[part] == "" || parts[part] == "." || parts[part] == "..") return 1
+        return 0
+    }
+'
+
 zip_members() {
-    printf '%s\n' "$1" | LC_ALL=C awk '
-        function or_dash(value) { return value == "" ? "-" : value }
-        function is_unsafe(name,   parts, count, part) {
-            if (name ~ /[^ -~]/ || index(name, "\\") > 0) return 1
-            count = split(name, parts, "/")
-            for (part = 1; part <= count; part++)
-                if (parts[part] == "" || parts[part] == "." || parts[part] == "..") return 1
-            return 0
-        }
+    printf '%s\n' "$1" | LC_ALL=C awk "$entry_name_rules"'
         function finish() {
             if (path == "") return
             entries++
@@ -172,7 +175,7 @@ extract_zip() {
         rm -rf -- "$private"
         return 0
     fi
-    if ! zip_was_listed "$listing"; then
+    if ! seven_zip_listed_an_archive "$listing"; then
         not_a_zip_archive "$listing_status" "$private/listing-errors" "$listing" "$1" "$private" || : > "$2/zip.stopped" || exit 1
         rm -rf -- "$private"
         return 0
@@ -219,6 +222,310 @@ extract_zip() {
     : > "$2/zip.opened" || exit 1
     : > "$2/zip64-entries.opened" || exit 1
     rm -rf -- "$private"
+}
+
+rar_archive_name='archive.rar'
+rar_next_volume_name='archive.r00'
+first_marker_start_the_reference_does_not_read=2097137
+last_marker_start_wholly_within_the_first_two_mib=2097145
+
+holds_a_pattern() {
+    LC_ALL=C grep --quiet --text "$@"
+    case $? in
+        0) return 0 ;;
+        1) return 1 ;;
+        *) exit 1 ;;
+    esac
+}
+
+holds_a_marker_7_zip_reads_as() {
+    case "$2" in
+        Rar) holds_a_pattern --perl-regexp -- 'Rar!\x1a\x07\x00' "$1" ;;
+        Rar5) holds_a_pattern --perl-regexp -- 'Rar!\x1a\x07\x01\x00' "$1" ;;
+        *) exit 1 ;;
+    esac
+}
+
+bytes_at() {
+    od --address-radix=n --format=x1 --skip-bytes="$2" --read-bytes="$3" -- "$1" | tr -d ' \n'
+}
+
+is_a_byte_count() {
+    case "$1" in
+        "" | *[!0-9]* | ???????????????????*) return 1 ;;
+    esac
+}
+
+not_a_rar_archive() {
+    [ "$1" -eq 2 ] || return 1
+    holds_a_marker_7_zip_reads_as "$4" "$5" && return 1
+    { cat -- "$2"; printf '%s\n' "$3"; } | grep --quiet --fixed-strings --line-regexp -- "Open ERROR: Cannot open the file as [$5] archive" || return 1
+    { cat -- "$2"; printf '%s\n' "$3"; } | grep --quiet --fixed-strings --line-regexp -- 'Is not archive'
+}
+
+rar_listing() {
+    timeout --kill-after=10 "$seconds_per_command" \
+        7z l -slt -t"$2" "$unmatchable_password" -- "$1" < /dev/null 2> "$3"
+}
+
+archive_property() {
+    printf '%s\n' "$1" | awk -v name="$2 = " '
+        /^----------$/ { exit }
+        index($0, name) == 1 { print substr($0, length(name) + 1); exit }
+    '
+}
+
+is_marked_as_a_volume() {
+    case " $(archive_property "$1" Characteristics) " in
+        *" Volume "*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+rar_listing_shows_only_a_missing_next_volume() {
+    [ ! -s "$3" ] || return 1
+    printf '%s\n' "$2" | awk -v status="$1" -v type="Type = $4" \
+        -v missing_volume="ERROR = Missing volume : $rar_next_volume_name" '
+        /^----------$/ { separators++; next }
+        separators == 0 && /^Type = / && !typed { typed = 1; if ($0 != type) refused = 1 }
+        separators == 0 && /^Characteristics = / && !characterised {
+            characterised = 1
+            volume = index(" " substr($0, 19) " ", " Volume ") > 0
+        }
+        separators == 0 && /^Comment = / { refused = 1 }
+        $0 == missing_volume { missing++; next }
+        /^(ERROR|WARNING|Open )/ || /^Warnings: / { refused = 1 }
+        /^Errors: / { errors = $0 }
+        END {
+            if (refused || separators != 1 || !typed) exit 1
+            if (status == 0) exit (missing || errors != "") ? 1 : 0
+            if (status == 2) exit (missing == 1 && volume && errors == "Errors: 1") ? 0 : 1
+            exit 1
+        }
+    '
+}
+
+rar_members() {
+    printf '%s\n' "$1" | LC_ALL=C awk "$entry_name_rules"'
+        function finish() {
+            if (path == "") return
+            entries++
+            if (is_unsafe(path)) { unsafe[entries] = 1; archive_has_an_unsafe_name = 1 }
+            if (++folded[tolower(path)] > 1) archive_has_colliding_names = 1
+            paths[entries] = path
+            folders[entries] = folder
+            encrypted[entries] = secret
+            sizes[entries] = size
+            crcs[entries] = crc
+            continued[entries] = split_before
+            continues[entries] = split_after
+            streams[entries] = stream
+            links[entries] = link
+            follows_a_skipped_split_entry[entries] = a_skipped_split_entry_seen
+            if (split_after == "+" && (folder == "+" || secret != "-")) a_skipped_split_entry_seen = 1
+            remaining = path
+            while ((slash = index(remaining, "/")) > 0) {
+                prefix = prefix_so_far substr(remaining, 1, slash - 1)
+                ancestor[prefix] = 1
+                prefix_so_far = prefix "/"
+                remaining = substr(remaining, slash + 1)
+            }
+            prefix_so_far = ""
+            path = ""; folder = ""; secret = ""; size = ""; crc = ""
+            split_before = ""; split_after = ""; stream = ""; link = ""
+        }
+        /^----------$/ { listed = 1; next }
+        !listed { next }
+        /^Path = / { finish(); path = substr($0, 8); next }
+        /^Folder = / { folder = substr($0, 10); next }
+        /^Encrypted = / { secret = substr($0, 13); next }
+        /^Size = / { size = substr($0, 8); next }
+        /^CRC = / { crc = substr($0, 7); next }
+        /^Split Before = / { split_before = substr($0, 16); next }
+        /^Split After = / { split_after = substr($0, 15); next }
+        /^Alternate Stream = / { stream = substr($0, 20); next }
+        /^(Symbolic Link|Hard Link|Copy Link) = ./ { link = "+"; next }
+        END {
+            finish()
+            for (number = 1; number <= entries; number++) {
+                if (folders[number] == "+" && !archive_has_an_unsafe_name && !archive_has_colliding_names) continue
+                if (unsafe[number]) refusal = "unsafe-name"
+                else if (archive_has_an_unsafe_name) refusal = "another-entry-has-an-unsafe-name"
+                else if (folded[tolower(paths[number])] > 1) refusal = "colliding-name"
+                else if (archive_has_colliding_names) refusal = "another-entry-has-a-colliding-name"
+                else if (folders[number] == "+") continue
+                else if (encrypted[number] != "-") refusal = "encrypted"
+                else if (continues[number] != "-") refusal = "continues-into-the-next-volume"
+                else if (continued[number] != "-") refusal = "continues-from-an-earlier-volume"
+                else if (streams[number] != "" && streams[number] != "-") refusal = "alternate-stream"
+                else if (links[number] != "") refusal = "link"
+                else if (paths[number] in ancestor) refusal = "prefix-of-another-entry"
+                else if (sizes[number] !~ /^[0-9]+$/ || crcs[number] !~ /^[0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]$/) refusal = "no-size-or-crc"
+                else refusal = "-"
+                printf "%d\t%s\t%s\t%s\t%s\t%s\n", number, refusal, or_dash(sizes[number]), or_dash(crcs[number]), follows_a_skipped_split_entry[number] ? "after-a-skipped-split-entry" : "-", paths[number]
+            }
+        }
+    '
+}
+
+entries_7_zip_reported_an_error_on() {
+    LC_ALL=C awk -v missing_volume="Missing volume : $rar_next_volume_name" -v volume_missing="$3" '
+        FNR == NR {
+            split($0, fields, "\t")
+            number = fields[1]
+            path = substr($0, length(fields[1] fields[2] fields[3] fields[4] fields[5]) + 6)
+            listed[number] = path
+            next
+        }
+        $0 == "" || $0 == "ERRORS:" { next }
+        $0 == missing_volume && volume_missing == "yes" { next }
+        index($0, "ERROR: ") == 1 {
+            named = 0
+            for (number in listed) {
+                suffix = " : " listed[number]
+                if (length($0) > length(suffix) && substr($0, length($0) - length(suffix) + 1) == suffix) {
+                    print number
+                    named = 1
+                }
+            }
+            if (named) next
+        }
+        { unexplained = 1 }
+        END { exit unexplained }
+    ' "$2" "$1"
+}
+
+starts_with() {
+    [ "$(bytes_at "$1" "$2" $((${#3} / 2)))" = "$3" ]
+}
+
+holds_the_reference_s_marker_before() {
+    head -c "$2" -- "$1" > "$3/before-the-marker" || exit 1
+    holds_a_pattern --fixed-strings -e "$(printf 'Rar!\032\007')" -e 'RE~^' -- "$3/before-the-marker"
+}
+
+is_an_archive_past_the_reference_s_marker_search() {
+    is_a_byte_count "$2" || return 1
+    [ "$2" -ge "$first_marker_start_the_reference_does_not_read" ] || return 1
+    [ "$2" -le "$last_marker_start_wholly_within_the_first_two_mib" ] || return 1
+    [ "$(head -c 4 -- "$1")" = 'Rar!' ] || return 1
+    starts_with "$1" "$2" 526172211a07 || return 1
+    ! holds_the_reference_s_marker_before "$1" "$2" "$3"
+}
+
+is_a_rar5_archive_inside_a_file_the_reference_does_not_search() {
+    [ "$3" = Rar5 ] || return 1
+    is_a_byte_count "$2" && [ "$2" -gt 0 ] || return 1
+    is_a_byte_count "$4" && [ "$4" -gt 0 ] || return 1
+    [ $(($2 + $4)) -le "$(wc -c < "$1" | tr -d ' ')" ] || return 1
+    [ "$(head -c 4 -- "$1")" != 'Rar!' ] || return 1
+    starts_with "$1" "$2" 526172211a070100 || return 1
+    ! holds_a_marker_7_zip_reads_as "$1" Rar
+}
+
+extract_rar_format() {
+    container="$1"
+    private="$2"
+    format="$3"
+    type="$4"
+    archive="$private/$rar_archive_name"
+    listing="$(rar_listing "$archive" "$format" "$private/$format-listing-errors")"
+    listing_status=$?
+    if stopped_by_a_limit "$listing_status"; then
+        rar_stopped=yes
+        return 0
+    fi
+    if ! seven_zip_listed_an_archive "$listing"; then
+        not_a_rar_archive "$listing_status" "$private/$format-listing-errors" "$listing" "$container" "$type" || rar_stopped=yes
+        return 0
+    fi
+    rar_opened=yes
+    if ! rar_listing_shows_only_a_missing_next_volume "$listing_status" "$listing" "$private/$format-listing-errors" "$type"; then
+        rar_stopped=yes
+        return 0
+    fi
+    volume_missing=no
+    [ "$listing_status" -eq 0 ] || volume_missing=yes
+    offset="$(archive_property "$listing" Offset)"
+    physical_size="$(archive_property "$listing" 'Physical Size')"
+    work="$private/$format-work"
+    mkdir "$work" || exit 1
+    (
+        cd "$work" || exit 1
+        bound_each_file_written
+        timeout --kill-after=10 "$seconds_per_command" \
+            7z x -t"$format" -y "$unmatchable_password" -bso0 -bsp0 -o"$work" -- "$archive" \
+            < /dev/null 2> "$private/$format-extraction-errors"
+    )
+    extraction_status=$?
+    if stopped_by_a_limit "$extraction_status"; then
+        rar_stopped=yes
+    fi
+    rar_members "$listing" > "$private/$format-members" || exit 1
+    if ! entries_7_zip_reported_an_error_on "$private/$format-extraction-errors" "$private/$format-members" "$volume_missing" \
+        > "$private/$format-entries-with-errors"; then
+        rar_stopped=yes
+    elif [ "$extraction_status" -ne 0 ] && [ ! -s "$private/$format-extraction-errors" ]; then
+        rar_stopped=yes
+    fi
+    every_member_is_extra_content=no
+    if is_an_archive_past_the_reference_s_marker_search "$container" "$offset" "$private"; then
+        every_member_is_extra_content=yes
+    fi
+    members_after_a_skipped_split_entry_are_extra_content=no
+    if [ -z "$offset" ] && is_marked_as_a_volume "$listing"; then
+        members_after_a_skipped_split_entry_are_extra_content=yes
+    fi
+    while IFS="$(printf '\t')" read -r number refusal size crc follows path; do
+        if [ "$refusal" = "-" ] && grep --quiet --fixed-strings --line-regexp -- "$number" "$private/$format-entries-with-errors"; then
+            refusal="7-zip-reported-an-error"
+        fi
+        if [ "$refusal" != "-" ]; then
+            printf '%s\t%s\t%s\n' "$format-$number" "$refusal" "$path" >> "$private/rar.failed" || exit 1
+            continue
+        fi
+        if ! is_the_listed_file "$work" "$path"; then
+            printf '%s\t%s\t%s\n' "$format-$number" "not-extracted-where-listed" "$path" >> "$private/rar.failed" || exit 1
+            continue
+        fi
+        if ! is_extracted_member "$work/$path" "$size" "$crc"; then
+            printf '%s\t%s\t%s\n' "$format-$number" "not-extracted-or-not-verified" "$path" >> "$private/rar.failed" || exit 1
+            continue
+        fi
+        mv -- "$work/$path" "$private/rar/$format-$number" || exit 1
+        if [ "$every_member_is_extra_content" = yes ] ||
+            { [ "$members_after_a_skipped_split_entry_are_extra_content" = yes ] && [ "$follows" = after-a-skipped-split-entry ]; }; then
+            cp -- "$private/rar/$format-$number" "$private/rar-extra-content/$format-$number" || exit 1
+        fi
+    done < "$private/$format-members"
+    if is_a_rar5_archive_inside_a_file_the_reference_does_not_search "$container" "$offset" "$type" "$physical_size"; then
+        tail -c +$((offset + 1)) -- "$container" | head -c "$physical_size" > "$private/rar-extra-content/$format-archive" || exit 1
+        [ "$(wc -c < "$private/rar-extra-content/$format-archive" | tr -d ' ')" = "$physical_size" ] || exit 1
+    fi
+}
+
+extract_rar() {
+    mkdir -p "$2/rar" "$2/rar-extra-content" || exit 1
+    rar_private="$(realpath -e -- "$(mktemp -d)")" || exit 1
+    ln -s -- "$(realpath -e -- "$1")" "$rar_private/$rar_archive_name" || exit 1
+    mkdir "$rar_private/rar" "$rar_private/rar-extra-content" || exit 1
+    : > "$rar_private/rar.failed" || exit 1
+    rar_opened=no
+    rar_stopped=no
+    extract_rar_format "$1" "$rar_private" rar Rar
+    extract_rar_format "$1" "$rar_private" rar5 Rar5
+    if [ "$rar_stopped" = yes ]; then
+        : > "$2/rar.stopped" || exit 1
+    fi
+    if [ "$rar_opened" = yes ]; then
+        rmdir -- "$2/rar" "$2/rar-extra-content" || exit 1
+        mv -- "$rar_private/rar" "$2/rar" || exit 1
+        mv -- "$rar_private/rar-extra-content" "$2/rar-extra-content" || exit 1
+        mv -- "$rar_private/rar.failed" "$2/rar.failed" || exit 1
+        : > "$2/rar.opened" || exit 1
+        : > "$2/rar-extra-content.opened" || exit 1
+    fi
+    rm -rf -- "$rar_private"
 }
 
 pdf_attachment_keys() {
@@ -294,6 +601,7 @@ while [ $# -ge 2 ]; do
     shift 2
     mkdir -p "$directory" || exit 2
     extract_zip "$object" "$directory"
+    extract_rar "$object" "$directory"
     extract_pdf_attachments "$object" "$directory"
     : > "$directory/extraction.finished" || exit 1
 done

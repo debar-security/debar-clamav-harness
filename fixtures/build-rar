@@ -318,4 +318,54 @@ write("rar5-split.part1.rar", Rar5.archive(
     main_flags=Rar5.MAIN_VOLUME,
     end_flags=Rar5.END_NOT_LAST_VOLUME,
 ))
+
+TWO_MIB = 2 * 1024 * 1024
+FIRST_MARKER_START_THE_REFERENCE_DOES_NOT_READ = 2_097_137
+EXECUTABLE_STUB = b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0" + binary(4000)
+
+
+def after_a_late_marker(archive):
+    filler = b"Rar!" + b"." * (FIRST_MARKER_START_THE_REFERENCE_DOES_NOT_READ - 4)
+    return filler + archive
+
+
+write("rar5-self-extractor.exe",
+      EXECUTABLE_STUB + Rar5.archive(Rar5.entry(b"inside.bin", with_generic(256))))
+write("rar5-after-data.bin",
+      bytes(range(256)) * 12 + Rar5.archive(Rar5.entry(b"inside.bin", with_generic(256))))
+write("rar4-late-marker.rar",
+      after_a_late_marker(Rar4.archive(Rar4.entry(b"late.bin", with_generic(256)))))
+write("rar5-late-marker.rar",
+      after_a_late_marker(Rar5.archive(Rar5.entry(b"late.bin", with_generic(256)))))
+RAR4_FIRST_VOLUME = dict(
+    main_flags=Rar4.MAIN_VOLUME | Rar4.MAIN_NEW_NUMBERING | Rar4.MAIN_FIRST_VOLUME,
+    end_flags=Rar4.END_NEXT_VOLUME,
+)
+RAR5_FIRST_VOLUME = dict(main_flags=Rar5.MAIN_VOLUME, end_flags=Rar5.END_NOT_LAST_VOLUME)
+RAR5_SPLIT_DIRECTORY = Rar5.block(
+    Rar5.FILE, Rar5.SPLIT_AFTER,
+    vint(Rar5.DIRECTORY) + vint(0) + vint(0x10) + vint(0) + vint(Rar5.WINDOWS) + vint(6) + b"folder",
+    data_size=0)
+
+write("rar4-after-a-split-directory.part1.rar", Rar4.archive(
+    Rar4.entry(b"folder", b"", flags=Rar4.DIRECTORY | Rar4.SPLIT_AFTER, attributes=0x10),
+    Rar4.entry(b"after.bin", with_generic(256)),
+    **RAR4_FIRST_VOLUME,
+))
+write("rar5-after-a-split-directory.part1.rar", Rar5.archive(
+    RAR5_SPLIT_DIRECTORY,
+    Rar5.entry(b"after.bin", with_generic(256)),
+    **RAR5_FIRST_VOLUME,
+))
+write("rar4-after-a-split-encrypted-entry.part1.rar", Rar4.archive(
+    Rar4.entry(b"secret.bin", SPLIT, flags=Rar4.ENCRYPTED | Rar4.SPLIT_AFTER, packed=SPLIT[:200]),
+    Rar4.entry(b"after.bin", with_generic(256)),
+    **RAR4_FIRST_VOLUME,
+))
+write("rar5-after-a-split-encrypted-entry.part1.rar", Rar5.archive(
+    Rar5.entry(b"secret.bin", SPLIT, header_flags=Rar5.SPLIT_AFTER, extra=Rar5.file_encryption(),
+               packed=SPLIT[:200]),
+    Rar5.entry(b"after.bin", with_generic(256)),
+    **RAR5_FIRST_VOLUME,
+))
 PYTHON

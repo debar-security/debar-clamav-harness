@@ -1858,3 +1858,120 @@ fn an_extraction_the_harness_cannot_read_stops_the_proof_with_an_error() {
 
     assert!(proved.is_err());
 }
+
+const SELF_EXTRACTOR: &[u8] = b"MZ a self-extractor whose RAR 5 archive the reference never finds";
+const RAR5_ARCHIVE: &[u8] = b"Rar!\x1a\x07\x01\x00 the archive inside the self-extractor";
+const STORED_FILE: &[u8] = b"a file stored in the archive inside the self-extractor";
+
+#[test]
+fn a_file_in_a_rar_archive_inside_another_file_is_proved_link_by_link_by_the_rar_extractors() {
+    let scratch = Scratch::new("rar-extra-content");
+    let request = scratch.request(SELF_EXTRACTOR, &[RAR5_ARCHIVE, STORED_FILE], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            SELF_EXTRACTOR,
+            sees(Verdict::NothingFound, &[(SELF_EXTRACTOR, None, &[])]),
+        )
+        .scanning(
+            RAR5_ARCHIVE,
+            sees(
+                Verdict::StrongIndicator,
+                &[
+                    (RAR5_ARCHIVE, None, &[]),
+                    (STORED_FILE, Some(0), &["Html.Big"]),
+                ],
+            ),
+        )
+        .scanning(
+            STORED_FILE,
+            sees(
+                Verdict::StrongIndicator,
+                &[(STORED_FILE, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(Extractor::RarExtraContent, SELF_EXTRACTOR, &[RAR5_ARCHIVE])
+        .extracting_with(Extractor::Rar, RAR5_ARCHIVE, &[STORED_FILE]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(STORED_FILE),
+            scanned_in: content_of(STORED_FILE),
+            links: vec![
+                link(Extractor::RarExtraContent, &[RAR5_ARCHIVE]),
+                link(Extractor::Rar, &[RAR5_ARCHIVE, STORED_FILE]),
+            ],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+    let differences = vec![
+        Difference {
+            input: content_of(SELF_EXTRACTOR),
+            kind: DifferenceKind::ObjectOnlyInDebar {
+                path: ObjectPath(vec![content_of(RAR5_ARCHIVE)]),
+                debar_path: ObjectPath(vec![content_of(RAR5_ARCHIVE)]),
+                file_type: Some("CL_TYPE_RAR".to_owned()),
+                container_type: Some("CL_TYPE_MSEXE".to_owned()),
+                detections: vec![],
+            },
+        },
+        Difference {
+            input: content_of(SELF_EXTRACTOR),
+            kind: DifferenceKind::ObjectOnlyInDebar {
+                path: ObjectPath(vec![content_of(RAR5_ARCHIVE), content_of(STORED_FILE)]),
+                debar_path: ObjectPath(vec![content_of(RAR5_ARCHIVE), content_of(STORED_FILE)]),
+                file_type: Some("CL_TYPE_HTML".to_owned()),
+                container_type: Some("CL_TYPE_RAR".to_owned()),
+                detections: vec!["Html.Big".to_owned()],
+            },
+        },
+        Difference {
+            input: content_of(SELF_EXTRACTOR),
+            kind: DifferenceKind::DetectionOnlyInDebar {
+                path: ObjectPath(vec![content_of(RAR5_ARCHIVE), content_of(STORED_FILE)]),
+                debar_path: ObjectPath(vec![content_of(RAR5_ARCHIVE), content_of(STORED_FILE)]),
+                signature: "Html.Big".to_owned(),
+            },
+        },
+    ];
+    let proofs: Proofs = [(request.detection.clone(), proof)].into_iter().collect();
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &Additions::read(include_str!("../../debar-additions.jsonl").as_bytes()).unwrap(),
+        &proofs,
+        &BTreeSet::from([content_of(SELF_EXTRACTOR)]),
+        differences,
+    );
+    assert!(!judgement.fails(), "{:?}", judgement.additions.failing);
+}
+
+#[test]
+fn a_file_the_rar_extractor_did_not_yield_from_an_archive_it_opened_is_evidence_against_the_detection()
+ {
+    let scratch = Scratch::new("rar-member-not-yielded");
+    let request = scratch.request(SELF_EXTRACTOR, &[RAR5_ARCHIVE, STORED_FILE], "Html.Big");
+    scratch.export(STORED_FILE);
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            SELF_EXTRACTOR,
+            sees(Verdict::NothingFound, &[(SELF_EXTRACTOR, None, &[])]),
+        )
+        .scanning(
+            RAR5_ARCHIVE,
+            sees(Verdict::NothingFound, &[(RAR5_ARCHIVE, None, &[])]),
+        )
+        .extracting_with(Extractor::RarExtraContent, SELF_EXTRACTOR, &[RAR5_ARCHIVE])
+        .opening_without_extracting(RAR5_ARCHIVE, Extractor::Rar);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::NotAmongExtractedMembers {
+            container: content_of(RAR5_ARCHIVE),
+            object: content_of(STORED_FILE),
+        })
+    );
+}
