@@ -266,7 +266,7 @@ fn a_limit_line_without_an_input_is_refused_unless_its_limit_is_left_to_the_run_
     let names = schema["$defs"]["limits"]["items"]["enum"]
         .as_array()
         .unwrap();
-    assert!(!names.is_empty());
+    assert_ne!(*names, Vec::<serde_json::Value>::new());
     for name in names {
         let limit = Limit::named(name.as_str().unwrap()).unwrap();
         let wholesale = format!(r#"{{"kind":"limit_only_in_debar","limit":"{limit}"}}"#);
