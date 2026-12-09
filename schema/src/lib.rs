@@ -49,6 +49,7 @@ pub enum Limit {
     DecodedScriptSize,
     HeldBytes,
     UndecodedCompression,
+    NotBuilt,
     DamagedStructure,
     MissingVolume,
     AlternateDataStream,
@@ -69,14 +70,16 @@ pub enum Limit {
     SectionHashBytesPerObjectByte,
     LargestHashedSection,
     IconGroupEntries,
+    RtfObjectDataDepth,
     RegularExpressionObjectSize,
     RegularExpressionSteps,
     RegularExpressionChoices,
     RegularExpressionStack,
     RegularExpressionInstructionsPerStep,
+    WaitingCandidates,
 }
 
-const EVERY_LIMIT: [Limit; 34] = [
+const EVERY_LIMIT: [Limit; 37] = [
     Limit::ScanTime,
     Limit::FileSize,
     Limit::ScanSize,
@@ -86,6 +89,7 @@ const EVERY_LIMIT: [Limit; 34] = [
     Limit::DecodedScriptSize,
     Limit::HeldBytes,
     Limit::UndecodedCompression,
+    Limit::NotBuilt,
     Limit::DamagedStructure,
     Limit::MissingVolume,
     Limit::AlternateDataStream,
@@ -106,11 +110,13 @@ const EVERY_LIMIT: [Limit; 34] = [
     Limit::SectionHashBytesPerObjectByte,
     Limit::LargestHashedSection,
     Limit::IconGroupEntries,
+    Limit::RtfObjectDataDepth,
     Limit::RegularExpressionObjectSize,
     Limit::RegularExpressionSteps,
     Limit::RegularExpressionChoices,
     Limit::RegularExpressionStack,
     Limit::RegularExpressionInstructionsPerStep,
+    Limit::WaitingCandidates,
 ];
 
 impl Limit {
@@ -131,6 +137,7 @@ impl Limit {
             Self::DecodedScriptSize => "decoded-script-size",
             Self::HeldBytes => "held-bytes",
             Self::UndecodedCompression => "undecoded-compression",
+            Self::NotBuilt => "not-built",
             Self::DamagedStructure => "damaged-structure",
             Self::MissingVolume => "missing-volume",
             Self::AlternateDataStream => "alternate-data-stream",
@@ -151,6 +158,7 @@ impl Limit {
             Self::SectionHashBytesPerObjectByte => "section-hash-bytes-per-object-byte",
             Self::LargestHashedSection => "largest-hashed-section",
             Self::IconGroupEntries => "icon-group-entries",
+            Self::RtfObjectDataDepth => "rtf-object-data-depth",
             Self::RegularExpressionObjectSize => "regular-expression-object-size",
             Self::RegularExpressionSteps => "regular-expression-steps",
             Self::RegularExpressionChoices => "regular-expression-choices",
@@ -158,6 +166,7 @@ impl Limit {
             Self::RegularExpressionInstructionsPerStep => {
                 "regular-expression-instructions-per-step"
             }
+            Self::WaitingCandidates => "waiting-candidates",
         }
     }
 
