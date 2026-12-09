@@ -76,8 +76,9 @@ on:
           Without inputs-directory or built-target, the fixture sets to build and scan, separated
           by spaces: basic (the harness's own fixtures), scan-core (binary data, compiled Python,
           AI models, ignored kinds, objects at offsets and handler-type rescans), containers
-          (archives, documents and executables) and cpio (CPIO archives of every variant, with
-          damaged headers, nested archives and large entries).
+          (archives, documents and executables), cpio (CPIO archives of every variant, with
+          damaged headers, nested archives and large entries) and rar (stored RAR 1.5-4 and RAR 5
+          archives: names, comments, encryption, compression, damage and a lone first volume).
         required: false
         type: string
         default: basic
@@ -147,7 +148,7 @@ jobs:
           for set in $FIXTURE_SETS; do
             case "$set" in
               basic) harness/fixtures/build fixtures ;;
-              scan-core | containers | cpio) "harness/fixtures/build-$set" fixtures ;;
+              scan-core | containers | cpio | rar) "harness/fixtures/build-$set" fixtures ;;
               *) echo "unknown fixture set $set" >&2; exit 2 ;;
             esac
           done

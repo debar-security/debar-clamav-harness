@@ -27,6 +27,7 @@ pub const CONTAINER_LABEL: &str = "debar-clamav-harness";
 const OBSERVER_TEMPORARY_SPACE: &str = "/tmp:size=4g";
 const OBSERVER_MEMORY: &str = "8g";
 const OBSERVER_PROCESSES: &str = "256";
+const OBSERVER_LOCALE: &str = "LC_ALL=C";
 const STALL_CHECK_INTERVAL: Duration = Duration::from_millis(200);
 const TIME_LIMIT_TO_STOP: Duration = Duration::from_secs(60);
 const TIME_LIMIT_PER_DOCKER_CALL: Duration = Duration::from_secs(20);
@@ -611,6 +612,8 @@ pub fn observer_container_arguments(
         OBSERVER_PROCESSES.to_owned(),
         "--user".to_owned(),
         owner.to_owned(),
+        "--env".to_owned(),
+        OBSERVER_LOCALE.to_owned(),
         "--volume".to_owned(),
         format!("{}:{INPUT_MOUNT}:ro", inputs.display()),
         "--volume".to_owned(),
