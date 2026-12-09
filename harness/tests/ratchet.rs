@@ -263,7 +263,9 @@ fn a_known_difference_rule_can_name_a_limit() {
 fn a_limit_line_without_an_input_is_refused_unless_its_limit_is_left_to_the_run_on_every_input() {
     let schema: serde_json::Value =
         serde_json::from_str(include_str!("../../schema/report.schema.json")).unwrap();
-    let names = schema["$defs"]["limits"]["items"]["enum"].as_array().unwrap();
+    let names = schema["$defs"]["limits"]["items"]["enum"]
+        .as_array()
+        .unwrap();
     assert!(!names.is_empty());
     for name in names {
         let limit = Limit::named(name.as_str().unwrap()).unwrap();
