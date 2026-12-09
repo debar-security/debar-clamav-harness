@@ -11,7 +11,7 @@ publish = false
 [workspace.dependencies]
 harness-report = { path = "schema" }
 libc = "=0.2.191"
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.154"
 sha2 = "=0.10.9"
 
