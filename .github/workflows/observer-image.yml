@@ -510,6 +510,11 @@ jobs:
           marker = carrier.find(b"Rar!\x1a\x07\x01\x00")
           stub, archive = carrier[:marker], carrier[marker:]
           write("expected-archive", archive)
+          signature_blob = b"\x30\x82\x01\xcc\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02" + bytes(range(256)) * 2
+          write("rar5-self-extractor-signed.exe", carrier + signature_blob)
+          write("signed-archive-at-its-first-byte.rar", archive + signature_blob)
+          write("signed-self-extractor-holding-a-rar4-marker.exe", stub[:200] + b"Rar!\x1a\x07\x00" + stub[207:] + archive + signature_blob)
+          write("signed-self-extractor-with-a-comment.exe", stub + read("rar5-comment.rar") + signature_blob)
           write("expected-archive-after-data", read("rar5-after-data.bin")[read("rar5-after-data.bin").find(b"Rar!\x1a\x07\x01\x00"):])
           late = read("rar5-late-marker.rar")
           write("at-its-first-byte.rar", archive)
@@ -558,6 +563,10 @@ jobs:
           test "$(extra_content rar5-self-extractor.exe)" = "$extracted/rar5-self-extractor.exe/rar-extra-content/rar5-archive"
           test "$(content "$extracted/rar5-self-extractor.exe/rar-extra-content/rar5-archive")" = "$(content "$RUNNER_TEMP/rar-input/expected-archive")"
           test "$(content "$extracted/rar5-after-data.bin/rar-extra-content/rar5-archive")" = "$(content "$RUNNER_TEMP/rar-input/expected-archive-after-data")"
+          test "$(extra_content rar5-self-extractor-signed.exe)" = "$extracted/rar5-self-extractor-signed.exe/rar-extra-content/rar5-archive"
+          test "$(content "$extracted/rar5-self-extractor-signed.exe/rar-extra-content/rar5-archive")" = "$(content "$RUNNER_TEMP/rar-input/expected-archive")"
+          cmp "$extracted/rar5-self-extractor-signed.exe/rar/rar5-1" "$extracted/rar5-self-extractor.exe/rar/rar5-1"
+          test ! -e "$extracted/rar5-self-extractor-signed.exe/rar.stopped"
           for late in rar4-late-marker.rar:rar-1 rar5-late-marker.rar:rar5-1 marker-at-2097145.rar:rar5-1 \
             rar4-after-a-split-directory.part1.rar:rar-2 rar5-after-a-split-directory.part1.rar:rar5-2 \
             rar4-after-a-split-encrypted-entry.part1.rar:rar-2 rar5-after-a-split-encrypted-entry.part1.rar:rar5-2; do
@@ -589,6 +598,88 @@ jobs:
             self-extractor-holding-a-rar4-marker.exe; do
             test -f "$extracted/$refused/rar.stopped"
           done
+          for refused in signed-archive-at-its-first-byte.rar signed-self-extractor-holding-a-rar4-marker.exe \
+            signed-self-extractor-with-a-comment.exe; do
+            test -f "$extracted/$refused/rar.stopped"
+            test -z "$(extra_content "$refused")"
+            test -z "$(find "$extracted/$refused/rar" -type f)"
+          done
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Find the entries after a split file only where the run's size limit refuses that file, in a volume missing its next one
+        run: |
+          mkdir -p "$RUNNER_TEMP/size-input"
+          fixtures/build-rar "$RUNNER_TEMP/size-input"
+          python3 -I -c 'import struct, sys, zlib
+          directory = sys.argv[1]
+          volume = bytearray(open(directory + "/rar5-split-file-then-photo.part1.rar", "rb").read())
+          name = b"dir\\photo.exe"
+          end = volume.find(name) + len(name)
+          start = next(at for at in range(end - 8, 0, -1)
+                       if at + 5 + volume[at + 4] == end and volume[at + 5:at + 8] == bytes([2, 2, 38]))
+          volume[end - len(name):end] = b"dir/photo.exe"
+          volume[start:start + 4] = struct.pack("<I", zlib.crc32(bytes(volume[start + 4:end])))
+          open(directory + "/rar5-split-file-then-photo-in-a-folder.part1.rar", "wb").write(bytes(volume))
+          def block(kind, flags, fields):
+              header = struct.pack("<BHH", kind, flags, 7 + len(fields)) + fields
+              return struct.pack("<H", zlib.crc32(header) & 0xFFFF) + header
+          def entry(name, packed, size, flags=0, high=b""):
+              return block(0x74, 0x8000 | flags, struct.pack("<IIBIIBBHI", len(packed), size & 0xFFFFFFFF, 2,
+                           zlib.crc32(packed), 0x5A8E3100, 29, 0x30, len(name), 0x20) + high + name) + packed
+          after = b"after a split file whose size its header leaves unknown\n"
+          open(directory + "/rar4-split-file-of-unknown-size.part1.rar", "wb").write(
+              b"Rar!\x1a\x07\x00" + block(0x73, 0x0111, bytes(6))
+              + entry(b"begun.bin", b"S" * 200, 0xFFFFFFFF, 0x0102, struct.pack("<II", 0, 0xFFFFFFFF))
+              + entry(b"after.bin", after, len(after)) + block(0x7B, 0x4001, b""))' "$RUNNER_TEMP/size-input"
+          extract_under() {
+            limits="$1"
+            shift
+            rm -rf "$RUNNER_TEMP/size-extracted/$limits"
+            mkdir -p "$RUNNER_TEMP/size-extracted/$limits"
+            chmod 777 "$RUNNER_TEMP/size-extracted/$limits"
+            set -- "$@" /input/rar4-split-file-then-photo.part1.rar /extracted/rar4-split-file-then-photo.part1.rar \
+              /input/rar5-split-file-then-photo-in-a-folder.part1.rar /extracted/rar5-split-file-then-photo-in-a-folder.part1.rar \
+              /input/rar4-split.part1.rar /extracted/rar4-split.part1.rar \
+              /input/rar4-members.rar /extracted/rar4-members.rar \
+              /input/rar4-split-file-of-unknown-size.part1.rar /extracted/rar4-split-file-of-unknown-size.part1.rar
+            docker run --rm --network none \
+              --volume "$RUNNER_TEMP/size-input:/input:ro" \
+              --volume "$RUNNER_TEMP/size-extracted/$limits:/extracted" \
+              --env INDEPENDENT_EXTRACT_REFERENCE_MAX_FILE_SIZE="$FILE_SIZE" \
+              --env INDEPENDENT_EXTRACT_REFERENCE_MAX_SCAN_SIZE="$SCAN_SIZE" \
+              --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
+          }
+          FILE_SIZE=417 SCAN_SIZE= extract_under file-size-refuses
+          FILE_SIZE= SCAN_SIZE=417 extract_under scan-size-refuses
+          FILE_SIZE=418 SCAN_SIZE=418 extract_under both-admit
+          FILE_SIZE= SCAN_SIZE= extract_under none-in-force
+          FILE_SIZE=0417 SCAN_SIZE=9999999999999999999 extract_under leading-zero-file-size-refuses
+          extra_content() { find "$RUNNER_TEMP/size-extracted/$1/$2/rar-extra-content" -type f | sort; }
+          for refusing in file-size-refuses scan-size-refuses leading-zero-file-size-refuses; do
+            for volume in rar4-split-file-then-photo.part1.rar:rar-2 rar5-split-file-then-photo-in-a-folder.part1.rar:rar5-2; do
+              name="${volume%%:*}" member="${volume#*:}"
+              directory="$RUNNER_TEMP/size-extracted/$refusing/$name"
+              test "$(extra_content "$refusing" "$name")" = "$directory/rar-extra-content/$member"
+              cmp "$directory/rar-extra-content/$member" "$directory/rar/$member"
+              test ! -e "$directory/rar.stopped"
+            done
+            for nothing_after in rar4-split.part1.rar rar4-members.rar rar4-split-file-of-unknown-size.part1.rar; do
+              test -f "$RUNNER_TEMP/size-extracted/$refusing/$nothing_after/rar.opened"
+              test -z "$(extra_content "$refusing" "$nothing_after")"
+            done
+          done
+          for admitting in both-admit none-in-force; do
+            for name in rar4-split-file-then-photo.part1.rar rar5-split-file-then-photo-in-a-folder.part1.rar rar4-split.part1.rar rar4-members.rar \
+              rar4-split-file-of-unknown-size.part1.rar; do
+              test -f "$RUNNER_TEMP/size-extracted/$admitting/$name/rar.opened"
+              test -z "$(extra_content "$admitting" "$name")"
+              test -n "$(find "$RUNNER_TEMP/size-extracted/$admitting/$name/rar" -type f)"
+            done
+          done
+          if docker run --rm --network none --env INDEPENDENT_EXTRACT_REFERENCE_MAX_FILE_SIZE=a-lot \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" /dev/null /tmp/refused; then
+            exit 1
+          fi
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Log in to the GitHub container registry

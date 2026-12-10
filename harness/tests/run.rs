@@ -12,11 +12,12 @@ use harness::inputs::{Inputs, InputsError};
 use harness::matching::Matching;
 use harness::no_follow;
 use harness::observer::{
-    RunUntilStalled, database_copy_arguments, observe_until_settled, observer_container_arguments,
-    observer_error_log, output_within, run_chunks_until_one_fails, run_until_stalled,
+    RunUntilStalled, database_copy_arguments, extractor_size_limit_environment,
+    observe_until_settled, observer_container_arguments, observer_error_log, output_within,
+    run_chunks_until_one_fails, run_until_stalled,
 };
 use harness::run::{RunError, compare_reports};
-use harness::scan_options::{ScanOptions, ScanOptionsError};
+use harness::scan_options::{ScanOptions, ScanOptionsError, SizeLimitsInForce};
 use harness_report::{Limit, Sha256};
 
 struct Scratch(PathBuf);
@@ -956,6 +957,55 @@ fn the_proof_scan_raises_the_recursion_limit_to_the_most_the_reference_accepts()
         .position(|word| word == "--max-recursion")
         .and_then(|position| words.get(position + 1));
     assert_eq!(recursion.map(String::as_str), Some("100"));
+}
+
+#[test]
+fn the_size_limits_in_force_are_the_reference_s_defaults_where_the_job_sets_none() {
+    assert_eq!(
+        ScanOptions::default().size_limits_in_force(),
+        SizeLimitsInForce {
+            file_size: Some(104_857_600),
+            scan_size: Some(419_430_400),
+        }
+    );
+}
+
+#[test]
+fn the_size_limits_in_force_are_the_job_s_own_with_zero_switching_one_off() {
+    assert_eq!(
+        ScanOptions::parse("--max-file-size 417 --max-scan-size 0")
+            .unwrap()
+            .size_limits_in_force(),
+        SizeLimitsInForce {
+            file_size: Some(417),
+            scan_size: None,
+        }
+    );
+}
+
+#[test]
+fn a_file_size_limit_above_what_the_reference_accepts_is_in_force_at_its_largest() {
+    assert_eq!(
+        ScanOptions::parse("--max-file-size 9000000000")
+            .unwrap()
+            .size_limits_in_force()
+            .file_size,
+        Some(2_147_483_645)
+    );
+}
+
+#[test]
+fn the_independent_extractor_is_told_each_size_limit_in_force_and_none_where_one_is_off() {
+    assert_eq!(
+        extractor_size_limit_environment(SizeLimitsInForce {
+            file_size: Some(417),
+            scan_size: None,
+        }),
+        [
+            "INDEPENDENT_EXTRACT_REFERENCE_MAX_FILE_SIZE=417".to_owned(),
+            "INDEPENDENT_EXTRACT_REFERENCE_MAX_SCAN_SIZE=".to_owned(),
+        ]
+    );
 }
 
 #[test]

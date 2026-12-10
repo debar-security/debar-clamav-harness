@@ -1975,3 +1975,252 @@ fn a_file_the_rar_extractor_did_not_yield_from_an_archive_it_opened_is_evidence_
         })
     );
 }
+
+const ZIP_HOLDING_THE_ARCHIVE: &[u8] = b"PK a ZIP that stores the RAR 5 archive among its members";
+const ZIP_FOLDER: &[u8] = b"PK a ZIP inside it, whose member the reference types as RAR";
+
+#[test]
+fn a_rar_archive_the_reference_reaches_elsewhere_in_the_input_is_never_content_it_never_reads() {
+    let scratch = Scratch::new("rar-reached-elsewhere");
+    let request = scratch.request(
+        ZIP_HOLDING_THE_ARCHIVE,
+        &[RAR5_ARCHIVE, STORED_FILE],
+        "Html.InArchive",
+    );
+    let reference = ReferenceStandIn::default()
+        .bound_to_context("Html.InArchive")
+        .scanning(
+            ZIP_HOLDING_THE_ARCHIVE,
+            sees(
+                Verdict::NothingFound,
+                &[
+                    (ZIP_HOLDING_THE_ARCHIVE, None, &[]),
+                    (ZIP_FOLDER, Some(0), &[]),
+                    (RAR5_ARCHIVE, Some(1), &[]),
+                ],
+            ),
+        )
+        .scanning(
+            RAR5_ARCHIVE,
+            sees(
+                Verdict::StrongIndicator,
+                &[
+                    (RAR5_ARCHIVE, None, &[]),
+                    (STORED_FILE, Some(0), &["Html.InArchive"]),
+                ],
+            ),
+        )
+        .extracting_with(
+            Extractor::RarExtraContent,
+            ZIP_HOLDING_THE_ARCHIVE,
+            &[RAR5_ARCHIVE],
+        )
+        .extracting_with(Extractor::Rar, RAR5_ARCHIVE, &[STORED_FILE]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere {
+            object: content_of(RAR5_ARCHIVE),
+            elsewhere: vec![ReachedElsewhere {
+                reference_path: ObjectPath(vec![content_of(ZIP_FOLDER), content_of(RAR5_ARCHIVE)]),
+                reported: BTreeSet::new(),
+            }],
+        })
+    );
+}
+
+#[test]
+fn content_found_as_never_read_by_the_reference_but_reached_elsewhere_is_refused_even_for_a_context_bound_detection()
+ {
+    let scratch = Scratch::new("rar-object-reached-elsewhere");
+    let request = scratch.request(SELF_EXTRACTOR, &[RAR5_ARCHIVE], "Rar.InExecutable");
+    let reference = ReferenceStandIn::default()
+        .bound_to_context("Rar.InExecutable")
+        .scanning(
+            SELF_EXTRACTOR,
+            sees(
+                Verdict::NothingFound,
+                &[
+                    (SELF_EXTRACTOR, None, &[]),
+                    (ZIP_FOLDER, Some(0), &[]),
+                    (RAR5_ARCHIVE, Some(1), &[]),
+                ],
+            ),
+        )
+        .scanning(
+            RAR5_ARCHIVE,
+            sees(Verdict::NothingFound, &[(RAR5_ARCHIVE, None, &[])]),
+        )
+        .extracting_with(Extractor::RarExtraContent, SELF_EXTRACTOR, &[RAR5_ARCHIVE]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere {
+            object: content_of(RAR5_ARCHIVE),
+            elsewhere: vec![ReachedElsewhere {
+                reference_path: ObjectPath(vec![content_of(ZIP_FOLDER), content_of(RAR5_ARCHIVE)]),
+                reported: BTreeSet::new(),
+            }],
+        })
+    );
+}
+
+const ARCHIVE_WITH_A_TAIL: &[u8] =
+    b"Rar!\x1a\x07\x01\x00 the archive inside the self-extractor, then a few more bytes";
+const MARKER_JUNK_AND_ARCHIVE: &[u8] =
+    b"Rar! junk Rar!\x1a\x07\x01\x00 the archive inside the self-extractor";
+
+fn a_zip_storing(stored_member: &'static [u8]) -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .bound_to_context("Html.InArchive")
+        .scanning(
+            ZIP_HOLDING_THE_ARCHIVE,
+            sees(
+                Verdict::NothingFound,
+                &[
+                    (ZIP_HOLDING_THE_ARCHIVE, None, &[]),
+                    (stored_member, Some(0), &[]),
+                    (STORED_FILE, Some(1), &[]),
+                ],
+            ),
+        )
+        .scanning(
+            RAR5_ARCHIVE,
+            sees(
+                Verdict::StrongIndicator,
+                &[
+                    (RAR5_ARCHIVE, None, &[]),
+                    (STORED_FILE, Some(0), &["Html.InArchive"]),
+                ],
+            ),
+        )
+        .extracting_with(
+            Extractor::RarExtraContent,
+            ZIP_HOLDING_THE_ARCHIVE,
+            &[RAR5_ARCHIVE],
+        )
+        .extracting_with(Extractor::Rar, RAR5_ARCHIVE, &[STORED_FILE])
+}
+
+fn refused_below_extra_content(name: &str, stored_member: &'static [u8]) {
+    let scratch = Scratch::new(name);
+    let request = scratch.request(
+        ZIP_HOLDING_THE_ARCHIVE,
+        &[RAR5_ARCHIVE, STORED_FILE],
+        "Html.InArchive",
+    );
+
+    let proof = proof_of(&scratch, &request, &a_zip_storing(stored_member));
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere {
+            object: content_of(STORED_FILE),
+            elsewhere: vec![ReachedElsewhere {
+                reference_path: ObjectPath(vec![
+                    content_of(stored_member),
+                    content_of(STORED_FILE)
+                ]),
+                reported: BTreeSet::new(),
+            }],
+        })
+    );
+}
+
+#[test]
+fn a_member_below_carved_extra_content_that_the_reference_reaches_in_a_stored_archive_with_a_tail_is_refused()
+ {
+    refused_below_extra_content("archive-with-a-tail", ARCHIVE_WITH_A_TAIL);
+}
+
+#[test]
+fn a_member_below_carved_extra_content_that_the_reference_reaches_after_a_marker_search_is_refused()
+{
+    refused_below_extra_content("marker-junk-and-archive", MARKER_JUNK_AND_ARCHIVE);
+}
+
+const UNOPENED_MEMBER: &[u8] = b"a member of a format no independent extractor opens";
+
+#[test]
+fn an_object_below_extra_content_that_no_extractor_opens_but_the_reference_reaches_elsewhere_is_refused()
+ {
+    let scratch = Scratch::new("unopened-below-extra-content");
+    let request = scratch.request(
+        ZIP_HOLDING_THE_ARCHIVE,
+        &[RAR5_ARCHIVE, UNOPENED_MEMBER, MEMBER],
+        "Html.Big",
+    );
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ZIP_HOLDING_THE_ARCHIVE,
+            sees(
+                Verdict::NothingFound,
+                &[
+                    (ZIP_HOLDING_THE_ARCHIVE, None, &[]),
+                    (ARCHIVE_WITH_A_TAIL, Some(0), &[]),
+                    (UNOPENED_MEMBER, Some(1), &[]),
+                ],
+            ),
+        )
+        .extracting_with(
+            Extractor::RarExtraContent,
+            ZIP_HOLDING_THE_ARCHIVE,
+            &[RAR5_ARCHIVE],
+        )
+        .extracting_with(Extractor::Rar, RAR5_ARCHIVE, &[UNOPENED_MEMBER]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere {
+            object: content_of(UNOPENED_MEMBER),
+            elsewhere: vec![ReachedElsewhere {
+                reference_path: ObjectPath(vec![
+                    content_of(ARCHIVE_WITH_A_TAIL),
+                    content_of(UNOPENED_MEMBER)
+                ]),
+                reported: BTreeSet::new(),
+            }],
+        })
+    );
+}
+
+#[test]
+fn a_decision_never_passes_a_member_of_admitted_content_the_reference_reaches_elsewhere() {
+    let scratch = Scratch::new("decision-reached-elsewhere");
+    let request = scratch.request(ARCHIVE, &[VERIFIED_ENTRY, MEMBER], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ARCHIVE,
+            sees(
+                Verdict::NothingFound,
+                &[
+                    (ARCHIVE, None, &[]),
+                    (NESTED, Some(0), &[]),
+                    (VERIFIED_ENTRY, Some(1), &[]),
+                ],
+            ),
+        )
+        .extracting_with(Extractor::Zip64Entries, ARCHIVE, &[VERIFIED_ENTRY]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere {
+            object: content_of(VERIFIED_ENTRY),
+            elsewhere: vec![ReachedElsewhere {
+                reference_path: ObjectPath(vec![content_of(NESTED), content_of(VERIFIED_ENTRY)]),
+                reported: BTreeSet::new(),
+            }],
+        })
+    );
+    assert!(no_detection_passes(
+        &judged_with_an_admission_and_a_decision(&request, proof)
+    ));
+}
