@@ -721,6 +721,23 @@ impl LoneProofs {
     }
 
     fn links(&self, unreached: &LoneRequest<'_>) -> Result<Vec<ExtractedLink>, Unconfirmed> {
+        let found = self.extracted_links(unreached);
+        let verified: &[ExtractedLink] = match &found {
+            Ok(links)
+            | Err(Unconfirmed::NotIndependentlyExtracted {
+                verified_links: links,
+                ..
+            }) => links,
+            Err(_) => &[],
+        };
+        Self::no_link_reached_elsewhere(unreached, verified)?;
+        found
+    }
+
+    fn extracted_links(
+        &self,
+        unreached: &LoneRequest<'_>,
+    ) -> Result<Vec<ExtractedLink>, Unconfirmed> {
         let chain = unreached.chain();
         let mut links = Vec::new();
         for (position, link) in chain.windows(2).enumerate().skip(unreached.deepest_reached) {
@@ -812,26 +829,40 @@ impl LoneProofs {
         links: &[ExtractedLink],
     ) -> Result<(), Unconfirmed> {
         let detected = unreached.request.detection.object();
+        let mut below_content_the_reference_never_reads = false;
+        let mut must_be_unreached = Vec::new();
         for link in links {
-            let Some(object) = link.debar_path.0.last() else {
-                continue;
-            };
-            let beyond_the_reference = *object != detected
-                || link
-                    .extractors
-                    .iter()
-                    .any(|extractor| extractor.finds_content_the_reference_never_reads());
-            if !beyond_the_reference {
-                continue;
-            }
-            if let Some(elsewhere) = unreached.beyond_the_reach_reached_elsewhere.get(object) {
-                return Err(Unconfirmed::LinkReachedElsewhere {
-                    object: *object,
-                    elsewhere: elsewhere.clone(),
-                });
+            below_content_the_reference_never_reads |= link
+                .extractors
+                .iter()
+                .any(|extractor| extractor.finds_content_the_reference_never_reads());
+            if let Some(object) = link.debar_path.0.last()
+                && (*object != detected || below_content_the_reference_never_reads)
+            {
+                must_be_unreached.push(*object);
             }
         }
-        Ok(())
+        if below_content_the_reference_never_reads {
+            must_be_unreached.extend(
+                unreached.chain().iter().skip(
+                    unreached
+                        .deepest_reached
+                        .saturating_add(1)
+                        .saturating_add(links.len()),
+                ),
+            );
+        }
+        must_be_unreached.iter().try_for_each(|object| {
+            unreached
+                .beyond_the_reach_reached_elsewhere
+                .get(object)
+                .map_or(Ok(()), |elsewhere| {
+                    Err(Unconfirmed::LinkReachedElsewhere {
+                        object: *object,
+                        elsewhere: elsewhere.clone(),
+                    })
+                })
+        })
     }
 
     fn is_bound_to_context(&self, signature: &str) -> bool {
@@ -878,10 +909,10 @@ impl LoneProofs {
         }
         let links = match self.links(unreached) {
             Ok(links) => links,
+            Err(reached @ Unconfirmed::LinkReachedElsewhere { .. }) => return Err(reached),
             Err(_) if !elsewhere.is_empty() => return Err(contradicted_elsewhere),
             Err(unconfirmed) => return Err(unconfirmed),
         };
-        Self::no_link_reached_elsewhere(unreached, &links)?;
         match confirmed_in {
             Some(scanned_in) => Ok(Confirmation::ExtractedAndScanned {
                 object,
