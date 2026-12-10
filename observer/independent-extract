@@ -3,6 +3,8 @@ set -u
 
 seconds_per_command="${INDEPENDENT_EXTRACT_SECONDS_PER_COMMAND:-600}"
 largest_extracted_file_kib="${INDEPENDENT_EXTRACT_LARGEST_FILE_KIB:-2097152}"
+reference_max_file_size="${INDEPENDENT_EXTRACT_REFERENCE_MAX_FILE_SIZE:-}"
+reference_max_scan_size="${INDEPENDENT_EXTRACT_REFERENCE_MAX_SCAN_SIZE:-}"
 unmatchable_password='-pindependent-extract:no-entry-is-ever-decrypted:7f3c9a1e5b2d4086'
 
 if [ $# -lt 2 ] || [ $(($# % 2)) -ne 0 ]; then
@@ -16,6 +18,15 @@ case "$largest_extracted_file_kib" in
         exit 2
         ;;
 esac
+
+for size_limit in "$reference_max_file_size" "$reference_max_scan_size"; do
+    case "$size_limit" in
+        *[!0-9]* | ????????????????????*)
+            echo "independent-extract: INDEPENDENT_EXTRACT_REFERENCE_MAX_FILE_SIZE and INDEPENDENT_EXTRACT_REFERENCE_MAX_SCAN_SIZE must each be a byte count, or empty where no such limit is in force" >&2
+            exit 2
+            ;;
+    esac
+done
 
 case "$seconds_per_command" in
     "" | *[!0-9.]* | .* | *. | *.*.*)
@@ -282,11 +293,24 @@ is_marked_as_a_volume() {
     esac
 }
 
-rar_listing_shows_only_a_missing_next_volume() {
+rar_listing_shows_only_a_missing_next_volume_or_data_after_the_archive() {
     [ ! -s "$3" ] || return 1
-    printf '%s\n' "$2" | awk -v status="$1" -v type="Type = $4" \
+    printf '%s\n' "$2" | awk -v status="$1" -v type="Type = $4" -v data_after_the_archive="$5" \
         -v missing_volume="ERROR = Missing volume : $rar_next_volume_name" '
         /^----------$/ { separators++; next }
+        separators == 0 && listing_warnings {
+            if (index($0, " = ") > 0) listing_warnings = 0
+            else {
+                if ($0 != "There are data after the end of archive" || ++warning_lines > 1) refused = 1
+                next
+            }
+        }
+        data_after_the_archive == "yes" && separators == 0 && $0 == "WARNINGS:" && !warned {
+            warned = 1
+            listing_warnings = 1
+            next
+        }
+        warned && separators == 1 && $0 == "Warnings: 1" && !counted { counted = 1; next }
         separators == 0 && /^Type = / && !typed { typed = 1; if ($0 != type) refused = 1 }
         separators == 0 && /^Characteristics = / && !characterised {
             characterised = 1
@@ -298,6 +322,7 @@ rar_listing_shows_only_a_missing_next_volume() {
         /^Errors: / { errors = $0 }
         END {
             if (refused || separators != 1 || !typed) exit 1
+            if (warned) exit (status == 0 && warning_lines == 1 && counted && errors == "") ? 0 : 1
             if (status == 0) exit (missing || errors != "") ? 1 : 0
             if (status == 2) exit (missing == 1 && volume && errors == "Errors: 1") ? 0 : 1
             exit 1
@@ -306,7 +331,23 @@ rar_listing_shows_only_a_missing_next_volume() {
 }
 
 rar_members() {
-    printf '%s\n' "$1" | LC_ALL=C awk "$entry_name_rules"'
+    printf '%s\n' "$1" | LC_ALL=C awk -v max_file_size="$reference_max_file_size" \
+        -v max_scan_size="$reference_max_scan_size" "$entry_name_rules"'
+        function without_leading_zeros(count) {
+            sub(/^0+/, "", count)
+            return count ""
+        }
+        function exceeds(count, limit) {
+            count = without_leading_zeros(count)
+            limit = without_leading_zeros(limit)
+            if (limit == "") return 0
+            if (length(count) != length(limit)) return length(count) > length(limit)
+            return count > limit
+        }
+        function a_size_limit_refuses(declared) {
+            if (declared !~ /^[0-9]+$/) return 0
+            return exceeds(declared, max_file_size) || exceeds(declared, max_scan_size)
+        }
         function finish() {
             if (path == "") return
             entries++
@@ -322,7 +363,7 @@ rar_members() {
             streams[entries] = stream
             links[entries] = link
             follows_a_skipped_split_entry[entries] = a_skipped_split_entry_seen
-            if (split_after == "+" && (folder == "+" || secret != "-")) a_skipped_split_entry_seen = 1
+            if (split_after == "+" && (folder == "+" || secret != "-" || a_size_limit_refuses(size))) a_skipped_split_entry_seen = 1
             remaining = path
             while ((slash = index(remaining, "/")) > 0) {
                 prefix = prefix_so_far substr(remaining, 1, slash - 1)
@@ -413,6 +454,12 @@ is_an_archive_past_the_reference_s_marker_search() {
     ! holds_the_reference_s_marker_before "$1" "$2" "$3"
 }
 
+is_a_rar5_archive_followed_by_other_bytes() {
+    is_a_rar5_archive_inside_a_file_the_reference_does_not_search "$1" "$2" "$3" "$4" || return 1
+    is_a_byte_count "$5" && [ "$5" -gt 0 ] || return 1
+    [ $(($2 + $4 + $5)) -eq "$(wc -c < "$1" | tr -d ' ')" ]
+}
+
 is_a_rar5_archive_inside_a_file_the_reference_does_not_search() {
     [ "$3" = Rar5 ] || return 1
     is_a_byte_count "$2" && [ "$2" -gt 0 ] || return 1
@@ -440,14 +487,20 @@ extract_rar_format() {
         return 0
     fi
     rar_opened=yes
-    if ! rar_listing_shows_only_a_missing_next_volume "$listing_status" "$listing" "$private/$format-listing-errors" "$type"; then
+    offset="$(archive_property "$listing" Offset)"
+    physical_size="$(archive_property "$listing" 'Physical Size')"
+    data_after_the_archive=no
+    if is_a_rar5_archive_followed_by_other_bytes "$container" "$offset" "$type" "$physical_size" \
+        "$(archive_property "$listing" 'Tail Size')"; then
+        data_after_the_archive=yes
+    fi
+    if ! rar_listing_shows_only_a_missing_next_volume_or_data_after_the_archive "$listing_status" "$listing" \
+        "$private/$format-listing-errors" "$type" "$data_after_the_archive"; then
         rar_stopped=yes
         return 0
     fi
     volume_missing=no
     [ "$listing_status" -eq 0 ] || volume_missing=yes
-    offset="$(archive_property "$listing" Offset)"
-    physical_size="$(archive_property "$listing" 'Physical Size')"
     work="$private/$format-work"
     mkdir "$work" || exit 1
     (
