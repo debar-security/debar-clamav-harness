@@ -232,6 +232,7 @@ impl Bound {
             | Limit::RegularExpressionStack
             | Limit::RegularExpressionInstructionsPerStep
             | Limit::WaitingCandidates
+            | Limit::SignatureTrustMemory
             | Limit::SpillSpace
             | Limit::ProgramWork
             | Limit::ProgramState

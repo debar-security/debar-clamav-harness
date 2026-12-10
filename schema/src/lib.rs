@@ -98,6 +98,7 @@ every_limit! {
     RegularExpressionStack => "regular-expression-stack",
     RegularExpressionInstructionsPerStep => "regular-expression-instructions-per-step",
     WaitingCandidates => "waiting-candidates",
+    SignatureTrustMemory => "signature-trust-memory",
     SpillSpace => "spill-space",
     ProgramWork => "program-work",
     ProgramState => "program-state",

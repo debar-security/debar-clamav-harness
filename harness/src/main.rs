@@ -31,8 +31,9 @@ const USAGE: &str = "usage:
                    [--container-label KEY=VALUE]
 
 harness run scans every file of the input with the reference observer and with COMMAND,
-which runs under sh -c with HARNESS_INPUT, HARNESS_REPORT, HARNESS_DATABASES and
-HARNESS_MATCHING set, and must write the report of HARNESS_INPUT to HARNESS_REPORT.
+which runs under sh -c with HARNESS_INPUT, HARNESS_REPORT, HARNESS_DATABASES,
+HARNESS_MATCHING and HARNESS_STARTED_AT (the run's start, in seconds since 1970) set, and
+must write the report of HARNESS_INPUT to HARNESS_REPORT.
 With --matching first the reference scans without all-match, so each scan stops at its
 first strong detection, and scans again with it: Debar's detection must be one the
 reference reports for the input with all-match, of a class the reference reported without
@@ -42,7 +43,7 @@ a set. harness compare judges a report made without all-match that way when
 takes no scan options, so it judges limits as a run that sets none and does not alert on
 them: a held-bytes, decoded-script-size, undecoded-compression, not-built, encrypted,
 decoder, decoded-folder-size, section-hash, rtf-object-data-depth, regular-expression,
-waiting-candidates, spill-space, program-work, program-state, type-finds,
+waiting-candidates, signature-trust-memory, spill-space, program-work, program-state, type-finds,
 type-finds-left-out, missing-volume, alternate-data-stream, service-data or extra-content limit Debar names, Debar-only bounds,
 is a difference unless the reference's reports name it; damaged-structure, damage in the
 input, and every other limit, one the reference shares, is printed as left to

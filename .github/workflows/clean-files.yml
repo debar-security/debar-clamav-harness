@@ -126,7 +126,7 @@ jobs:
             { test -f debar.image || debar/target/release/debar-compiler --databases "$HARNESS_DATABASES"
             --image debar.image --account debar-account.json; }
             && mkdir -p "$HARNESS_OBJECTS"
-            && debar/target/release/debar comparison-report --image debar.image --objects "$HARNESS_OBJECTS" --every-match
+            && debar/target/release/debar comparison-report --image debar.image --objects "$HARNESS_OBJECTS" --certificate-validity-time "$HARNESS_STARTED_AT" --every-match
             "$HARNESS_INPUT" "$HARNESS_REPORT"
       - name: Keep the judgement's output
         if: always()

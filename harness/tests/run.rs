@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use harness::comparison::DifferentInputs;
 use harness::debar_command::{DebarCommand, DebarCommandError};
@@ -156,6 +156,38 @@ fn the_debar_command_is_told_whether_the_reference_stopped_at_its_first_match() 
         .unwrap();
 
     assert_eq!(fs::read_to_string(&report).unwrap(), "first");
+}
+
+#[test]
+fn the_debar_command_is_told_when_the_run_started_as_the_moment_the_reference_judges_by() {
+    let scratch = Scratch::new("started-at");
+    let input = scratch.file("input.txt", b"input");
+    let report = scratch.0.join("report.txt");
+    let before = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let command =
+        DebarCommand::new(r#"printf '%s' "$HARNESS_STARTED_AT" > "$HARNESS_REPORT""#.to_owned());
+    let after = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+
+    for _ in 0..2 {
+        command
+            .run(
+                &input,
+                Path::new("/databases"),
+                &report,
+                Matching::EveryMatch,
+                &ScanOptions::default(),
+                Path::new("/objects"),
+            )
+            .unwrap();
+        let started_at: u64 = fs::read_to_string(&report).unwrap().parse().unwrap();
+        assert!((before..=after).contains(&started_at));
+    }
 }
 
 #[test]
