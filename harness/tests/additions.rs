@@ -1286,3 +1286,265 @@ fn an_admitted_kind_whose_cause_no_extractor_verifies_names_the_content_it_admit
     assert!(Additions::read(UPX_LZMA_ADMISSION.as_bytes()).is_ok());
     assert!(Additions::read(zip64_admission().as_bytes()).is_ok());
 }
+
+const RAR_EXTRA_CONTENT_CAUSE: &str =
+    r#""cause":"The reference never scans what a RAR archive it does not read holds""#;
+const CARRIER_TYPE: &str = "CL_TYPE_MSEXE";
+const RAR_TYPE: &str = "CL_TYPE_RAR";
+
+fn rar_extra_content_admissions() -> String {
+    format!(
+        "{}\n{}",
+        rar_archive_admission(CARRIER_TYPE),
+        rar_member_admission()
+    )
+}
+
+fn rar_archive_admission(container_type: &str) -> String {
+    format!(
+        r#"{{"kind":"object_only_in_debar","type":"{RAR_TYPE}","container_type":"{container_type}",{RAR_EXTRA_CONTENT_CAUSE},"verified_cause":"rar-extra-content"}}"#
+    )
+}
+
+fn rar_member_admission() -> String {
+    format!(
+        r#"{{"kind":"object_only_in_debar","container_type":"{RAR_TYPE}",{RAR_EXTRA_CONTENT_CAUSE},"verified_cause":"rar-extra-content"}}"#
+    )
+}
+
+fn only_in_debar_at(path: &[u8], file_type: &str, container_type: &str) -> Difference {
+    let path = ObjectPath(path.iter().map(|object| sha(*object)).collect());
+    Difference {
+        input: sha(1),
+        kind: DifferenceKind::ObjectOnlyInDebar {
+            path: path.clone(),
+            debar_path: path,
+            file_type: Some(file_type.to_owned()),
+            container_type: Some(container_type.to_owned()),
+            detections: vec!["Win.Trojan.Trivial-1".to_owned()],
+        },
+    }
+}
+
+fn detected_at(path: &[u8]) -> Difference {
+    let path = ObjectPath(path.iter().map(|object| sha(*object)).collect());
+    Difference {
+        input: sha(1),
+        kind: DifferenceKind::DetectionOnlyInDebar {
+            path: path.clone(),
+            debar_path: path,
+            signature: "Win.Trojan.Trivial-1".to_owned(),
+        },
+    }
+}
+
+type Link<'path> = (&'path [u8], Extractor);
+
+fn proved_through(links: &[Link]) -> Proofs {
+    let (object_path, _) = links.last().unwrap();
+    [(
+        AddedDetection {
+            input: sha(1),
+            debar_path: ObjectPath(object_path.iter().map(|object| sha(*object)).collect()),
+            signature: "Win.Trojan.Trivial-1".to_owned(),
+        },
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: sha(*object_path.last().unwrap()),
+            scanned_in: sha(*object_path.last().unwrap()),
+            links: links
+                .iter()
+                .map(|(path, extractor)| ExtractedLink {
+                    debar_path: ObjectPath(path.iter().map(|object| sha(*object)).collect()),
+                    extractors: BTreeSet::from([*extractor]),
+                })
+                .collect(),
+            reached_elsewhere_without_it: vec![],
+        }),
+    )]
+    .into_iter()
+    .collect()
+}
+
+fn a_rar_archive_inside_an_executable_and_its_member() -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], RAR_TYPE, CARRIER_TYPE),
+        only_in_debar_at(&[7, 8], "CL_TYPE_TEXT_UTF16BE", RAR_TYPE),
+        detected_at(&[7, 8]),
+    ]
+}
+
+#[test]
+fn a_member_of_a_rar_archive_found_inside_another_file_passes_through_both_links_of_its_kind() {
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &additions(&rar_extra_content_admissions()),
+        &proved_through(&[
+            (&[7], Extractor::RarExtraContent),
+            (&[7, 8], Extractor::Rar),
+        ]),
+        &inputs(&[1]),
+        a_rar_archive_inside_an_executable_and_its_member(),
+    );
+
+    assert!(!judgement.fails(), "{:?}", judgement.additions.failing);
+    assert_eq!(judgement.additions.passing.len(), 3);
+}
+
+#[test]
+fn a_rar_member_is_extra_content_only_below_a_link_that_verified_the_kind() {
+    let refused: [(&[Link], &[u8], Extractor); 3] = [
+        (
+            &[(&[7], Extractor::Rar), (&[7, 8], Extractor::Rar)],
+            &[7],
+            Extractor::Rar,
+        ),
+        (
+            &[
+                (&[7], Extractor::RarExtraContent),
+                (&[7, 8], Extractor::Zip),
+            ],
+            &[7, 8],
+            Extractor::Zip,
+        ),
+        (
+            &[(&[7], Extractor::Zip64Entries), (&[7, 8], Extractor::Rar)],
+            &[7],
+            Extractor::Zip64Entries,
+        ),
+    ];
+
+    for (links, unverified, extractor) in refused {
+        let judgement = judge(
+            &KnownDifferences::default(),
+            &additions(&rar_extra_content_admissions()),
+            &proved_through(links),
+            &inputs(&[1]),
+            a_rar_archive_inside_an_executable_and_its_member(),
+        );
+
+        assert_eq!(
+            judgement.additions.failing,
+            [failing(
+                detected_at(&[7, 8]),
+                AdditionFailure::AdmittedCauseNotVerified {
+                    debar_path: ObjectPath(unverified.iter().map(|object| sha(*object)).collect()),
+                    extractors: BTreeSet::from([extractor]),
+                }
+            )],
+            "{links:?}"
+        );
+    }
+}
+
+#[test]
+fn a_rar_member_below_a_link_another_cause_verified_is_not_rar_extra_content() {
+    let admissions = format!(
+        "{}\n{}",
+        r#"{"kind":"object_only_in_debar","type":"CL_TYPE_RAR","container_type":"CL_TYPE_ZIP","cause":"The reference does not extract ZIP64 entries","verified_cause":"zip64-entry"}"#,
+        rar_member_admission()
+    );
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &additions(&admissions),
+        &proved_through(&[(&[7], Extractor::Zip64Entries), (&[7, 8], Extractor::Rar)]),
+        &inputs(&[1]),
+        vec![
+            only_in_debar_at(&[7], RAR_TYPE, "CL_TYPE_ZIP"),
+            only_in_debar_at(&[7, 8], "CL_TYPE_TEXT_UTF16BE", RAR_TYPE),
+            detected_at(&[7, 8]),
+        ],
+    );
+
+    assert_eq!(
+        judgement.additions.failing,
+        [failing(
+            detected_at(&[7, 8]),
+            AdditionFailure::AdmittedCauseNotVerified {
+                debar_path: ObjectPath(vec![sha(7), sha(8)]),
+                extractors: BTreeSet::from([Extractor::Rar]),
+            }
+        )]
+    );
+}
+
+#[test]
+fn a_rar_member_the_extractor_found_as_extra_content_passes_on_its_own_link() {
+    let member_of_the_input = || {
+        vec![
+            only_in_debar_at(&[8], "CL_TYPE_TEXT_UTF16BE", RAR_TYPE),
+            detected_at(&[8]),
+        ]
+    };
+
+    let verified = judge(
+        &KnownDifferences::default(),
+        &additions(&rar_extra_content_admissions()),
+        &proved_through(&[(&[8], Extractor::RarExtraContent)]),
+        &inputs(&[1]),
+        member_of_the_input(),
+    );
+    assert!(!verified.fails(), "{:?}", verified.additions.failing);
+
+    for extractor in [Extractor::Rar, Extractor::Zip64Entries, Extractor::Zip] {
+        let unverified = judge(
+            &KnownDifferences::default(),
+            &additions(&rar_extra_content_admissions()),
+            &proved_through(&[(&[8], extractor)]),
+            &inputs(&[1]),
+            member_of_the_input(),
+        );
+        assert_eq!(
+            unverified.additions.failing,
+            [failing(
+                detected_at(&[8]),
+                AdditionFailure::AdmittedCauseNotVerified {
+                    debar_path: ObjectPath(vec![sha(8)]),
+                    extractors: BTreeSet::from([extractor]),
+                }
+            )],
+            "{extractor:?}"
+        );
+    }
+
+    let under_another_cause = judge(
+        &KnownDifferences::default(),
+        &additions(&format!(
+            r#"{{"kind":"object_only_in_debar","container_type":"{RAR_TYPE}",{ZIP64_CAUSE},"verified_cause":"zip64-entry"}}"#
+        )),
+        &proved_through(&[(&[8], Extractor::RarExtraContent)]),
+        &inputs(&[1]),
+        member_of_the_input(),
+    );
+    assert!(under_another_cause.fails());
+}
+
+#[test]
+fn the_committed_additions_admit_rar_archives_inside_executables_and_data_and_what_rar_archives_hold()
+ {
+    let committed =
+        Additions::read(include_str!("../../debar-additions.jsonl").as_bytes()).unwrap();
+    let admitted = [
+        only_in_debar_at(&[7], RAR_TYPE, CARRIER_TYPE),
+        only_in_debar_at(&[9], RAR_TYPE, "CL_TYPE_BINARY_DATA"),
+        only_in_debar_at(&[7, 8], "CL_TYPE_TEXT_UTF16BE", RAR_TYPE),
+    ];
+    let not_listed = [
+        only_in_debar_at(&[10], RAR_TYPE, "CL_TYPE_ZIP"),
+        only_in_debar_at(&[11], "CL_TYPE_TEXT_ASCII", "CL_TYPE_BINARY_DATA"),
+    ];
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &committed,
+        &Proofs::default(),
+        &inputs(&[1]),
+        admitted.iter().chain(&not_listed).cloned().collect(),
+    );
+
+    assert_eq!(
+        judgement.additions.failing,
+        not_listed.map(|difference| failing(difference, AdditionFailure::NotListed))
+    );
+    assert_eq!(judgement.additions.passing.len(), admitted.len());
+}

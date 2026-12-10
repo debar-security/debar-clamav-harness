@@ -318,4 +318,329 @@ write("rar5-split.part1.rar", Rar5.archive(
     main_flags=Rar5.MAIN_VOLUME,
     end_flags=Rar5.END_NOT_LAST_VOLUME,
 ))
+
+TWO_MIB = 2 * 1024 * 1024
+FIRST_MARKER_START_THE_REFERENCE_DOES_NOT_READ = 2_097_137
+EXECUTABLE_STUB = b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0" + binary(4000)
+
+
+def after_a_late_marker(archive):
+    filler = b"Rar!" + b"." * (FIRST_MARKER_START_THE_REFERENCE_DOES_NOT_READ - 4)
+    return filler + archive
+
+
+write("rar5-self-extractor.exe",
+      EXECUTABLE_STUB + Rar5.archive(Rar5.entry(b"inside.bin", with_generic(256))))
+write("rar5-after-data.bin",
+      bytes(range(256)) * 12 + Rar5.archive(Rar5.entry(b"inside.bin", with_generic(256))))
+write("rar4-late-marker.rar",
+      after_a_late_marker(Rar4.archive(Rar4.entry(b"late.bin", with_generic(256)))))
+write("rar5-late-marker.rar",
+      after_a_late_marker(Rar5.archive(Rar5.entry(b"late.bin", with_generic(256)))))
+RAR4_FIRST_VOLUME = dict(
+    main_flags=Rar4.MAIN_VOLUME | Rar4.MAIN_NEW_NUMBERING | Rar4.MAIN_FIRST_VOLUME,
+    end_flags=Rar4.END_NEXT_VOLUME,
+)
+RAR5_FIRST_VOLUME = dict(main_flags=Rar5.MAIN_VOLUME, end_flags=Rar5.END_NOT_LAST_VOLUME)
+RAR5_SPLIT_DIRECTORY = Rar5.block(
+    Rar5.FILE, Rar5.SPLIT_AFTER,
+    vint(Rar5.DIRECTORY) + vint(0) + vint(0x10) + vint(0) + vint(Rar5.WINDOWS) + vint(6) + b"folder",
+    data_size=0)
+
+write("rar4-after-a-split-directory.part1.rar", Rar4.archive(
+    Rar4.entry(b"folder", b"", flags=Rar4.DIRECTORY | Rar4.SPLIT_AFTER, attributes=0x10),
+    Rar4.entry(b"after.bin", with_generic(256)),
+    **RAR4_FIRST_VOLUME,
+))
+write("rar5-after-a-split-directory.part1.rar", Rar5.archive(
+    RAR5_SPLIT_DIRECTORY,
+    Rar5.entry(b"after.bin", with_generic(256)),
+    **RAR5_FIRST_VOLUME,
+))
+write("rar4-after-a-split-encrypted-entry.part1.rar", Rar4.archive(
+    Rar4.entry(b"secret.bin", SPLIT, flags=Rar4.ENCRYPTED | Rar4.SPLIT_AFTER, packed=SPLIT[:200]),
+    Rar4.entry(b"after.bin", with_generic(256)),
+    **RAR4_FIRST_VOLUME,
+))
+write("rar5-after-a-split-encrypted-entry.part1.rar", Rar5.archive(
+    Rar5.entry(b"secret.bin", SPLIT, header_flags=Rar5.SPLIT_AFTER, extra=Rar5.file_encryption(),
+               packed=SPLIT[:200]),
+    Rar5.entry(b"after.bin", with_generic(256)),
+    **RAR5_FIRST_VOLUME,
+))
+write("rar4-split-file-then-photo.part1.rar", Rar4.archive(
+    Rar4.entry(b"begun.bin", SPLIT, flags=Rar4.SPLIT_AFTER, packed=SPLIT[:200]),
+    Rar4.entry(b"dir\\photo.exe", CLEAN),
+    **RAR4_FIRST_VOLUME,
+))
+write("rar5-split-file-then-photo.part1.rar", Rar5.archive(
+    Rar5.entry(b"begun.bin", SPLIT, header_flags=Rar5.SPLIT_AFTER, packed=SPLIT[:200]),
+    Rar5.entry(b"dir\\photo.exe", CLEAN, host=Rar5.UNIX),
+    **RAR5_FIRST_VOLUME,
+))
+class Rar5Packer:
+    """A writer of RAR 5 compressed data (algorithm version 0): block headers, complete
+    canonical code tables, literals, matches, the repeat codes and filter records."""
+
+    MAIN, DISTANCE, LOW_DISTANCE, LENGTH = 306, 64, 16, 44
+    LENGTH_CODE = [4] * 12 + [5] * 8
+    MAIN_LENGTHS = [8] * 206 + [9] * 100
+    TABLES = MAIN_LENGTHS + [6] * 64 + [4] * 16 + [5] * 20 + [6] * 24
+    DELTA, E8, E8E9, ARM = 0, 1, 2, 3
+
+    def __init__(self):
+        self.bits = []
+
+    def put(self, value, count):
+        for shift in range(count - 1, -1, -1):
+            self.bits.append((value >> shift) & 1)
+
+    @staticmethod
+    def codes(lengths):
+        codes, code = {}, 0
+        for length in range(1, 16):
+            for symbol, symbol_length in enumerate(lengths):
+                if symbol_length == length:
+                    codes[symbol] = (code, length)
+                    code += 1
+            code <<= 1
+        return codes
+
+    def symbol(self, codes, symbol):
+        code, length = codes[symbol]
+        self.put(code, length)
+
+    def tables(self, runs):
+        for length in self.LENGTH_CODE:
+            self.put(length, 4)
+        code = self.codes(self.LENGTH_CODE)
+        lengths, at = self.TABLES, 0
+        while at < len(lengths):
+            run = 1
+            while at + run < len(lengths) and lengths[at + run] == lengths[at]:
+                run += 1
+            if runs and at > 0 and lengths[at - 1] == lengths[at] and run >= 3:
+                taken = min(run, 10)
+                self.symbol(code, 16)
+                self.put(taken - 3, 3)
+                at += taken
+            else:
+                self.symbol(code, lengths[at])
+                at += 1
+
+    def length(self, codes, offset, length):
+        value = length - 2
+        if value < 8:
+            self.symbol(codes, offset + value)
+            return
+        extra = value.bit_length() - 3
+        self.symbol(codes, offset + (extra + 1) * 4 + ((value >> extra) & 3))
+        self.put(value & ((1 << extra) - 1), extra)
+
+    def number(self, value):
+        count = max(1, (value.bit_length() + 7) // 8)
+        self.put(count - 1, 2)
+        for index in range(count):
+            self.put((value >> (8 * index)) & 0xFF, 8)
+
+    def block(self, tokens, tables=True, runs=False, last=True):
+        main, distance = self.codes(self.MAIN_LENGTHS), self.codes([6] * 64)
+        low, repeat = self.codes([4] * 16), self.codes([5] * 20 + [6] * 24)
+        self.bits = []
+        if tables:
+            self.tables(runs)
+        for token in tokens:
+            kind = token[0]
+            if kind == "literal":
+                self.symbol(main, token[1])
+            elif kind == "match":
+                length, far = token[1], token[2]
+                bonus = (far > 0x100) + (far > 0x2000) + (far > 0x40000)
+                self.length(main, 262, length - bonus)
+                value = far - 1
+                if value < 4:
+                    self.symbol(distance, value)
+                else:
+                    extra = value.bit_length() - 2
+                    self.symbol(distance, (extra + 1) * 2 + ((value >> extra) & 1))
+                    low_part = value & ((1 << extra) - 1)
+                    if extra >= 4:
+                        self.put(low_part >> 4, extra - 4)
+                        self.symbol(low, low_part & 15)
+                    else:
+                        self.put(low_part, extra)
+            elif kind == "repeat-last":
+                self.symbol(main, 257)
+            elif kind == "repeat-old":
+                self.symbol(main, 258 + token[1])
+                self.length(repeat, 0, token[2])
+            elif kind == "filter":
+                start, length, filter_kind = token[1], token[2], token[3]
+                self.symbol(main, 256)
+                self.number(start)
+                self.number(length)
+                self.put(filter_kind, 3)
+                if filter_kind == self.DELTA:
+                    self.put(token[4] - 1, 5)
+        data = bytearray()
+        for at in range(0, len(self.bits), 8):
+            byte = 0
+            for bit in self.bits[at:at + 8]:
+                byte = (byte << 1) | bit
+            data.append(byte << (8 - len(self.bits[at:at + 8])))
+        if not data:
+            data, valid = bytearray(1), 1
+        else:
+            valid = len(self.bits) - (len(data) - 1) * 8
+        size = len(data).to_bytes(3, "little").rstrip(b"\0") or b"\0"
+        flags = (valid - 1) | ((len(size) - 1) << 3) | (0x40 if last else 0) | (0x80 if tables else 0)
+        check = 0x5A ^ flags
+        for byte in size:
+            check ^= byte
+        return bytes([flags, check]) + size + bytes(data)
+
+
+def rar5_tokens(content):
+    tokens, seen, at = [], {}, 0
+    while at < len(content):
+        key = content[at:at + 3]
+        earlier = seen.get(key) if len(key) == 3 else None
+        if len(key) == 3:
+            seen[key] = at
+        length = 0
+        if earlier is not None and at - earlier <= 0x10000:
+            while (at + length < len(content) and length < 0x101
+                   and content[earlier + length] == content[at + length]):
+                length += 1
+        far = at - earlier if earlier is not None else 0
+        if length >= 3 + (far > 0x100) + (far > 0x2000):
+            tokens.append(("match", length, far))
+            for skipped in range(at + 1, at + length):
+                seen[content[skipped:skipped + 3]] = skipped
+            at += length
+        else:
+            tokens.append(("literal", content[at]))
+            at += 1
+    return tokens
+
+
+def rar5_packed(content):
+    return Rar5Packer().block(rar5_tokens(content))
+
+
+def rar5_literals(content):
+    return [("literal", byte) for byte in content]
+
+
+def rar5_compression(solid=False, dictionary=2):
+    return Rar5.BEST | (0x40 if solid else 0) | (dictionary << 10)
+
+
+def text_with_generic(lines, tag):
+    text = b"".join(f"line {line} of {tag}, words and words\n".encode() for line in range(lines))
+    return text + GENERIC + b"\n" + text
+
+
+def delta_decoded(block, channels):
+    decoded, source = bytearray(len(block)), iter(block)
+    for channel in range(channels):
+        previous = 0
+        for at in range(channel, len(block), channels):
+            previous = (previous - next(source)) & 0xFF
+            decoded[at] = previous
+    return bytes(decoded)
+
+
+PACKED_TEXT = text_with_generic(80, "a compressed file")
+LITERAL_BYTES = with_generic(300)
+write("rar5-compressed-files.rar", Rar5.archive(
+    Rar5.entry(b"first.txt", PACKED_TEXT, compression=rar5_compression(),
+               packed=rar5_packed(PACKED_TEXT)),
+    Rar5.entry(b"literals.bin", LITERAL_BYTES, compression=rar5_compression(),
+               packed=Rar5Packer().block(rar5_literals(LITERAL_BYTES))),
+    Rar5.entry(b"clean.txt", CLEAN * 40, compression=rar5_compression(),
+               packed=rar5_packed(CLEAN * 40)),
+))
+
+FILTERED = (b"head" + b"\xe8\x10\x00\x00\x00" + b"\xe9\x20\x00\x00\x00" + b"\xe8\xf0\xff\xff\xff"
+            + b"\x01\x02\x03\xeb\x10\x00\x00\xeb" + bytes(range(40, 72)) + b"left out"
+            + GENERIC + b"tail")
+FILTER_TOKENS = [
+    ("filter", 4, 15, Rar5Packer.E8E9),
+    ("filter", 19, 8, Rar5Packer.ARM),
+    ("filter", 27, 32, Rar5Packer.DELTA, 3),
+    ("filter", 59, 8, 5),
+] + rar5_literals(FILTERED)
+write("rar5-compressed-filters.rar", Rar5.archive(
+    Rar5.entry(b"filtered.bin", FILTERED, compression=rar5_compression(),
+               packed=Rar5Packer().block(FILTER_TOKENS)),
+))
+
+SOLID_FIRST = text_with_generic(30, "the first solid file")
+SOLID_TAIL = SOLID_FIRST[-200:]
+write("rar5-compressed-solid.rar", Rar5.archive(
+    Rar5.entry(b"first.txt", SOLID_FIRST, compression=rar5_compression(),
+               packed=rar5_packed(SOLID_FIRST)),
+    Rar5.directory(b"folder"),
+    Rar5.entry(b"second.txt", SOLID_TAIL, compression=rar5_compression(solid=True),
+               packed=Rar5Packer().block([("match", 200, 200)], tables=False)),
+    Rar5.entry(b"third.txt", SOLID_TAIL, compression=rar5_compression(solid=True),
+               packed=Rar5Packer().block([("repeat-last",)], tables=False)),
+))
+
+TOO_LARGE = 200 * 1024 * 1024
+write("rar5-compressed-solid-after-a-refused-file.rar", Rar5.archive(
+    Rar5.entry(b"first.bin", b"0123456789" + GENERIC, compression=rar5_compression(),
+               packed=Rar5Packer().block(rar5_literals(b"0123456789" + GENERIC))),
+    Rar5.block(Rar5.FILE, 0,
+               vint(Rar5.HAS_CRC) + vint(TOO_LARGE) + vint(0x20) + struct.pack("<I", 0)
+               + vint(rar5_compression(solid=True)) + vint(Rar5.WINDOWS) + vint(9) + b"large.bin",
+               data_size=len(rar5_packed(b"abcdefghij" * 50)))
+    + rar5_packed(b"abcdefghij" * 50),
+    Rar5.entry(b"after.bin", GENERIC, compression=rar5_compression(solid=True),
+               packed=Rar5Packer().block([("match", len(GENERIC), len(GENERIC))], tables=False)),
+))
+
+FIRST_HALF = text_with_generic(20, "the first block")
+SECOND_HALF = text_with_generic(20, "the second block")
+TWO_BLOCKS = (Rar5Packer().block(rar5_tokens(FIRST_HALF), runs=True, last=False)
+              + Rar5Packer().block(rar5_literals(SECOND_HALF), tables=False))
+write("rar5-compressed-two-blocks.rar", Rar5.archive(
+    Rar5.entry(b"blocks.txt", FIRST_HALF + SECOND_HALF, compression=rar5_compression(),
+               packed=TWO_BLOCKS),
+))
+
+BROKEN = bytearray(Rar5Packer().block(rar5_literals(FIRST_HALF), last=False)
+                   + Rar5Packer().block(rar5_literals(SECOND_HALF), tables=False))
+BROKEN[len(Rar5Packer().block(rar5_literals(FIRST_HALF), last=False)) + 1] ^= 0xFF
+write("rar5-compressed-broken-block-header.rar", Rar5.archive(
+    Rar5.entry(b"broken.txt", FIRST_HALF + SECOND_HALF, compression=rar5_compression(),
+               packed=bytes(BROKEN)),
+    Rar5.entry(b"after.bin", with_generic(256)),
+))
+
+CUT_CONTENT = GENERIC + binary(3000)
+CUT_PACKED = Rar5Packer().block(rar5_literals(CUT_CONTENT))
+write("rar5-compressed-cut.rar", Rar5.archive(
+    Rar5.entry(b"cut.bin", CUT_CONTENT, compression=rar5_compression(), packed=CUT_PACKED,
+               cut_to=len(CUT_PACKED) // 2),
+    ended=False,
+))
+
+DECLARED = text_with_generic(10, "a file declaring fewer bytes")
+write("rar5-compressed-declared-smaller.rar", Rar5.archive(
+    Rar5.block(Rar5.FILE, 0,
+               vint(Rar5.HAS_CRC) + vint(400) + vint(0x20) + struct.pack("<I", crc32(DECLARED[:400]))
+               + vint(rar5_compression()) + vint(Rar5.WINDOWS) + vint(9) + b"short.txt",
+               data_size=len(rar5_packed(DECLARED)))
+    + rar5_packed(DECLARED),
+))
+
+COMMENT_PACKED_TEXT = COMMENT_TEXT * 3
+write("rar5-compressed-comment.rar", Rar5.archive(
+    Rar5.entry(b"CMT", COMMENT_PACKED_TEXT, kind=Rar5.SERVICE, compression=rar5_compression(),
+               packed=rar5_packed(COMMENT_PACKED_TEXT)),
+    Rar5.entry(b"generic.bin", with_generic(256)),
+))
+
 PYTHON

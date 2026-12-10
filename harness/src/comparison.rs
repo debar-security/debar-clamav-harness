@@ -234,6 +234,10 @@ impl Bound {
             | Limit::WaitingCandidates
             | Limit::SignatureTrustMemory
             | Limit::SpillSpace
+            | Limit::ProgramWork
+            | Limit::ProgramState
+            | Limit::HeldTypeFinds
+            | Limit::TypeFindsLeftOut
             | Limit::MissingVolume
             | Limit::AlternateDataStream
             | Limit::ServiceData
