@@ -78,9 +78,14 @@ pub enum Limit {
     RegularExpressionInstructionsPerStep,
     WaitingCandidates,
     SpillSpace,
+    ProgramWork,
+    ProgramState,
+    #[serde(rename = "type-finds")]
+    HeldTypeFinds,
+    TypeFindsLeftOut,
 }
 
-const EVERY_LIMIT: [Limit; 38] = [
+const EVERY_LIMIT: [Limit; 42] = [
     Limit::ScanTime,
     Limit::FileSize,
     Limit::ScanSize,
@@ -119,6 +124,10 @@ const EVERY_LIMIT: [Limit; 38] = [
     Limit::RegularExpressionInstructionsPerStep,
     Limit::WaitingCandidates,
     Limit::SpillSpace,
+    Limit::ProgramWork,
+    Limit::ProgramState,
+    Limit::HeldTypeFinds,
+    Limit::TypeFindsLeftOut,
 ];
 
 impl Limit {
@@ -170,10 +179,14 @@ impl Limit {
             }
             Self::WaitingCandidates => "waiting-candidates",
             Self::SpillSpace => "spill-space",
+            Self::ProgramWork => "program-work",
+            Self::ProgramState => "program-state",
+            Self::HeldTypeFinds => "type-finds",
+            Self::TypeFindsLeftOut => "type-finds-left-out",
         }
     }
 
-    pub(crate) fn every_name() -> impl Iterator<Item = &'static str> {
+    pub fn every_name() -> impl Iterator<Item = &'static str> {
         EVERY_LIMIT.into_iter().map(Self::name)
     }
 }
