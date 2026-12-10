@@ -19,6 +19,6 @@ unknown=$(printf '%s\n' "$emitted" | sort -u | grep -vxF "$known" || true)
 if [ -n "$unknown" ]; then
     echo "check-debar-limit-names: limit_name in $source names limits schema 1 does not know, so no Debar report can be judged until the harness learns them:" >&2
     printf '%s\n' "$unknown" | sed 's/^/  unknown limit: /' >&2
-    echo "Teach each one: add it to the limits enum in $schema, the one list of names; then the compiler and the schema's tests name every other place (Limit in schema/src/lib.rs, Bound::of in harness/src/comparison.rs) and README.md says how it is judged." >&2
+    echo "Teach each one: add it to the limits enum in $schema, the one list of names; then the compiler and the schema's tests name every other place (the every_limit! list in schema/src/lib.rs, Bound::of in harness/src/comparison.rs) and README.md says how it is judged." >&2
     exit 1
 fi
