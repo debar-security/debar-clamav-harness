@@ -619,7 +619,18 @@ jobs:
                        if at + 5 + volume[at + 4] == end and volume[at + 5:at + 8] == bytes([2, 2, 38]))
           volume[end - len(name):end] = b"dir/photo.exe"
           volume[start:start + 4] = struct.pack("<I", zlib.crc32(bytes(volume[start + 4:end])))
-          open(directory + "/rar5-split-file-then-photo-in-a-folder.part1.rar", "wb").write(bytes(volume))' "$RUNNER_TEMP/size-input"
+          open(directory + "/rar5-split-file-then-photo-in-a-folder.part1.rar", "wb").write(bytes(volume))
+          def block(kind, flags, fields):
+              header = struct.pack("<BHH", kind, flags, 7 + len(fields)) + fields
+              return struct.pack("<H", zlib.crc32(header) & 0xFFFF) + header
+          def entry(name, packed, size, flags=0, high=b""):
+              return block(0x74, 0x8000 | flags, struct.pack("<IIBIIBBHI", len(packed), size & 0xFFFFFFFF, 2,
+                           zlib.crc32(packed), 0x5A8E3100, 29, 0x30, len(name), 0x20) + high + name) + packed
+          after = b"after a split file whose size its header leaves unknown\n"
+          open(directory + "/rar4-split-file-of-unknown-size.part1.rar", "wb").write(
+              b"Rar!\x1a\x07\x00" + block(0x73, 0x0111, bytes(6))
+              + entry(b"begun.bin", b"S" * 200, 0xFFFFFFFF, 0x0102, struct.pack("<II", 0, 0xFFFFFFFF))
+              + entry(b"after.bin", after, len(after)) + block(0x7B, 0x4001, b""))' "$RUNNER_TEMP/size-input"
           extract_under() {
             limits="$1"
             shift
@@ -629,7 +640,8 @@ jobs:
             set -- "$@" /input/rar4-split-file-then-photo.part1.rar /extracted/rar4-split-file-then-photo.part1.rar \
               /input/rar5-split-file-then-photo-in-a-folder.part1.rar /extracted/rar5-split-file-then-photo-in-a-folder.part1.rar \
               /input/rar4-split.part1.rar /extracted/rar4-split.part1.rar \
-              /input/rar4-members.rar /extracted/rar4-members.rar
+              /input/rar4-members.rar /extracted/rar4-members.rar \
+              /input/rar4-split-file-of-unknown-size.part1.rar /extracted/rar4-split-file-of-unknown-size.part1.rar
             docker run --rm --network none \
               --volume "$RUNNER_TEMP/size-input:/input:ro" \
               --volume "$RUNNER_TEMP/size-extracted/$limits:/extracted" \
@@ -651,13 +663,14 @@ jobs:
               cmp "$directory/rar-extra-content/$member" "$directory/rar/$member"
               test ! -e "$directory/rar.stopped"
             done
-            for nothing_after in rar4-split.part1.rar rar4-members.rar; do
+            for nothing_after in rar4-split.part1.rar rar4-members.rar rar4-split-file-of-unknown-size.part1.rar; do
               test -f "$RUNNER_TEMP/size-extracted/$refusing/$nothing_after/rar.opened"
               test -z "$(extra_content "$refusing" "$nothing_after")"
             done
           done
           for admitting in both-admit none-in-force; do
-            for name in rar4-split-file-then-photo.part1.rar rar5-split-file-then-photo-in-a-folder.part1.rar rar4-split.part1.rar rar4-members.rar; do
+            for name in rar4-split-file-then-photo.part1.rar rar5-split-file-then-photo-in-a-folder.part1.rar rar4-split.part1.rar rar4-members.rar \
+              rar4-split-file-of-unknown-size.part1.rar; do
               test -f "$RUNNER_TEMP/size-extracted/$admitting/$name/rar.opened"
               test -z "$(extra_content "$admitting" "$name")"
               test -n "$(find "$RUNNER_TEMP/size-extracted/$admitting/$name/rar" -type f)"

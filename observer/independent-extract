@@ -322,7 +322,7 @@ rar_listing_shows_only_a_missing_next_volume_or_data_after_the_archive() {
         /^Errors: / { errors = $0 }
         END {
             if (refused || separators != 1 || !typed) exit 1
-            if (warned) exit (status == 0 && warning_lines == 1 && counted && errors == "") ? 0 : 1
+            if (warned) exit (status == 0 && !missing && warning_lines == 1 && counted && errors == "") ? 0 : 1
             if (status == 0) exit (missing || errors != "") ? 1 : 0
             if (status == 2) exit (missing == 1 && volume && errors == "Errors: 1") ? 0 : 1
             exit 1

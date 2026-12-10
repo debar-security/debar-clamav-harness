@@ -1975,3 +1975,96 @@ fn a_file_the_rar_extractor_did_not_yield_from_an_archive_it_opened_is_evidence_
         })
     );
 }
+
+const ZIP_HOLDING_THE_ARCHIVE: &[u8] = b"PK a ZIP that stores the RAR 5 archive among its members";
+const ZIP_FOLDER: &[u8] = b"PK a ZIP inside it, whose member the reference types as RAR";
+
+#[test]
+fn a_rar_archive_the_reference_reaches_elsewhere_in_the_input_is_never_content_it_never_reads() {
+    let scratch = Scratch::new("rar-reached-elsewhere");
+    let request = scratch.request(
+        ZIP_HOLDING_THE_ARCHIVE,
+        &[RAR5_ARCHIVE, STORED_FILE],
+        "Html.InArchive",
+    );
+    let reference = ReferenceStandIn::default()
+        .bound_to_context("Html.InArchive")
+        .scanning(
+            ZIP_HOLDING_THE_ARCHIVE,
+            sees(
+                Verdict::NothingFound,
+                &[
+                    (ZIP_HOLDING_THE_ARCHIVE, None, &[]),
+                    (ZIP_FOLDER, Some(0), &[]),
+                    (RAR5_ARCHIVE, Some(1), &[]),
+                ],
+            ),
+        )
+        .scanning(
+            RAR5_ARCHIVE,
+            sees(
+                Verdict::StrongIndicator,
+                &[
+                    (RAR5_ARCHIVE, None, &[]),
+                    (STORED_FILE, Some(0), &["Html.InArchive"]),
+                ],
+            ),
+        )
+        .extracting_with(
+            Extractor::RarExtraContent,
+            ZIP_HOLDING_THE_ARCHIVE,
+            &[RAR5_ARCHIVE],
+        )
+        .extracting_with(Extractor::Rar, RAR5_ARCHIVE, &[STORED_FILE]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere {
+            object: content_of(RAR5_ARCHIVE),
+            elsewhere: vec![ReachedElsewhere {
+                reference_path: ObjectPath(vec![content_of(ZIP_FOLDER), content_of(RAR5_ARCHIVE)]),
+                reported: BTreeSet::new(),
+            }],
+        })
+    );
+}
+
+#[test]
+fn content_found_as_never_read_by_the_reference_but_reached_elsewhere_is_refused_even_for_a_context_bound_detection()
+ {
+    let scratch = Scratch::new("rar-object-reached-elsewhere");
+    let request = scratch.request(SELF_EXTRACTOR, &[RAR5_ARCHIVE], "Rar.InExecutable");
+    let reference = ReferenceStandIn::default()
+        .bound_to_context("Rar.InExecutable")
+        .scanning(
+            SELF_EXTRACTOR,
+            sees(
+                Verdict::NothingFound,
+                &[
+                    (SELF_EXTRACTOR, None, &[]),
+                    (ZIP_FOLDER, Some(0), &[]),
+                    (RAR5_ARCHIVE, Some(1), &[]),
+                ],
+            ),
+        )
+        .scanning(
+            RAR5_ARCHIVE,
+            sees(Verdict::NothingFound, &[(RAR5_ARCHIVE, None, &[])]),
+        )
+        .extracting_with(Extractor::RarExtraContent, SELF_EXTRACTOR, &[RAR5_ARCHIVE]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere {
+            object: content_of(RAR5_ARCHIVE),
+            elsewhere: vec![ReachedElsewhere {
+                reference_path: ObjectPath(vec![content_of(ZIP_FOLDER), content_of(RAR5_ARCHIVE)]),
+                reported: BTreeSet::new(),
+            }],
+        })
+    );
+}

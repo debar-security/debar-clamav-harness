@@ -76,6 +76,13 @@ impl Extractor {
             Self::RarExtraContent => "rar-extra-content",
         }
     }
+
+    const fn finds_content_the_reference_never_reads(self) -> bool {
+        match self {
+            Self::Zip64Entries | Self::PdfAttachments | Self::RarExtraContent => true,
+            Self::Zip | Self::Rar => false,
+        }
+    }
 }
 
 const UNREVIEWED_PROGRAM: &str = "{}";
@@ -144,6 +151,10 @@ pub enum Unconfirmed {
         reported: BTreeSet<String>,
     },
     ReachedElsewhereWithoutIt {
+        object: Sha256,
+        elsewhere: Vec<ReachedElsewhere>,
+    },
+    LinkReachedElsewhere {
         object: Sha256,
         elsewhere: Vec<ReachedElsewhere>,
     },
@@ -337,10 +348,12 @@ pub fn prove(
             WholeInputRun::ReachedOnPathUntil {
                 deepest,
                 reached_elsewhere_without_it,
+                beyond_the_reach_reached_elsewhere,
             } => unreached.push(LoneRequest {
                 request,
                 deepest_reached: deepest,
                 reached_elsewhere_without_it,
+                beyond_the_reach_reached_elsewhere,
             }),
         }
     }
@@ -356,6 +369,7 @@ enum WholeInputRun {
     ReachedOnPathUntil {
         deepest: usize,
         reached_elsewhere_without_it: Vec<ReachedElsewhere>,
+        beyond_the_reach_reached_elsewhere: BTreeMap<Sha256, Vec<ReachedElsewhere>>,
     },
 }
 
@@ -387,6 +401,12 @@ fn judge_in_whole_input(detection: &AddedDetection, whole: Option<&Report>) -> W
                 object,
                 &detection.signature,
             ),
+            beyond_the_reach_reached_elsewhere: chain
+                .iter()
+                .skip(reach.deepest.saturating_add(1))
+                .map(|beyond| (*beyond, reached_anywhere(whole, *beyond)))
+                .filter(|(_, elsewhere)| !elsewhere.is_empty())
+                .collect(),
         };
     }
     WholeInputRun::Judged(match reach.lacking(&detection.signature) {
@@ -412,14 +432,21 @@ fn reached_elsewhere_without(
     object: Sha256,
     signature: &str,
 ) -> Vec<ReachedElsewhere> {
+    occurrences_where(report, |occurrence| {
+        occurrence.sha256 == object && !occurrence.detections.iter().any(|name| name == signature)
+    })
+}
+
+fn reached_anywhere(report: &Report, object: Sha256) -> Vec<ReachedElsewhere> {
+    occurrences_where(report, |occurrence| occurrence.sha256 == object)
+}
+
+fn occurrences_where(report: &Report, wanted: impl Fn(&Object) -> bool) -> Vec<ReachedElsewhere> {
     let by_id: BTreeMap<ObjectId, &Object> =
         report.objects().map(|object| (object.id, object)).collect();
     report
         .objects()
-        .filter(|occurrence| {
-            occurrence.sha256 == object
-                && !occurrence.detections.iter().any(|name| name == signature)
-        })
+        .filter(|occurrence| wanted(occurrence))
         .map(|occurrence| ReachedElsewhere {
             reference_path: reference_path_of(&by_id, occurrence),
             reported: occurrence.detections.iter().cloned().collect(),
@@ -490,6 +517,7 @@ struct LoneRequest<'request> {
     request: &'request ProofRequest,
     deepest_reached: usize,
     reached_elsewhere_without_it: Vec<ReachedElsewhere>,
+    beyond_the_reach_reached_elsewhere: BTreeMap<Sha256, Vec<ReachedElsewhere>>,
 }
 
 impl LoneRequest<'_> {
@@ -779,6 +807,33 @@ impl LoneProofs {
         Ok(())
     }
 
+    fn no_link_reached_elsewhere(
+        unreached: &LoneRequest<'_>,
+        links: &[ExtractedLink],
+    ) -> Result<(), Unconfirmed> {
+        let detected = unreached.request.detection.object();
+        for link in links {
+            let Some(object) = link.debar_path.0.last() else {
+                continue;
+            };
+            let beyond_the_reference = *object != detected
+                || link
+                    .extractors
+                    .iter()
+                    .any(|extractor| extractor.finds_content_the_reference_never_reads());
+            if !beyond_the_reference {
+                continue;
+            }
+            if let Some(elsewhere) = unreached.beyond_the_reach_reached_elsewhere.get(object) {
+                return Err(Unconfirmed::LinkReachedElsewhere {
+                    object: *object,
+                    elsewhere: elsewhere.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn is_bound_to_context(&self, signature: &str) -> bool {
         self.context_bound.contains(signature)
     }
@@ -826,6 +881,7 @@ impl LoneProofs {
             Err(_) if !elsewhere.is_empty() => return Err(contradicted_elsewhere),
             Err(unconfirmed) => return Err(unconfirmed),
         };
+        Self::no_link_reached_elsewhere(unreached, &links)?;
         match confirmed_in {
             Some(scanned_in) => Ok(Confirmation::ExtractedAndScanned {
                 object,
@@ -1232,6 +1288,23 @@ impl fmt::Display for Confirmation {
     }
 }
 
+const WITHOUT_THE_DETECTION: &str = "without making the detection";
+const SO_THE_REFERENCE_READS_IT: &str = "so nothing shows it is content the reference never reads";
+
+fn reached_elsewhere(
+    formatter: &mut fmt::Formatter<'_>,
+    object: &Sha256,
+    elsewhere: &[ReachedElsewhere],
+    so: &str,
+) -> fmt::Result {
+    write!(
+        formatter,
+        "the reference never reaches the object {} on Debar's path, but its run over the whole input reaches the same content elsewhere ({}), {so}",
+        short_hash(object),
+        elsewhere_text(elsewhere)
+    )
+}
+
 impl fmt::Display for Unconfirmed {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1247,12 +1320,12 @@ impl fmt::Display for Unconfirmed {
                 short_hash(scanned),
                 names_text(limits)
             ),
-            Self::ReachedElsewhereWithoutIt { object, elsewhere } => write!(
-                formatter,
-                "the reference never reaches the object {} on Debar's path, but its run over the whole input reaches the same content elsewhere and does not make the detection there ({})",
-                short_hash(object),
-                elsewhere_text(elsewhere)
-            ),
+            Self::ReachedElsewhereWithoutIt { object, elsewhere } => {
+                reached_elsewhere(formatter, object, elsewhere, WITHOUT_THE_DETECTION)
+            }
+            Self::LinkReachedElsewhere { object, elsewhere } => {
+                reached_elsewhere(formatter, object, elsewhere, SO_THE_REFERENCE_READS_IT)
+            }
             Self::ObjectTrusted { object } => write!(
                 formatter,
                 "the reference trusts the object {} scanned alone, so it reports nothing on it",
