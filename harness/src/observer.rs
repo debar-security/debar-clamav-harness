@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use crate::inputs::Inputs;
 use crate::matching::Matching;
 use crate::no_follow;
-use crate::scan_options::ScanOptions;
+use crate::scan_options::{ScanOptions, SizeLimitsInForce};
 
 pub const PINNED_IMAGE: &str = include_str!("../../observer-image");
 const DATABASE_DIRECTORY_IN_IMAGE: &str = "/var/lib/clamav/.";
@@ -36,6 +36,8 @@ const OBSERVER_ERROR_LOG_SUFFIX: &str = ".observer-errors.log";
 static CONTAINERS_STARTED: AtomicUsize = AtomicUsize::new(0);
 const INDEPENDENT_EXTRACTOR_IN_IMAGE: &str = "/usr/local/bin/independent-extract";
 const EXTRACTED_MOUNT: &str = "/extracted";
+const EXTRACTOR_MAX_FILE_SIZE_VARIABLE: &str = "INDEPENDENT_EXTRACT_REFERENCE_MAX_FILE_SIZE";
+const EXTRACTOR_MAX_SCAN_SIZE_VARIABLE: &str = "INDEPENDENT_EXTRACT_REFERENCE_MAX_SCAN_SIZE";
 const TRUST_PROBE_MOUNT: &str = "/trust-probe.hsb";
 const TRUST_PROBE_OPTION: &str = "--trust-probe";
 const CONTEXT_BOUND_SIGNATURES_IN_IMAGE: &str = "/usr/local/bin/context-bound-signatures";
@@ -696,7 +698,10 @@ impl Observer {
         &self,
         objects: &Inputs,
         extracted: &Path,
+        size_limits_of_the_run: SizeLimitsInForce,
     ) -> Result<Vec<PathBuf>, ObserverError> {
+        let [file_size_limit, scan_size_limit] =
+            extractor_size_limit_environment(size_limits_of_the_run);
         let owner = owner_of(extracted)?;
         let input_volume = format!("{}:{INPUT_MOUNT}:ro", objects.root().display());
         let extracted_volume = format!("{}:{EXTRACTED_MOUNT}", extracted.display());
@@ -721,6 +726,10 @@ impl Observer {
                 &input_volume,
                 "--volume",
                 &extracted_volume,
+                "--env",
+                &file_size_limit,
+                "--env",
+                &scan_size_limit,
                 "--entrypoint",
                 INDEPENDENT_EXTRACTOR_IN_IMAGE,
                 &self.image,
@@ -743,6 +752,21 @@ impl Observer {
             .map(|directory| extracted.join(directory))
             .collect())
     }
+}
+
+#[must_use]
+pub fn extractor_size_limit_environment(size_limits_of_the_run: SizeLimitsInForce) -> [String; 2] {
+    let in_force = |limit: Option<u64>| limit.map_or_else(String::new, |bytes| bytes.to_string());
+    [
+        format!(
+            "{EXTRACTOR_MAX_FILE_SIZE_VARIABLE}={}",
+            in_force(size_limits_of_the_run.file_size)
+        ),
+        format!(
+            "{EXTRACTOR_MAX_SCAN_SIZE_VARIABLE}={}",
+            in_force(size_limits_of_the_run.scan_size)
+        ),
+    ]
 }
 
 fn owner_of(directory: &Path) -> Result<String, ObserverError> {

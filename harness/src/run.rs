@@ -24,7 +24,7 @@ use crate::proof::{
 };
 use crate::ratchet;
 use crate::ratchet::{Additions, Judgement, KnownDifferences};
-use crate::scan_options::ScanOptions;
+use crate::scan_options::{ScanOptions, SizeLimitsInForce};
 
 pub struct RunSettings {
     pub input: PathBuf,
@@ -288,6 +288,7 @@ fn prove_with_reference(
         observer: &settings.observer,
         databases: &work.databases,
         raised,
+        size_limits_of_the_run: settings.scan_options.size_limits_in_force(),
     };
     prove(requests, &work.proofs, &reference).map_err(RunError::Proof)
 }
@@ -296,6 +297,7 @@ struct ReferenceWithLimitsRaised<'settings> {
     observer: &'settings Observer,
     databases: &'settings Path,
     raised: Vec<String>,
+    size_limits_of_the_run: SizeLimitsInForce,
 }
 
 impl ProofReference for ReferenceWithLimitsRaised<'_> {
@@ -332,7 +334,8 @@ impl ProofReference for ReferenceWithLimitsRaised<'_> {
         objects: &Inputs,
         extracted: &Path,
     ) -> Result<Vec<PathBuf>, ObserverError> {
-        self.observer.extract_independently(objects, extracted)
+        self.observer
+            .extract_independently(objects, extracted, self.size_limits_of_the_run)
     }
 }
 

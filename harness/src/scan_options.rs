@@ -14,6 +14,7 @@ const MAX_FILE_SIZE: &str = "--max-file-size";
 const MAX_RECURSION: &str = "--max-recursion";
 const SWITCHED_OFF_OR_LEFT_AT_ITS_DEFAULT: u64 = 0;
 const LIMIT_OFF: &str = "0";
+const LIMIT_OFF_NUMBER: u64 = 0;
 const LARGEST_SIZE: &str = "9223372036854775807";
 const LARGEST_COUNT: &str = "4294967295";
 const DEEPEST_RECURSION_THE_REFERENCE_ACCEPTS: &str = "100";
@@ -40,6 +41,9 @@ const LIMITS_RAISED_FOR_PROOF: [(&str, &str); 16] = [
     ("--wall-clock-limit", PROOF_WALL_CLOCK_SECONDS),
 ];
 const PROOF_FLAGS: [&str; 1] = ["--disable-cache"];
+const REFERENCE_DEFAULT_MAX_FILE_SIZE: u64 = 100 * 1024 * 1024;
+const REFERENCE_DEFAULT_MAX_SCAN_SIZE: u64 = 400 * 1024 * 1024;
+const REFERENCE_LARGEST_MAX_FILE_SIZE: u64 = 2_147_483_645;
 const RAW_ONLY: &str = "--raw-only";
 const ALERT_EXCEEDS_MAX: &str = "--alert-exceeds-max";
 const OPTIONS_ALONE: [&str; 2] = [RAW_ONLY, ALERT_EXCEEDS_MAX];
@@ -47,6 +51,12 @@ const OPTIONS_ALONE: [&str; 2] = [RAW_ONLY, ALERT_EXCEEDS_MAX];
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScanOptions {
     words: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SizeLimitsInForce {
+    pub file_size: Option<u64>,
+    pub scan_size: Option<u64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -116,6 +126,22 @@ impl ScanOptions {
                 (!unset).then_some(limit)
             })
             .collect()
+    }
+
+    #[must_use]
+    pub fn size_limits_in_force(&self) -> SizeLimitsInForce {
+        let in_force = |option: &str, default: u64| {
+            let given = self.words.windows(2).find_map(|pair| match pair {
+                [named, number] if named == option => number.parse::<u64>().ok(),
+                _ => None,
+            });
+            Some(given.unwrap_or(default)).filter(|limit| *limit != LIMIT_OFF_NUMBER)
+        };
+        SizeLimitsInForce {
+            file_size: in_force(MAX_FILE_SIZE, REFERENCE_DEFAULT_MAX_FILE_SIZE)
+                .map(|limit| limit.min(REFERENCE_LARGEST_MAX_FILE_SIZE)),
+            scan_size: in_force(MAX_SCAN_SIZE, REFERENCE_DEFAULT_MAX_SCAN_SIZE),
+        }
     }
 
     #[must_use]
