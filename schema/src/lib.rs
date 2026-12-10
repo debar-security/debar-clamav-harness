@@ -37,89 +37,73 @@ impl fmt::Display for Verdict {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Limit {
-    ScanTime,
-    FileSize,
-    ScanSize,
-    Files,
-    Recursion,
-    VbaModuleSize,
-    DecodedScriptSize,
-    HeldBytes,
-    UndecodedCompression,
-    NotBuilt,
-    DamagedStructure,
-    MissingVolume,
-    AlternateDataStream,
-    ServiceData,
-    Encrypted,
-    ExtraSize,
-    ExtraFiles,
-    AddedScanTime,
-    ExtraContentFailed,
-    ExtraDepth,
-    EmailLineFolds,
-    EmailHeaderBytes,
-    EmailHeaders,
-    EmailMimeArguments,
-    EmailMimeParts,
-    Decoder,
-    DecodedFolderSize,
-    SectionHashBytesPerObjectByte,
-    LargestHashedSection,
-    IconGroupEntries,
-    RtfObjectDataDepth,
-    RegularExpressionObjectSize,
-    RegularExpressionSteps,
-    RegularExpressionChoices,
-    RegularExpressionStack,
-    RegularExpressionInstructionsPerStep,
-    WaitingCandidates,
-    SpillSpace,
+macro_rules! every_limit {
+    ($($limit:ident => $name:literal,)+) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        pub enum Limit {
+            $(
+                #[serde(rename = $name)]
+                $limit,
+            )+
+        }
+
+        const EVERY_LIMIT: [Limit; [$($name),+].len()] = [$(Limit::$limit),+];
+
+        impl Limit {
+            #[must_use]
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$limit => $name,)+
+                }
+            }
+        }
+    };
 }
 
-const EVERY_LIMIT: [Limit; 38] = [
-    Limit::ScanTime,
-    Limit::FileSize,
-    Limit::ScanSize,
-    Limit::Files,
-    Limit::Recursion,
-    Limit::VbaModuleSize,
-    Limit::DecodedScriptSize,
-    Limit::HeldBytes,
-    Limit::UndecodedCompression,
-    Limit::NotBuilt,
-    Limit::DamagedStructure,
-    Limit::MissingVolume,
-    Limit::AlternateDataStream,
-    Limit::ServiceData,
-    Limit::Encrypted,
-    Limit::ExtraSize,
-    Limit::ExtraFiles,
-    Limit::AddedScanTime,
-    Limit::ExtraContentFailed,
-    Limit::ExtraDepth,
-    Limit::EmailLineFolds,
-    Limit::EmailHeaderBytes,
-    Limit::EmailHeaders,
-    Limit::EmailMimeArguments,
-    Limit::EmailMimeParts,
-    Limit::Decoder,
-    Limit::DecodedFolderSize,
-    Limit::SectionHashBytesPerObjectByte,
-    Limit::LargestHashedSection,
-    Limit::IconGroupEntries,
-    Limit::RtfObjectDataDepth,
-    Limit::RegularExpressionObjectSize,
-    Limit::RegularExpressionSteps,
-    Limit::RegularExpressionChoices,
-    Limit::RegularExpressionStack,
-    Limit::RegularExpressionInstructionsPerStep,
-    Limit::WaitingCandidates,
-    Limit::SpillSpace,
-];
+every_limit! {
+    ScanTime => "scan-time",
+    FileSize => "file-size",
+    ScanSize => "scan-size",
+    Files => "files",
+    Recursion => "recursion",
+    VbaModuleSize => "vba-module-size",
+    DecodedScriptSize => "decoded-script-size",
+    HeldBytes => "held-bytes",
+    UndecodedCompression => "undecoded-compression",
+    NotBuilt => "not-built",
+    DamagedStructure => "damaged-structure",
+    MissingVolume => "missing-volume",
+    AlternateDataStream => "alternate-data-stream",
+    ServiceData => "service-data",
+    Encrypted => "encrypted",
+    ExtraSize => "extra-size",
+    ExtraFiles => "extra-files",
+    AddedScanTime => "added-scan-time",
+    ExtraContentFailed => "extra-content-failed",
+    ExtraDepth => "extra-depth",
+    EmailLineFolds => "email-line-folds",
+    EmailHeaderBytes => "email-header-bytes",
+    EmailHeaders => "email-headers",
+    EmailMimeArguments => "email-mime-arguments",
+    EmailMimeParts => "email-mime-parts",
+    Decoder => "decoder",
+    DecodedFolderSize => "decoded-folder-size",
+    SectionHashBytesPerObjectByte => "section-hash-bytes-per-object-byte",
+    LargestHashedSection => "largest-hashed-section",
+    IconGroupEntries => "icon-group-entries",
+    RtfObjectDataDepth => "rtf-object-data-depth",
+    RegularExpressionObjectSize => "regular-expression-object-size",
+    RegularExpressionSteps => "regular-expression-steps",
+    RegularExpressionChoices => "regular-expression-choices",
+    RegularExpressionStack => "regular-expression-stack",
+    RegularExpressionInstructionsPerStep => "regular-expression-instructions-per-step",
+    WaitingCandidates => "waiting-candidates",
+    SpillSpace => "spill-space",
+    ProgramWork => "program-work",
+    ProgramState => "program-state",
+    HeldTypeFinds => "type-finds",
+    TypeFindsLeftOut => "type-finds-left-out",
+}
 
 impl Limit {
     #[must_use]
@@ -127,53 +111,7 @@ impl Limit {
         EVERY_LIMIT.into_iter().find(|limit| limit.name() == name)
     }
 
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::ScanTime => "scan-time",
-            Self::FileSize => "file-size",
-            Self::ScanSize => "scan-size",
-            Self::Files => "files",
-            Self::Recursion => "recursion",
-            Self::VbaModuleSize => "vba-module-size",
-            Self::DecodedScriptSize => "decoded-script-size",
-            Self::HeldBytes => "held-bytes",
-            Self::UndecodedCompression => "undecoded-compression",
-            Self::NotBuilt => "not-built",
-            Self::DamagedStructure => "damaged-structure",
-            Self::MissingVolume => "missing-volume",
-            Self::AlternateDataStream => "alternate-data-stream",
-            Self::ServiceData => "service-data",
-            Self::Encrypted => "encrypted",
-            Self::ExtraSize => "extra-size",
-            Self::ExtraFiles => "extra-files",
-            Self::AddedScanTime => "added-scan-time",
-            Self::ExtraContentFailed => "extra-content-failed",
-            Self::ExtraDepth => "extra-depth",
-            Self::EmailLineFolds => "email-line-folds",
-            Self::EmailHeaderBytes => "email-header-bytes",
-            Self::EmailHeaders => "email-headers",
-            Self::EmailMimeArguments => "email-mime-arguments",
-            Self::EmailMimeParts => "email-mime-parts",
-            Self::Decoder => "decoder",
-            Self::DecodedFolderSize => "decoded-folder-size",
-            Self::SectionHashBytesPerObjectByte => "section-hash-bytes-per-object-byte",
-            Self::LargestHashedSection => "largest-hashed-section",
-            Self::IconGroupEntries => "icon-group-entries",
-            Self::RtfObjectDataDepth => "rtf-object-data-depth",
-            Self::RegularExpressionObjectSize => "regular-expression-object-size",
-            Self::RegularExpressionSteps => "regular-expression-steps",
-            Self::RegularExpressionChoices => "regular-expression-choices",
-            Self::RegularExpressionStack => "regular-expression-stack",
-            Self::RegularExpressionInstructionsPerStep => {
-                "regular-expression-instructions-per-step"
-            }
-            Self::WaitingCandidates => "waiting-candidates",
-            Self::SpillSpace => "spill-space",
-        }
-    }
-
-    pub(crate) fn every_name() -> impl Iterator<Item = &'static str> {
+    pub fn every_name() -> impl Iterator<Item = &'static str> {
         EVERY_LIMIT.into_iter().map(Self::name)
     }
 }

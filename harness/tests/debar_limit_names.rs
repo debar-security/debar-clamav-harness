@@ -59,7 +59,8 @@ fn a_limit_name_the_schema_does_not_know_is_refused_by_its_name() {
     let output = checked(&debar_naming("unknown", &["scan-time", "patience"]));
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let message = String::from_utf8(output.stderr).unwrap();
-    assert!(message.contains("patience"), "{message}");
+    assert!(message.contains("unknown limit: patience"), "{message}");
+    assert!(message.contains("schema/report.schema.json"), "{message}");
     assert!(!message.contains("scan-time"), "{message}");
 }
 

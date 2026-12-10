@@ -233,6 +233,10 @@ impl Bound {
             | Limit::RegularExpressionInstructionsPerStep
             | Limit::WaitingCandidates
             | Limit::SpillSpace
+            | Limit::ProgramWork
+            | Limit::ProgramState
+            | Limit::HeldTypeFinds
+            | Limit::TypeFindsLeftOut
             | Limit::MissingVolume
             | Limit::AlternateDataStream
             | Limit::ServiceData
