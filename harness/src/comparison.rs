@@ -236,6 +236,7 @@ impl Bound {
             | Limit::SpillSpace
             | Limit::ProgramWork
             | Limit::ProgramState
+            | Limit::ProgramBuffers
             | Limit::HeldTypeFinds
             | Limit::TypeFindsLeftOut
             | Limit::MissingVolume
