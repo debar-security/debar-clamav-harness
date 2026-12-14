@@ -426,10 +426,10 @@ Commits are signed off under the [Developer Certificate of Origin](https://devel
 
 **Steps, each named in the issue when it fails.**
 
-1. `fetch`: `fetch-live-databases` downloads `main.cvd`, `daily.cvd` and `bytecode.cvd` from the publisher's mirror with Debar's own user agent, `Debar/0.5.0`, and reads each version from its header. While the mirror refuses that agent with 403, this step fails with a message saying so, since `debar update` could not fetch from the mirror either.
+1. `fetch`: `fetch-live-databases` installs the publisher's mirroring tool, cvdupdate, at the exact version and hashes `cvdupdate-requirements.txt` pins, and lets it fill a folder with today's `main`, `daily` and `bytecode` under its own identity, as an operator keeping a local mirror does; the script reads each version from the databases' headers. Raise the pin in that file by a change of its own.
 2. `build`: builds Debar.
-3. `update`: `debar update --from` the fetched folder verifies, compiles and publishes an image, as an operator's update does.
-4. `compare`: scans the fixtures (basic, scan-core, CPIO, RAR, and every kind raw-only) with the published image, and with the reference on the same fetched files (`harness run --databases`), and judges the differences by the same known differences and additions as the comparison of Debar.
+3. `update`: `debar update --from` the mirroring tool's folder, whole as the tool left it, verifies, compiles and publishes an image, as an operator's update does.
+4. `compare`: scans the fixtures (basic, scan-core, CPIO, RAR, and every kind raw-only) with the published image, and with the reference on the same fetched files (`harness run --databases`, given the folder's `.cvd` files), and judges the differences by the same known differences and additions as the comparison of Debar.
 
 **Where the result goes.** A run where every step passes opens nothing. A failure keeps one issue labelled `debar` open, titled "Debar fails on the databases the publisher ships now", naming the Debar commit, the database versions and the step that failed; later failures comment on it, and a passing run closes it. Debar mirrors it like any other `debar` issue.
 

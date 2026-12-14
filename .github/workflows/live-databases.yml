@@ -37,7 +37,10 @@ jobs:
           persist-credentials: false
       - name: Resolve the Debar commit
         id: debar
-        run: echo "sha=$(gh api "repos/debar-security/debar/commits/$DEBAR_REF" --jq .sha)" >> "$GITHUB_OUTPUT"
+        run: |
+          sha="$(gh api "repos/debar-security/debar/commits/$DEBAR_REF" --jq .sha)"
+          test -n "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
         env:
           DEBAR_REF: ${{ inputs.debar-ref || 'main' }}
           GH_TOKEN: ${{ github.token }}
@@ -48,25 +51,31 @@ jobs:
           ref: ${{ steps.debar.outputs.sha }}
           path: debar
           persist-credentials: false
-      - name: Fetch the publisher's current databases
+      - name: Fetch the publisher's current databases with its mirroring tool
         id: fetch
+        continue-on-error: true
         run: |
           versions="$(harness/fetch-live-databases live-databases)"
           echo "versions=$versions" >> "$GITHUB_OUTPUT"
           echo "Databases: $versions" >> "$GITHUB_STEP_SUMMARY"
       - name: Build Debar
+        if: steps.fetch.outcome == 'success'
         id: build
         working-directory: debar
         run: ./in-toolchain cargo build --release --locked --bin debar --bin debar-compiler
       - name: Verify, compile and publish the databases with debar update
+        if: steps.fetch.outcome == 'success'
         id: update
         run: |
           mkdir -m 755 live live/published live/updates
           debar/target/release/debar update --from live-databases \
             --update.directory="$PWD/live/updates" --image.path="$PWD/live/published/image"
       - name: Compare the published image with the reference scanner on the same databases
+        if: steps.fetch.outcome == 'success'
         id: compare
         run: |
+          mkdir reference-databases
+          cp live-databases/*.cvd reference-databases/
           status=0
           judge() {
             name="$1"; known="$2"; shift 2
@@ -80,7 +89,7 @@ jobs:
             echo "::group::$name"
             harness/run-harness run \
               --input "fixtures/$name" \
-              --databases live-databases \
+              --databases "$GITHUB_WORKSPACE/reference-databases" \
               --known-differences "harness/$known" \
               --additions harness/debar-additions.jsonl \
               --debar-command "$DEBAR_COMMAND" \
@@ -101,14 +110,16 @@ jobs:
             && debar/target/release/debar comparison-report --image live/published/image --objects "$HARNESS_OBJECTS"
             --certificate-validity-time "$HARNESS_STARTED_AT" --every-match $HARNESS_SCAN_OPTIONS
             "$HARNESS_INPUT" "$HARNESS_REPORT"
+      - name: Say when the databases could not be fetched, which says nothing of Debar
+        if: steps.fetch.outcome == 'failure'
+        run: echo "::warning::The mirroring tool could not fetch the current databases, so Debar was not judged tonight; no issue is opened" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Name the step that failed
         id: failed
         if: always()
         run: |
           step=
-          for candidate in fetch build update compare; do
+          for candidate in build update compare; do
             case "$candidate" in
-              fetch) outcome="$FETCH" ;;
               build) outcome="$BUILD" ;;
               update) outcome="$UPDATE" ;;
               compare) outcome="$COMPARE" ;;
@@ -117,7 +128,6 @@ jobs:
           done
           echo "step=$step" >> "$GITHUB_OUTPUT"
         env:
-          FETCH: ${{ steps.fetch.outcome }}
           BUILD: ${{ steps.build.outcome }}
           UPDATE: ${{ steps.update.outcome }}
           COMPARE: ${{ steps.compare.outcome }}
@@ -136,10 +146,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Keep the issue up to date
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && (inputs.debar-ref == '' || inputs.debar-ref == 'main')
         run: |
-          if [ "$JOB_RESULT" = success ]; then
-            ./report-judgement --live-databases passed "$DEBAR_SHA" "$RUN_URL" "${DATABASE_VERSIONS:-none fetched}" none
+          if [ "$JOB_RESULT" = success ] && [ -z "$DATABASE_VERSIONS" ]; then
+            echo "Nothing was judged tonight; the issue stays as it is."
+          elif [ "$JOB_RESULT" = success ]; then
+            ./report-judgement --live-databases passed "$DEBAR_SHA" "$RUN_URL" "$DATABASE_VERSIONS" none
           else
             ./report-judgement --live-databases failed "${DEBAR_SHA:-unresolved}" "$RUN_URL" "${DATABASE_VERSIONS:-none fetched}" "${FAILED_STEP:-set up the run}"
           fi

@@ -124,6 +124,9 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
         .map(read_manifest)
         .transpose()?;
     let inputs = Inputs::find(&settings.input).map_err(RunError::Inputs)?;
+    if let Some(given) = &settings.databases {
+        refuse_databases_where_the_setup_deletes(&settings.work_directory, given)?;
+    }
     let work = WorkDirectory::prepare(&settings.work_directory)?;
     match &settings.databases {
         Some(given) => copy_database_files(given, &work.databases)?,
@@ -210,11 +213,11 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
     Ok(outcome)
 }
 
-pub fn copy_database_files(given: &Path, destination: &Path) -> Result<(), RunError> {
-    if lies_where_the_work_directory_setup_deletes(
-        destination.parent().unwrap_or(destination),
-        given,
-    ) {
+fn refuse_databases_where_the_setup_deletes(
+    work_directory: &Path,
+    given: &Path,
+) -> Result<(), RunError> {
+    if lies_where_the_work_directory_setup_deletes(work_directory, given) {
         return Err(RunError::WorkDirectory {
             path: given.to_owned(),
             error: io::Error::new(
@@ -223,6 +226,10 @@ pub fn copy_database_files(given: &Path, destination: &Path) -> Result<(), RunEr
             ),
         });
     }
+    Ok(())
+}
+
+pub fn copy_database_files(given: &Path, destination: &Path) -> Result<(), RunError> {
     let failed = |path: &Path| {
         let path = path.to_owned();
         move |error| RunError::WorkDirectory { path, error }
@@ -365,7 +372,7 @@ impl ProofReference for ReferenceWithLimitsRaised<'_> {
     }
 
     fn context_bound_signatures(&self) -> Result<BTreeSet<String>, ObserverError> {
-        self.observer.context_bound_signatures()
+        self.observer.context_bound_signatures(self.databases)
     }
 
     fn extract_independently(

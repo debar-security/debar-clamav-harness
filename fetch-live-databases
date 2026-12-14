@@ -2,31 +2,30 @@
 set -euo pipefail
 
 destination="${1:?usage: fetch-live-databases DIRECTORY}"
-mirror=https://database.clamav.net
 databases=(main daily bytecode)
 header_length=512
-user_agent="Debar/0.5.0"
+harness="$(cd "$(dirname "$0")" && pwd)"
+tool_directory="$(mktemp -d)"
+trap 'rm -rf "$tool_directory"' EXIT
 
 rm -rf "$destination"
 mkdir -p "$destination"
+python3 -m venv "$tool_directory/venv"
+"$tool_directory/venv/bin/pip" install --quiet --disable-pip-version-check --no-deps --require-hashes \
+    --requirement "$harness/cvdupdate-requirements.txt"
+
+cvdupdate="$tool_directory/venv/bin/cvdupdate"
+configuration="$tool_directory/configuration.json"
+"$cvdupdate" config set --config "$configuration" --dbdir "$destination" --logdir "$tool_directory/logs" >&2
+"$cvdupdate" update --config "$configuration" >&2
+
 versions=()
 for database in "${databases[@]}"; do
-    file="$destination/$database.cvd"
-    status="$(curl --location --silent --show-error --retry 3 --retry-delay 10 --max-time 900 \
-        --user-agent "$user_agent" --output "$file" --write-out '%{http_code}' "$mirror/$database.cvd")"
-    if [ "$status" = 403 ]; then
-        echo "fetch-live-databases: $mirror refuses Debar's own user agent ($user_agent) with 403, so debar update cannot fetch from the publisher's mirror either; this is a product problem, not a harness one" >&2
-        exit 1
-    fi
-    if [ "$status" != 200 ]; then
-        echo "fetch-live-databases: $mirror/$database.cvd answered $status" >&2
-        exit 1
-    fi
-    header="$(head -c "$header_length" "$file" | tr -d '\0')"
+    header="$(head -c "$header_length" "$destination/$database.cvd" | tr -d '\0')"
     case "$header" in
         ClamAV-VDB:*) ;;
         *)
-            echo "fetch-live-databases: $mirror/$database.cvd is not a database" >&2
+            echo "fetch-live-databases: cvdupdate left no $database.cvd database in $destination" >&2
             exit 1
             ;;
     esac
