@@ -23,7 +23,7 @@ const USAGE: &str = "usage:
                   [--additions FILE] [--reference-every-match REPORT]
   harness run --input FILE_OR_DIRECTORY --debar-command COMMAND
               [--known-differences FILE] [--additions FILE] [--observer-image IMAGE]
-              [--work-directory DIRECTORY]
+              [--databases DIRECTORY] [--work-directory DIRECTORY]
               [--manifest FILE] [--matching every|first] [--scan-options OPTIONS]
               [--judge differences|clean-inputs]
   harness coverage --input DIRECTORY --debar-command COMMAND [--results FILE]
@@ -130,6 +130,7 @@ enum Task {
         known_differences: Option<PathBuf>,
         additions: Option<PathBuf>,
         observer_image: Option<String>,
+        databases: Option<PathBuf>,
         work_directory: Option<PathBuf>,
         manifest: Option<PathBuf>,
         matching: Matching,
@@ -232,6 +233,7 @@ fn perform(task: Task) -> Result<bool, String> {
             known_differences,
             additions,
             observer_image,
+            databases,
             work_directory,
             manifest,
             matching,
@@ -242,6 +244,7 @@ fn perform(task: Task) -> Result<bool, String> {
                 input,
                 debar_command: DebarCommand::new(debar_command),
                 observer: observer(observer_image),
+                databases,
                 matching,
                 scan_options,
                 known_differences: read_known_differences(known_differences.as_deref())?,
@@ -314,6 +317,7 @@ fn parse_task(arguments: Vec<OsString>) -> Result<Task, String> {
                 .map(OsString::into_string)
                 .transpose()
                 .map_err(|_| "--observer-image must be valid UTF-8".to_owned())?,
+            databases: options.databases.map(PathBuf::from),
             work_directory: options.work_directory.map(PathBuf::from),
             manifest: options.manifest.map(PathBuf::from),
             matching: options
@@ -374,6 +378,7 @@ struct Options {
     known_differences: Option<OsString>,
     additions: Option<OsString>,
     observer_image: Option<OsString>,
+    databases: Option<OsString>,
     work_directory: Option<OsString>,
     manifest: Option<OsString>,
     matching: Option<OsString>,
@@ -394,6 +399,7 @@ impl Options {
             Some("--known-differences") => &mut self.known_differences,
             Some("--additions") => &mut self.additions,
             Some("--observer-image") => &mut self.observer_image,
+            Some("--databases") => &mut self.databases,
             Some("--work-directory") => &mut self.work_directory,
             Some("--manifest") => &mut self.manifest,
             Some("--matching") => &mut self.matching,

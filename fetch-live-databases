@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+destination="${1:?usage: fetch-live-databases DIRECTORY}"
+mirror=https://database.clamav.net
+databases=(main daily bytecode)
+header_length=512
+user_agent="ClamAV/1.5.4"
+
+rm -rf "$destination"
+mkdir -p "$destination"
+versions=()
+for database in "${databases[@]}"; do
+    file="$destination/$database.cvd"
+    curl --fail --location --silent --show-error --retry 3 --retry-delay 10 --max-time 900 \
+        --user-agent "$user_agent" --output "$file" "$mirror/$database.cvd"
+    header="$(head -c "$header_length" "$file" | tr -d '\0')"
+    case "$header" in
+        ClamAV-VDB:*) ;;
+        *)
+            echo "fetch-live-databases: $mirror/$database.cvd is not a database" >&2
+            exit 1
+            ;;
+    esac
+    version="$(printf '%s' "$header" | cut -d: -f3)"
+    case "$version" in
+        '' | *[!0-9]*)
+            echo "fetch-live-databases: $database.cvd names no version" >&2
+            exit 1
+            ;;
+    esac
+    versions+=("$database $version")
+done
+
+joined="$(printf '%s, ' "${versions[@]}")"
+echo "${joined%, }"

@@ -1,16 +1,31 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: report-judgement [--clean-files] passed|failed|error DEBAR_SHA RUN_URL [DEBAR_ISSUE] (error only with --clean-files)"
+usage="usage: report-judgement [--clean-files] passed|failed|error DEBAR_SHA RUN_URL [DEBAR_ISSUE] (error only with --clean-files)
+       report-judgement --live-databases passed|failed DEBAR_SHA RUN_URL DATABASE_VERSIONS FAILED_STEP"
 judged_on=differences
-if [ "${1:-}" = --clean-files ]; then
-    judged_on=clean-files
-    shift
-fi
+case "${1:-}" in
+    --clean-files)
+        judged_on=clean-files
+        shift
+        ;;
+    --live-databases)
+        judged_on=live-databases
+        shift
+        ;;
+esac
 judgement="${1:?$usage}"
 debar_sha="${2:?$usage}"
 run_url="${3:?$usage}"
-debar_issue="${4:-}"
+debar_issue=
+database_versions=
+failed_step=
+if [ "$judged_on" = live-databases ]; then
+    database_versions="${4:?$usage}"
+    failed_step="${5:?$usage}"
+else
+    debar_issue="${4:-}"
+fi
 judged="debar-security/debar@$debar_sha"
 if [ -n "$debar_issue" ]; then
     judged="$judged, the commit that closed debar-security/debar#$debar_issue,"
@@ -33,7 +48,19 @@ case "$judged_on" in
 
 **Done when.** The judgement of Debar's main on the clean files passes: Debar reports no detection on a clean file that the reference does not also report there. While this issue is open, every admitted kind of object only Debar reached that a false positive lies under is withdrawn: remove its line from \`debar-additions.jsonl\` until its proof is fixed. This issue closes by itself when a later commit passes."
         ;;
+    live-databases)
+        issue_title="Debar fails on the databases the publisher ships now"
+        issue_body="**Problem.** Debar's main, given the databases the publisher ships now, fails at a step an operator running \`debar update\` and scanning would reach: fetching them, verifying, compiling and publishing them, or scanning the harness's fixtures with the published image and getting the detections the reference scanner gives on the same databases. Debar's own tests use only the pinned databases, so they cannot show this.
+
+**Evidence.** $judged, on the databases $database_versions, failed at the step: $failed_step. The run is $run_url; its log shows the step's output.
+
+**Done when.** The nightly run on the publisher's current databases passes: the step above succeeds in Debar, or, for a difference from the reference, a person accepts it with the evidence that no detection depends on it. This issue closes by itself when a later run passes."
+        still_failing="Still failing at $judged, on the databases $database_versions, at the step: $failed_step, in $run_url"
+        passes_again="The nightly run passes again at $judged, on the databases $database_versions, in $run_url"
+        ;;
 esac
+still_failing="${still_failing:-Still failing at $judged judged in $run_url}"
+passes_again="${passes_again:-The comparison passes again at $judged judged in $run_url}"
 
 error_title="The harness could not judge Debar's main on clean files"
 error_body="**Problem.** The daily judgement of Debar's main on the clean files of the speed corpus stopped before it could judge: the harness, the reference observer, Debar's command or the runner failed. Nothing was judged, so this says nothing about false positives.
@@ -80,7 +107,7 @@ open_issue="$(gh issue list --state open --label "$label" --json number,title --
 case "$judgement" in
     failed)
         if [ -n "$open_issue" ]; then
-            gh issue comment "$open_issue" --body "Still failing at $judged judged in $run_url"
+            gh issue comment "$open_issue" --body "$still_failing"
             echo "Commented on #$open_issue"
         else
             gh issue create --label "$label" --title "$issue_title" --body "$issue_body"
@@ -88,7 +115,7 @@ case "$judgement" in
         ;;
     passed)
         if [ -n "$open_issue" ]; then
-            gh issue close "$open_issue" --comment "The comparison passes again at $judged judged in $run_url"
+            gh issue close "$open_issue" --comment "$passes_again"
             echo "Closed #$open_issue"
         fi
         ;;

@@ -16,7 +16,7 @@ use harness::observer::{
     observe_until_settled, observer_container_arguments, observer_error_log, output_within,
     run_chunks_until_one_fails, run_until_stalled,
 };
-use harness::run::{RunError, compare_reports};
+use harness::run::{RunError, compare_reports, copy_database_files};
 use harness::scan_options::{ScanOptions, ScanOptionsError, SizeLimitsInForce};
 use harness_report::{Limit, Sha256};
 
@@ -1350,4 +1350,36 @@ fn a_run_alerts_on_limits_only_when_its_scan_options_say_so() {
     let quiet = ScanOptions::parse("--max-files 3").unwrap().run_limits();
     assert!(!quiet.alerts_on_limits);
     assert_eq!(quiet.set_by_the_run, BTreeSet::from([Limit::Files]));
+}
+
+#[test]
+fn the_databases_a_run_is_given_are_copied_as_files_and_nothing_else() {
+    let scratch = Scratch::new("given-databases");
+    scratch.file("given/main.cvd", b"main");
+    scratch.file("given/daily.cvd", b"daily");
+    scratch.file("given/folder/inside.cvd", b"inside");
+    fs::create_dir_all(scratch.0.join("copied")).unwrap();
+
+    copy_database_files(&scratch.0.join("given"), &scratch.0.join("copied")).unwrap();
+
+    let mut copied: Vec<String> = fs::read_dir(scratch.0.join("copied"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    copied.sort();
+    assert_eq!(copied, ["daily.cvd", "main.cvd"]);
+    assert_eq!(
+        fs::read(scratch.0.join("copied/main.cvd")).unwrap(),
+        b"main"
+    );
+}
+
+#[test]
+fn a_folder_of_given_databases_that_is_missing_or_empty_is_refused() {
+    let scratch = Scratch::new("no-given-databases");
+    fs::create_dir_all(scratch.0.join("empty")).unwrap();
+    fs::create_dir_all(scratch.0.join("copied")).unwrap();
+
+    assert!(copy_database_files(&scratch.0.join("missing"), &scratch.0.join("copied")).is_err());
+    assert!(copy_database_files(&scratch.0.join("empty"), &scratch.0.join("copied")).is_err());
 }

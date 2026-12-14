@@ -34,6 +34,7 @@ The comparison harness for [Debar](https://github.com/debar-security/debar) and 
 | `.github/workflows/clean-files.yml` | Daily, and on demand, judges Debar's `main` on [clean files](#clean-files): any detection it makes there that the reference does not fails |
 | `poll-debar-issues`, `.github/workflows/poll-debar-issues.yml` | Hourly, find the Debar issues closed as completed since the last poll and ask for the judgement of the commit that closed each, once per issue |
 | `report-judgement` | Keeps one issue labelled `debar` open here while Debar's `main` fails, which Debar mirrors into its own issues |
+| `fetch-live-databases`, `.github/workflows/live-databases.yml` | Nightly, and on demand, fetch the publisher's current databases, run `debar update` on them with Debar's `main`, scan the fixtures with the published image and compare with the reference on the same databases; [any failing step](#current-databases) keeps one issue labelled `debar` open here |
 | `follow-debar-issues`, `.github/workflows/follow-debar-issues.yml` | Reflect how Debar closed its mirror of a regression issue on the issue here: a close by a commit is judged by the poll, a close with no commit labels the issue `needs-decision` |
 | `malware-coverage/`, `.github/workflows/malware-coverage.yml` | Measures what share of the reference's detections Debar makes on a pinned set of real malware from MalwareBazaar, per file kind |
 | `publish-databases`, `.github/workflows/databases-release.yml` | Publish the observer image's databases, unchanged, as a release of this repository: the only way Debar fetches the pinned databases |
@@ -59,12 +60,12 @@ fixtures/build target/fixtures
 ```text
 harness run --input FILE_OR_DIRECTORY --debar-command COMMAND
             [--known-differences FILE] [--additions FILE] [--observer-image IMAGE]
-            [--work-directory DIRECTORY] [--manifest FILE] [--matching every|first] [--scan-options OPTIONS]
+            [--databases DIRECTORY] [--work-directory DIRECTORY] [--manifest FILE] [--matching every|first] [--scan-options OPTIONS]
             [--judge differences|clean-inputs]
 ```
 
 1. Every regular file under the input is an input, in name order.
-2. The databases are copied out of the observer image, so both scanners load the same files.
+2. The databases are copied out of the observer image, or with `--databases` from the directory given (every regular file in it), so both scanners load the same files.
 3. The observer scans every input in one container, with no network. With `--matching first` it scans without all-match, so each scan stops at its first strong detection, and then scans every input again with all-match, to know every name the reference reports for it; the default, `every`, scans with all-match only.
 4. `COMMAND` runs under `sh -c` once per input, with `HARNESS_INPUT` (the file to scan), `HARNESS_REPORT` (where to write its report), `HARNESS_DATABASES` (the directory of databases), `HARNESS_MATCHING` (`every` or `first`, as given to the observer), `HARNESS_SCAN_OPTIONS` (the scan options, below), `HARNESS_OBJECTS` (an empty directory for this input) and `HARNESS_STARTED_AT` (when the run started, in whole seconds since 1970-01-01T00:00:00Z, the same for every input) set. The reference judges an Authenticode signer's validity by its clock while the run scans, so Debar's command passes `HARNESS_STARTED_AT` as the moment to judge it at (`--certificate-validity-time`), and both judge the same signature at about the same moment. It must write a report in the schema below and exit 0; any other exit stops the run. It should write every object it reached, the top level included, into `HARNESS_OBJECTS`, each as a file named by the object's lowercase SHA-256 (Debar: `debar comparison-report --objects "$HARNESS_OBJECTS"`), so that a detection on an object the reference never reaches can be [proved](#proving-a-detection-only-debar-makes); the harness keeps them only for inputs with a detection to prove.
 5. Each pair of reports is compared, as [below](#matching-objects-and-naming-differences). Every detection only Debar makes is [put to proof](#proving-a-detection-only-debar-makes): each input holding one is scanned again by the reference with every limit raised, replacing any the run set with `--scan-options`, and where that run never reaches the object, the objects on Debar's path are extracted independently and scanned alone. The additions are then judged by the proofs and `--additions`, and every other difference against the known differences.
@@ -418,3 +419,18 @@ The observer links libclamav, which is under the GNU General Public License vers
 ## Contributing
 
 Commits are signed off under the [Developer Certificate of Origin](https://developercertificate.org/) (`git commit -s`). See [AGENTS.md](AGENTS.md).
+
+## Current databases
+
+**What.** Debar's own tests and every other judgement here use the pinned databases, so they cannot show what a database the publisher ships today does to Debar. `live-databases.yml` does, nightly at 04:47 UTC and on demand (`gh workflow run live-databases.yml -f debar-ref=<ref>`), for Debar's `main`.
+
+**Steps, each named in the issue when it fails.**
+
+1. `fetch`: `fetch-live-databases` downloads `main.cvd`, `daily.cvd` and `bytecode.cvd` from the publisher's mirror and reads each version from its header.
+2. `build`: builds Debar.
+3. `update`: `debar update --from` the fetched folder verifies, compiles and publishes an image, as an operator's update does.
+4. `compare`: scans the fixtures (basic, scan-core, CPIO, RAR, and every kind raw-only) with the published image, and with the reference on the same fetched files (`harness run --databases`), and judges the differences by the same known differences and additions as the comparison of Debar.
+
+**Where the result goes.** A run where every step passes opens nothing. A failure keeps one issue labelled `debar` open, titled "Debar fails on the databases the publisher ships now", naming the Debar commit, the database versions and the step that failed; later failures comment on it, and a passing run closes it. Debar mirrors it like any other `debar` issue.
+
+**Not covered yet.** The inputs built from the signatures of the current databases (`builder/build-inputs.sh` unpacks the pinned databases only) and the clean-file corpus are not run against the current databases.

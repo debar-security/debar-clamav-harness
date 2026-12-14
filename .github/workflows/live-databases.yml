@@ -1,0 +1,157 @@
+name: Judge Debar on the publisher's current databases
+run-name: ${{ format('Judge Debar {0} on the current databases', inputs.debar-ref || 'main') }}
+
+on:
+  schedule:
+    - cron: "47 4 * * *"
+  workflow_dispatch:
+    inputs:
+      debar-ref:
+        description: The Debar commit, branch or tag to judge.
+        required: false
+        type: string
+        default: main
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  judge:
+    name: update from the current databases and compare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    outputs:
+      debar-sha: ${{ steps.debar.outputs.sha }}
+      database-versions: ${{ steps.fetch.outputs.versions }}
+      failed-step: ${{ steps.failed.outputs.step }}
+    steps:
+      - name: Check out the harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: harness
+          persist-credentials: false
+      - name: Resolve the Debar commit
+        id: debar
+        run: echo "sha=$(gh api "repos/debar-security/debar/commits/$DEBAR_REF" --jq .sha)" >> "$GITHUB_OUTPUT"
+        env:
+          DEBAR_REF: ${{ inputs.debar-ref || 'main' }}
+          GH_TOKEN: ${{ github.token }}
+      - name: Check out Debar
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: debar-security/debar
+          ref: ${{ steps.debar.outputs.sha }}
+          path: debar
+          persist-credentials: false
+      - name: Fetch the publisher's current databases
+        id: fetch
+        run: |
+          versions="$(harness/fetch-live-databases live-databases)"
+          echo "versions=$versions" >> "$GITHUB_OUTPUT"
+          echo "Databases: $versions" >> "$GITHUB_STEP_SUMMARY"
+      - name: Build Debar
+        id: build
+        working-directory: debar
+        run: ./in-toolchain cargo build --release --locked --bin debar --bin debar-compiler
+      - name: Verify, compile and publish the databases with debar update
+        id: update
+        run: |
+          mkdir -m 755 live live/published live/updates
+          debar/target/release/debar update --from live-databases \
+            --update.directory="$PWD/live/updates" --image.path="$PWD/live/published/image"
+      - name: Compare the published image with the reference scanner on the same databases
+        id: compare
+        run: |
+          status=0
+          judge() {
+            name="$1"; known="$2"; shift 2
+            mkdir -p "fixtures/$name"
+            for set in $FIXTURE_SETS; do
+              case "$set" in
+                basic) harness/fixtures/build "fixtures/$name" ;;
+                *) "harness/fixtures/build-$set" "fixtures/$name" ;;
+              esac
+            done
+            echo "::group::$name"
+            harness/run-harness run \
+              --input "fixtures/$name" \
+              --databases live-databases \
+              --known-differences "harness/$known" \
+              --additions harness/debar-additions.jsonl \
+              --debar-command "$DEBAR_COMMAND" \
+              --work-directory "$GITHUB_WORKSPACE/harness-work" \
+              "$@" || status=1
+            echo "::endgroup::"
+          }
+          FIXTURE_SETS=basic judge basic debar-known-differences.jsonl
+          FIXTURE_SETS=scan-core judge scan-core debar-known-differences-scan-core.jsonl
+          FIXTURE_SETS=cpio judge cpio debar-known-differences-cpio.jsonl
+          FIXTURE_SETS=rar judge rar debar-known-differences-rar.jsonl
+          FIXTURE_SETS="basic scan-core containers" judge raw-only debar-known-differences-scan-core.jsonl \
+            --scan-options --raw-only
+          exit "$status"
+        env:
+          DEBAR_COMMAND: >-
+            mkdir -p "$HARNESS_OBJECTS"
+            && debar/target/release/debar comparison-report --image live/published/image --objects "$HARNESS_OBJECTS"
+            --certificate-validity-time "$HARNESS_STARTED_AT" --every-match $HARNESS_SCAN_OPTIONS
+            "$HARNESS_INPUT" "$HARNESS_REPORT"
+      - name: Name the step that failed
+        id: failed
+        if: always()
+        run: |
+          step=
+          for candidate in fetch build update compare; do
+            case "$candidate" in
+              fetch) outcome="$FETCH" ;;
+              build) outcome="$BUILD" ;;
+              update) outcome="$UPDATE" ;;
+              compare) outcome="$COMPARE" ;;
+            esac
+            if [ "$outcome" = failure ]; then step="$candidate"; break; fi
+          done
+          echo "step=$step" >> "$GITHUB_OUTPUT"
+        env:
+          FETCH: ${{ steps.fetch.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          UPDATE: ${{ steps.update.outcome }}
+          COMPARE: ${{ steps.compare.outcome }}
+
+  report:
+    name: report the judgement
+    needs: judge
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write # opens, comments on and closes the issue labelled debar
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Keep the issue up to date
+        if: github.ref == 'refs/heads/main'
+        run: |
+          if [ "$JOB_RESULT" = success ]; then
+            ./report-judgement --live-databases passed "$DEBAR_SHA" "$RUN_URL" "${DATABASE_VERSIONS:-none fetched}" none
+          else
+            ./report-judgement --live-databases failed "${DEBAR_SHA:-unresolved}" "$RUN_URL" "${DATABASE_VERSIONS:-none fetched}" "${FAILED_STEP:-set up the run}"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          JOB_RESULT: ${{ needs.judge.result }}
+          DEBAR_SHA: ${{ needs.judge.outputs.debar-sha }}
+          DATABASE_VERSIONS: ${{ needs.judge.outputs.database-versions }}
+          FAILED_STEP: ${{ needs.judge.outputs.failed-step }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      - name: Fail when the judgement did not pass
+        run: test "$JOB_RESULT" = success
+        env:
+          JOB_RESULT: ${{ needs.judge.result }}
