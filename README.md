@@ -426,7 +426,7 @@ Commits are signed off under the [Developer Certificate of Origin](https://devel
 
 **Steps, each named in the issue when it fails.**
 
-1. `fetch`: `fetch-live-databases` downloads `main.cvd`, `daily.cvd` and `bytecode.cvd` from the publisher's mirror and reads each version from its header.
+1. `fetch`: `fetch-live-databases` downloads `main.cvd`, `daily.cvd` and `bytecode.cvd` from the publisher's mirror with Debar's own user agent, `Debar/0.5.0`, and reads each version from its header. While the mirror refuses that agent with 403, this step fails with a message saying so, since `debar update` could not fetch from the mirror either.
 2. `build`: builds Debar.
 3. `update`: `debar update --from` the fetched folder verifies, compiles and publishes an image, as an operator's update does.
 4. `compare`: scans the fixtures (basic, scan-core, CPIO, RAR, and every kind raw-only) with the published image, and with the reference on the same fetched files (`harness run --databases`), and judges the differences by the same known differences and additions as the comparison of Debar.

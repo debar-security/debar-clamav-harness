@@ -5,15 +5,23 @@ destination="${1:?usage: fetch-live-databases DIRECTORY}"
 mirror=https://database.clamav.net
 databases=(main daily bytecode)
 header_length=512
-user_agent="ClamAV/1.5.4"
+user_agent="Debar/0.5.0"
 
 rm -rf "$destination"
 mkdir -p "$destination"
 versions=()
 for database in "${databases[@]}"; do
     file="$destination/$database.cvd"
-    curl --fail --location --silent --show-error --retry 3 --retry-delay 10 --max-time 900 \
-        --user-agent "$user_agent" --output "$file" "$mirror/$database.cvd"
+    status="$(curl --location --silent --show-error --retry 3 --retry-delay 10 --max-time 900 \
+        --user-agent "$user_agent" --output "$file" --write-out '%{http_code}' "$mirror/$database.cvd")"
+    if [ "$status" = 403 ]; then
+        echo "fetch-live-databases: $mirror refuses Debar's own user agent ($user_agent) with 403, so debar update cannot fetch from the publisher's mirror either; this is a product problem, not a harness one" >&2
+        exit 1
+    fi
+    if [ "$status" != 200 ]; then
+        echo "fetch-live-databases: $mirror/$database.cvd answered $status" >&2
+        exit 1
+    fi
     header="$(head -c "$header_length" "$file" | tr -d '\0')"
     case "$header" in
         ClamAV-VDB:*) ;;
