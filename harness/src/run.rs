@@ -30,6 +30,7 @@ pub struct RunSettings {
     pub input: PathBuf,
     pub debar_command: DebarCommand,
     pub observer: Observer,
+    pub databases: Option<PathBuf>,
     pub matching: Matching,
     pub scan_options: ScanOptions,
     pub known_differences: KnownDifferences,
@@ -123,11 +124,17 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
         .map(read_manifest)
         .transpose()?;
     let inputs = Inputs::find(&settings.input).map_err(RunError::Inputs)?;
+    if let Some(given) = &settings.databases {
+        refuse_databases_where_the_setup_deletes(&settings.work_directory, given)?;
+    }
     let work = WorkDirectory::prepare(&settings.work_directory)?;
-    settings
-        .observer
-        .copy_databases(&work.databases)
-        .map_err(RunError::Observer)?;
+    match &settings.databases {
+        Some(given) => copy_database_files(given, &work.databases)?,
+        None => settings
+            .observer
+            .copy_databases(&work.databases)
+            .map_err(RunError::Observer)?,
+    }
     let reference_reports = settings
         .observer
         .observe(
@@ -204,6 +211,45 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
     outcome.built_inputs =
         built_for.map(|built_for| summarise_built_inputs(&built_for, &outcome.compared));
     Ok(outcome)
+}
+
+fn refuse_databases_where_the_setup_deletes(
+    work_directory: &Path,
+    given: &Path,
+) -> Result<(), RunError> {
+    if lies_where_the_work_directory_setup_deletes(work_directory, given) {
+        return Err(RunError::WorkDirectory {
+            path: given.to_owned(),
+            error: io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the given databases lie where the work directory's setup deletes",
+            ),
+        });
+    }
+    Ok(())
+}
+
+pub fn copy_database_files(given: &Path, destination: &Path) -> Result<(), RunError> {
+    let failed = |path: &Path| {
+        let path = path.to_owned();
+        move |error| RunError::WorkDirectory { path, error }
+    };
+    let mut copied_any = false;
+    for entry in fs::read_dir(given).map_err(failed(given))? {
+        let entry = entry.map_err(failed(given))?;
+        if entry.file_type().map_err(failed(&entry.path()))?.is_file() {
+            fs::copy(entry.path(), destination.join(entry.file_name()))
+                .map_err(failed(&entry.path()))?;
+            copied_any = true;
+        }
+    }
+    if !copied_any {
+        return Err(RunError::WorkDirectory {
+            path: given.to_owned(),
+            error: io::Error::new(io::ErrorKind::NotFound, "the folder holds no database file"),
+        });
+    }
+    Ok(())
 }
 
 pub fn measure_coverage(
@@ -326,7 +372,7 @@ impl ProofReference for ReferenceWithLimitsRaised<'_> {
     }
 
     fn context_bound_signatures(&self) -> Result<BTreeSet<String>, ObserverError> {
-        self.observer.context_bound_signatures()
+        self.observer.context_bound_signatures(self.databases)
     }
 
     fn extract_independently(

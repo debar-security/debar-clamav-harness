@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+destination="${1:?usage: fetch-live-databases DIRECTORY}"
+databases=(main daily bytecode)
+header_length=512
+harness="$(cd "$(dirname "$0")" && pwd)"
+tool_directory="$(mktemp -d)"
+trap 'rm -rf "$tool_directory"' EXIT
+
+if [ -e "$destination" ] && [ -n "$(ls -A "$destination")" ]; then
+    echo "fetch-live-databases: $destination is not empty; give a new or empty directory, so no database set is replaced" >&2
+    exit 1
+fi
+mkdir -p "$destination"
+python3 -m venv "$tool_directory/venv"
+"$tool_directory/venv/bin/pip" install --quiet --disable-pip-version-check --no-deps --require-hashes \
+    --requirement "$harness/cvdupdate-requirements.txt"
+
+cvdupdate="$tool_directory/venv/bin/cvdupdate"
+configuration="$tool_directory/configuration.json"
+"$cvdupdate" config set --config "$configuration" --dbdir "$destination" --logdir "$tool_directory/logs" >&2
+"$cvdupdate" update --config "$configuration" >&2
+
+versions=()
+for database in "${databases[@]}"; do
+    header="$(head -c "$header_length" "$destination/$database.cvd" | tr -d '\0')"
+    case "$header" in
+        ClamAV-VDB:*) ;;
+        *)
+            echo "fetch-live-databases: cvdupdate left no $database.cvd database in $destination" >&2
+            exit 1
+            ;;
+    esac
+    version="$(printf '%s' "$header" | cut -d: -f3)"
+    case "$version" in
+        '' | *[!0-9]*)
+            echo "fetch-live-databases: $database.cvd names no version" >&2
+            exit 1
+            ;;
+    esac
+    versions+=("$database $version")
+done
+
+joined="$(printf '%s, ' "${versions[@]}")"
+echo "${joined%, }"

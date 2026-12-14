@@ -169,13 +169,18 @@ impl Observer {
         )
     }
 
-    pub fn context_bound_signatures(&self) -> Result<BTreeSet<String>, ObserverError> {
+    pub fn context_bound_signatures(
+        &self,
+        databases: &Path,
+    ) -> Result<BTreeSet<String>, ObserverError> {
         let mut arguments = vec!["run".to_owned(), "--rm".to_owned()];
         arguments.extend(labels(&self.run_labels));
         arguments.extend(
             [
                 "--network",
                 "none",
+                "--volume",
+                &format!("{}:{DATABASE_MOUNT}:ro", databases.display()),
                 "--entrypoint",
                 CONTEXT_BOUND_SIGNATURES_IN_IMAGE,
                 &self.image,
