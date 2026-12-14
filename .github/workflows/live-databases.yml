@@ -29,6 +29,7 @@ jobs:
       debar-sha: ${{ steps.debar.outputs.sha }}
       database-versions: ${{ steps.fetch.outputs.versions }}
       failed-step: ${{ steps.failed.outputs.step }}
+      compared: ${{ steps.compare.outcome }}
     steps:
       - name: Check out the harness
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -150,6 +151,8 @@ jobs:
         run: |
           if [ "$JOB_RESULT" = success ] && [ -z "$DATABASE_VERSIONS" ]; then
             echo "Nothing was judged tonight; the issue stays as it is."
+          elif [ "$JOB_RESULT" = success ] && [ "$COMPARED" != success ]; then
+            echo "::warning::The comparison did not finish, so Debar was not judged; the issue stays as it is." | tee -a "$GITHUB_STEP_SUMMARY"
           elif [ "$JOB_RESULT" = success ]; then
             ./report-judgement --live-databases passed "$DEBAR_SHA" "$RUN_URL" "$DATABASE_VERSIONS" none
           elif [ -z "$FAILED_STEP" ]; then
@@ -164,6 +167,7 @@ jobs:
           DEBAR_SHA: ${{ needs.judge.outputs.debar-sha }}
           DATABASE_VERSIONS: ${{ needs.judge.outputs.database-versions }}
           FAILED_STEP: ${{ needs.judge.outputs.failed-step }}
+          COMPARED: ${{ needs.judge.outputs.compared }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       - name: Fail when the judgement did not pass
         run: test "$JOB_RESULT" = success
