@@ -155,7 +155,7 @@ jobs:
           elif [ -z "$FAILED_STEP" ]; then
             echo "::warning::The run failed or was cancelled before Debar was built, updated or compared, so Debar was not judged; the issue stays as it is." | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            ./report-judgement --live-databases failed "$DEBAR_SHA" "$RUN_URL" "$DATABASE_VERSIONS" "$FAILED_STEP"
+            ./report-judgement --live-databases failed "$DEBAR_SHA" "$RUN_URL" "${DATABASE_VERSIONS:-none fetched}" "$FAILED_STEP"
           fi
         env:
           GH_TOKEN: ${{ github.token }}
