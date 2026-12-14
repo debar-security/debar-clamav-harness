@@ -102,6 +102,7 @@ every_limit! {
     SpillSpace => "spill-space",
     ProgramWork => "program-work",
     ProgramState => "program-state",
+    ProgramBuffers => "program-buffers",
     HeldTypeFinds => "type-finds",
     TypeFindsLeftOut => "type-finds-left-out",
 }
