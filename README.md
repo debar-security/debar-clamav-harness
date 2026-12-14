@@ -424,13 +424,13 @@ Commits are signed off under the [Developer Certificate of Origin](https://devel
 
 **What.** Debar's own tests and every other judgement here use the pinned databases, so they cannot show what a database the publisher ships today does to Debar. `live-databases.yml` does, nightly at 04:47 UTC and on demand (`gh workflow run live-databases.yml -f debar-ref=<ref>`), for Debar's `main`.
 
-**Steps, each named in the issue when it fails.**
+**Steps.** A failing `build`, `update` or `compare` is named in the issue.
 
 1. `fetch`: `fetch-live-databases` installs the publisher's mirroring tool, cvdupdate, at the exact version and hashes `cvdupdate-requirements.txt` pins, and lets it fill a folder with today's `main`, `daily` and `bytecode` under its own identity, as an operator keeping a local mirror does; the script reads each version from the databases' headers. Raise the pin in that file by a change of its own.
 2. `build`: builds Debar.
 3. `update`: `debar update --from` the mirroring tool's folder, whole as the tool left it, verifies, compiles and publishes an image, as an operator's update does.
 4. `compare`: scans the fixtures (basic, scan-core, CPIO, RAR, and every kind raw-only) with the published image, and with the reference on the same fetched files (`harness run --databases`, given the folder's `.cvd` files), and judges the differences by the same known differences and additions as the comparison of Debar.
 
-**Where the result goes.** A run where every step passes opens nothing. A failure keeps one issue labelled `debar` open, titled "Debar fails on the databases the publisher ships now", naming the Debar commit, the database versions and the step that failed; later failures comment on it, and a passing run closes it. Debar mirrors it like any other `debar` issue.
+**Where the result goes.** A run where every step passes opens nothing. A run that judged nothing leaves the issue as it is and says so in a warning on the run: `fetch` failed, so there are no databases to judge Debar with, or the run failed or was cancelled before `build`, `update` or `compare` ran; the run itself still fails, apart from a failed `fetch`. A failure of `build`, `update` or `compare` keeps one issue labelled `debar` open, titled "Debar fails on the databases the publisher ships now", naming the Debar commit, the database versions and the step that failed; later failures comment on it, and a passing run closes it. Debar mirrors it like any other `debar` issue.
 
 **Not covered yet.** The inputs built from the signatures of the current databases (`builder/build-inputs.sh` unpacks the pinned databases only) and the clean-file corpus are not run against the current databases.
