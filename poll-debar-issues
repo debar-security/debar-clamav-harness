@@ -39,9 +39,12 @@ gh api --paginate "repos/$debar/issues?state=closed&since=$since&per_page=100" \
         | select(.pull_request == null and .state_reason == "completed" and .closed_at >= $since)
         | "\(.number) \(.closed_at) \((.body // "") | capture("<!-- comparison-issue: (?<url>[^ ]+) -->").url // "-")"' \
     | while read -r issue closed_at followed; do
-        if [ "$followed" != - ] && [ "$(gh api "${followed/https:\/\/github.com\//repos/}" --jq .state)" = closed ]; then
-            echo "$debar#$issue followed $followed, which closed, so there is nothing to judge"
-            continue
+        if [ "$followed" != - ]; then
+            followed_state="$(gh api "${followed/https:\/\/github.com\//repos/}" --jq .state)"
+            if [ "$followed_state" = closed ]; then
+                echo "$debar#$issue followed $followed, which closed, so there is nothing to judge"
+                continue
+            fi
         fi
         title="Judge the commit that closed $debar#$issue"
         if printf '%s\n' "$judged_titles" | grep -qxF "$title"; then
