@@ -35,14 +35,15 @@ closing_commit() {
 }
 
 gh api --paginate "repos/$debar/issues?state=closed&since=$since&per_page=100" \
-    | jq --slurp --raw-output --arg since "$since" 'add // [] | .[]
+    | jq --slurp --raw-output --arg since "$since" --arg harness "$harness" 'add // [] | .[]
         | select(.pull_request == null and .state_reason == "completed" and .closed_at >= $since)
-        | "\(.number) \(.closed_at) \((.body // "") | capture("<!-- comparison-issue: (?<url>[^ ]+) -->").url // "-")"' \
+        | "\(.number) \(.closed_at) \((.body // "") | [scan("<!-- comparison-issue: https://github\\.com/(?<repository>[^/ ]+/[^/ ]+)/issues/(?<number>[0-9]+) -->")
+            | select(.[0] == $harness) | .[1]] | first // "-")"' \
     | while read -r issue closed_at followed; do
         if [ "$followed" != - ]; then
-            followed_state="$(gh api "${followed/https:\/\/github.com\//repos/}" --jq .state)"
+            followed_state="$(gh api "repos/$harness/issues/$followed" --jq .state)"
             if [ "$followed_state" = closed ]; then
-                echo "$debar#$issue followed $followed, which closed, so there is nothing to judge"
+                echo "$debar#$issue followed $harness#$followed, which closed, so there is nothing to judge"
                 continue
             fi
         fi
