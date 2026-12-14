@@ -8,7 +8,10 @@ harness="$(cd "$(dirname "$0")" && pwd)"
 tool_directory="$(mktemp -d)"
 trap 'rm -rf "$tool_directory"' EXIT
 
-rm -rf "$destination"
+if [ -e "$destination" ] && [ -n "$(ls -A "$destination")" ]; then
+    echo "fetch-live-databases: $destination is not empty; give a new or empty directory, so no database set is replaced" >&2
+    exit 1
+fi
 mkdir -p "$destination"
 python3 -m venv "$tool_directory/venv"
 "$tool_directory/venv/bin/pip" install --quiet --disable-pip-version-check --no-deps --require-hashes \
