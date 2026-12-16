@@ -239,6 +239,9 @@ impl Bound {
             | Limit::ProgramBuffers
             | Limit::HeldTypeFinds
             | Limit::TypeFindsLeftOut
+            | Limit::RegeneratedReadingMemory
+            | Limit::SolidBlocksKept
+            | Limit::Picture
             | Limit::MissingVolume
             | Limit::AlternateDataStream
             | Limit::ServiceData
