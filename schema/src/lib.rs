@@ -91,6 +91,7 @@ every_limit! {
     SectionHashBytesPerObjectByte => "section-hash-bytes-per-object-byte",
     LargestHashedSection => "largest-hashed-section",
     IconGroupEntries => "icon-group-entries",
+    EmbeddedExecutableSize => "embedded-executable-size",
     RtfObjectDataDepth => "rtf-object-data-depth",
     RegularExpressionObjectSize => "regular-expression-object-size",
     RegularExpressionSteps => "regular-expression-steps",

@@ -258,6 +258,7 @@ impl Bound {
             | Limit::Recursion
             | Limit::VbaModuleSize
             | Limit::IconGroupEntries
+            | Limit::EmbeddedExecutableSize
             | Limit::EmailLineFolds
             | Limit::EmailHeaderBytes
             | Limit::EmailHeaders
