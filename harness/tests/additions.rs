@@ -1530,7 +1530,7 @@ fn the_committed_additions_admit_rar_archives_inside_executables_and_data_and_wh
         only_in_debar_at(&[7, 8], "CL_TYPE_TEXT_UTF16BE", RAR_TYPE),
     ];
     let not_listed = [
-        only_in_debar_at(&[10], RAR_TYPE, "CL_TYPE_ZIP"),
+        only_in_debar_at(&[10], RAR_TYPE, "CL_TYPE_PDF"),
         only_in_debar_at(&[11], "CL_TYPE_TEXT_ASCII", "CL_TYPE_BINARY_DATA"),
     ];
 
@@ -1547,4 +1547,145 @@ fn the_committed_additions_admit_rar_archives_inside_executables_and_data_and_wh
         not_listed.map(|difference| failing(difference, AdditionFailure::NotListed))
     );
     assert_eq!(judgement.additions.passing.len(), admitted.len());
+}
+
+const OBJECTS_THE_REFERENCE_DOES_NOT_SEARCH: [&str; 10] = [
+    "CL_TYPE_ZIP",
+    "CL_TYPE_GZ",
+    "CL_TYPE_POSIX_TAR",
+    "CL_TYPE_OLD_TAR",
+    "CL_TYPE_CPIO_OLD",
+    "CL_TYPE_OOXML_WORD",
+    "CL_TYPE_OOXML_PPT",
+    "CL_TYPE_OOXML_XL",
+    "CL_TYPE_OOXML_HWP",
+    "CL_TYPE_TNEF",
+];
+
+fn a_rar_archive_ending_a_zip_object_and_its_member() -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], RAR_TYPE, "CL_TYPE_ZIP"),
+        only_in_debar_at(&[7, 8], "CL_TYPE_TEXT_UTF16BE", RAR_TYPE),
+        detected_at(&[7, 8]),
+    ]
+}
+
+#[test]
+fn the_committed_additions_admit_a_rar_archive_ending_each_object_the_reference_does_not_search() {
+    let committed =
+        Additions::read(include_str!("../../debar-additions.jsonl").as_bytes()).unwrap();
+    let admitted: Vec<Difference> = OBJECTS_THE_REFERENCE_DOES_NOT_SEARCH
+        .iter()
+        .enumerate()
+        .map(|(position, container_type)| {
+            only_in_debar_at(
+                &[100 + u8::try_from(position).unwrap()],
+                RAR_TYPE,
+                container_type,
+            )
+        })
+        .collect();
+    let not_listed = [
+        only_in_debar_at(&[120], RAR_TYPE, "CL_TYPE_PDF"),
+        only_in_debar_at(&[121], RAR_TYPE, "CL_TYPE_MBR"),
+        only_in_debar_at(&[122], RAR_TYPE, "CL_TYPE_PART_ANY"),
+    ];
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &committed,
+        &Proofs::default(),
+        &inputs(&[1]),
+        admitted.iter().chain(&not_listed).cloned().collect(),
+    );
+
+    assert_eq!(
+        judgement.additions.failing,
+        not_listed.map(|difference| failing(difference, AdditionFailure::NotListed))
+    );
+    assert_eq!(judgement.additions.passing.len(), admitted.len());
+}
+
+#[test]
+fn a_file_in_a_rar_archive_ending_an_object_the_reference_does_not_search_passes_through_both_links_of_its_kind()
+ {
+    let committed =
+        Additions::read(include_str!("../../debar-additions.jsonl").as_bytes()).unwrap();
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &committed,
+        &proved_through(&[
+            (&[7], Extractor::RarEndingAnUnsearchedObject),
+            (&[7, 8], Extractor::Rar),
+        ]),
+        &inputs(&[1]),
+        a_rar_archive_ending_a_zip_object_and_its_member(),
+    );
+
+    assert!(!judgement.fails(), "{:?}", judgement.additions.failing);
+    assert_eq!(judgement.additions.passing.len(), 3);
+}
+
+#[test]
+fn a_rar_archive_ending_an_object_the_reference_does_not_search_is_verified_only_by_the_extractor_that_requires_its_end_block_to_end_the_object()
+ {
+    let committed =
+        Additions::read(include_str!("../../debar-additions.jsonl").as_bytes()).unwrap();
+
+    for extractor in [
+        Extractor::RarExtraContent,
+        Extractor::Rar,
+        Extractor::Zip,
+        Extractor::Zip64Entries,
+    ] {
+        let judgement = judge(
+            &KnownDifferences::default(),
+            &committed,
+            &proved_through(&[(&[7], extractor), (&[7, 8], Extractor::Rar)]),
+            &inputs(&[1]),
+            a_rar_archive_ending_a_zip_object_and_its_member(),
+        );
+
+        assert_eq!(
+            judgement.additions.failing,
+            [failing(
+                detected_at(&[7, 8]),
+                AdditionFailure::AdmittedCauseNotVerified {
+                    debar_path: ObjectPath(vec![sha(7)]),
+                    extractors: BTreeSet::from([extractor]),
+                }
+            )],
+            "{extractor:?}"
+        );
+    }
+}
+
+#[test]
+fn a_rar_archive_found_only_by_the_extractor_that_requires_its_end_block_to_end_the_object_is_not_verified_inside_an_executable()
+ {
+    let committed =
+        Additions::read(include_str!("../../debar-additions.jsonl").as_bytes()).unwrap();
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &committed,
+        &proved_through(&[
+            (&[7], Extractor::RarEndingAnUnsearchedObject),
+            (&[7, 8], Extractor::Rar),
+        ]),
+        &inputs(&[1]),
+        a_rar_archive_inside_an_executable_and_its_member(),
+    );
+
+    assert_eq!(
+        judgement.additions.failing,
+        [failing(
+            detected_at(&[7, 8]),
+            AdditionFailure::AdmittedCauseNotVerified {
+                debar_path: ObjectPath(vec![sha(7)]),
+                extractors: BTreeSet::from([Extractor::RarEndingAnUnsearchedObject]),
+            }
+        )]
+    );
 }

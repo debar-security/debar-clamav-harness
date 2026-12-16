@@ -4,6 +4,7 @@ pub mod console;
 pub mod coverage;
 pub mod debar_command;
 pub mod difference;
+pub mod expectations;
 pub mod inputs;
 pub mod matching;
 pub mod no_follow;

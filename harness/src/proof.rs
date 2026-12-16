@@ -58,12 +58,13 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Zip,
         Self::Zip64Entries,
         Self::PdfAttachments,
         Self::Rar,
         Self::RarExtraContent,
+        Self::RarEndingAnUnsearchedObject,
     ];
 
     #[must_use]
@@ -74,12 +75,16 @@ impl Extractor {
             Self::PdfAttachments => "pdf-attachments",
             Self::Rar => "rar",
             Self::RarExtraContent => "rar-extra-content",
+            Self::RarEndingAnUnsearchedObject => "rar-ending-an-unsearched-object",
         }
     }
 
     const fn finds_content_the_reference_never_reads(self) -> bool {
         match self {
-            Self::Zip64Entries | Self::PdfAttachments | Self::RarExtraContent => true,
+            Self::Zip64Entries
+            | Self::PdfAttachments
+            | Self::RarExtraContent
+            | Self::RarEndingAnUnsearchedObject => true,
             Self::Zip | Self::Rar => false,
         }
     }
@@ -133,6 +138,7 @@ pub enum Extractor {
     PdfAttachments,
     Rar,
     RarExtraContent,
+    RarEndingAnUnsearchedObject,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

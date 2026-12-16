@@ -52,6 +52,7 @@ pub enum AdmittedCause {
     PdfAttachment,
     UpxLzmaImage,
     RarExtraContent,
+    RarEndingAnUnsearchedObject,
 }
 
 struct VerifiedLink {
@@ -512,12 +513,12 @@ fn admitted_cause(
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, rar-extra-content and upx-lzma-image",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
             )
         }),
         _ => Err(malformed(
             line,
-            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, rar-extra-content or upx-lzma-image",
+            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
         )),
     }
 }
@@ -539,10 +540,11 @@ fn refuse_an_unverified_cause_naming_no_content(
 }
 
 impl AdmittedCause {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Zip64Entry,
         Self::PdfAttachment,
         Self::RarExtraContent,
+        Self::RarEndingAnUnsearchedObject,
         Self::UpxLzmaImage,
     ];
 
@@ -552,6 +554,7 @@ impl AdmittedCause {
             Self::Zip64Entry => "zip64-entry",
             Self::PdfAttachment => "pdf-attachment",
             Self::RarExtraContent => "rar-extra-content",
+            Self::RarEndingAnUnsearchedObject => "rar-ending-an-unsearched-object",
             Self::UpxLzmaImage => "upx-lzma-image",
         }
     }
@@ -567,6 +570,7 @@ impl AdmittedCause {
             Self::Zip64Entry => Some(Extractor::Zip64Entries),
             Self::PdfAttachment => Some(Extractor::PdfAttachments),
             Self::RarExtraContent => Some(Extractor::RarExtraContent),
+            Self::RarEndingAnUnsearchedObject => Some(Extractor::RarEndingAnUnsearchedObject),
             Self::UpxLzmaImage => None,
         }
     }
@@ -585,13 +589,25 @@ impl AdmittedCause {
     ) -> bool {
         match self {
             Self::RarExtraContent => its_container.is_some_and(|container| {
-                container.verified_cause == self
+                container
+                    .verified_cause
+                    .holds_rar_archives_found_beyond_the_reference()
                     && link.debar_path.0.split_last().map(|(_, path)| path)
                         == Some(container.debar_path.0.as_slice())
                     && link.extractors.contains(&Extractor::Rar)
             }),
-            Self::Zip64Entry | Self::PdfAttachment | Self::UpxLzmaImage => false,
+            Self::Zip64Entry
+            | Self::PdfAttachment
+            | Self::RarEndingAnUnsearchedObject
+            | Self::UpxLzmaImage => false,
         }
+    }
+
+    const fn holds_rar_archives_found_beyond_the_reference(self) -> bool {
+        matches!(
+            self,
+            Self::RarExtraContent | Self::RarEndingAnUnsearchedObject
+        )
     }
 }
 

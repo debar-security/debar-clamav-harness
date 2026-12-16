@@ -2224,3 +2224,105 @@ fn a_decision_never_passes_a_member_of_admitted_content_the_reference_reaches_el
         &judged_with_an_admission_and_a_decision(&request, proof)
     ));
 }
+
+const ZIP_ENDED_BY_A_RAR_ARCHIVE: &[u8] = b"PK a ZIP object ended by a RAR 1.5 to 4.x archive";
+const RAR4_ARCHIVE_ENDING_THE_ZIP: &[u8] =
+    b"Rar!\x1a\x07\x00 the archive whose end block ends the ZIP";
+
+fn the_differences_of_a_rar_archive_ending_a_zip_object() -> Vec<Difference> {
+    let object_only_in_debar =
+        |path: Vec<Sha256>, file_type: &str, container_type: &str| Difference {
+            input: content_of(ZIP_ENDED_BY_A_RAR_ARCHIVE),
+            kind: DifferenceKind::ObjectOnlyInDebar {
+                path: ObjectPath(path.clone()),
+                debar_path: ObjectPath(path),
+                file_type: Some(file_type.to_owned()),
+                container_type: Some(container_type.to_owned()),
+                detections: vec![],
+            },
+        };
+    let archive = content_of(RAR4_ARCHIVE_ENDING_THE_ZIP);
+    let file = content_of(STORED_FILE);
+    vec![
+        object_only_in_debar(vec![archive], "CL_TYPE_RAR", "CL_TYPE_ZIP"),
+        object_only_in_debar(vec![archive, file], "CL_TYPE_HTML", "CL_TYPE_RAR"),
+        Difference {
+            input: content_of(ZIP_ENDED_BY_A_RAR_ARCHIVE),
+            kind: DifferenceKind::DetectionOnlyInDebar {
+                path: ObjectPath(vec![archive, file]),
+                debar_path: ObjectPath(vec![archive, file]),
+                signature: "Html.Big".to_owned(),
+            },
+        },
+    ]
+}
+
+#[test]
+fn a_file_in_a_rar_archive_ending_an_object_the_reference_does_not_search_is_proved_link_by_link_by_the_rar_extractors()
+ {
+    let scratch = Scratch::new("rar-ending-a-zip");
+    let request = scratch.request(
+        ZIP_ENDED_BY_A_RAR_ARCHIVE,
+        &[RAR4_ARCHIVE_ENDING_THE_ZIP, STORED_FILE],
+        "Html.Big",
+    );
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            ZIP_ENDED_BY_A_RAR_ARCHIVE,
+            sees(
+                Verdict::NothingFound,
+                &[(ZIP_ENDED_BY_A_RAR_ARCHIVE, None, &[])],
+            ),
+        )
+        .scanning(
+            RAR4_ARCHIVE_ENDING_THE_ZIP,
+            sees(
+                Verdict::StrongIndicator,
+                &[
+                    (RAR4_ARCHIVE_ENDING_THE_ZIP, None, &[]),
+                    (STORED_FILE, Some(0), &["Html.Big"]),
+                ],
+            ),
+        )
+        .scanning(
+            STORED_FILE,
+            sees(
+                Verdict::StrongIndicator,
+                &[(STORED_FILE, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(
+            Extractor::RarEndingAnUnsearchedObject,
+            ZIP_ENDED_BY_A_RAR_ARCHIVE,
+            &[RAR4_ARCHIVE_ENDING_THE_ZIP],
+        )
+        .extracting_with(Extractor::Rar, RAR4_ARCHIVE_ENDING_THE_ZIP, &[STORED_FILE]);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert_eq!(
+        proof,
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(STORED_FILE),
+            scanned_in: content_of(STORED_FILE),
+            links: vec![
+                link(
+                    Extractor::RarEndingAnUnsearchedObject,
+                    &[RAR4_ARCHIVE_ENDING_THE_ZIP]
+                ),
+                link(Extractor::Rar, &[RAR4_ARCHIVE_ENDING_THE_ZIP, STORED_FILE]),
+            ],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+    let differences = the_differences_of_a_rar_archive_ending_a_zip_object();
+    let proofs: Proofs = [(request.detection.clone(), proof)].into_iter().collect();
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &Additions::read(include_str!("../../debar-additions.jsonl").as_bytes()).unwrap(),
+        &proofs,
+        &BTreeSet::from([content_of(ZIP_ENDED_BY_A_RAR_ARCHIVE)]),
+        differences,
+    );
+    assert!(!judgement.fails(), "{:?}", judgement.additions.failing);
+}

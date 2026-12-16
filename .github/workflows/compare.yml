@@ -77,8 +77,10 @@ on:
           by spaces: basic (the harness's own fixtures), scan-core (binary data, compiled Python,
           AI models, ignored kinds, objects at offsets and handler-type rescans), containers
           (archives, documents and executables), cpio (CPIO archives of every variant, with
-          damaged headers, nested archives and large entries) and rar (stored RAR 1.5-4 and RAR 5
-          archives: names, comments, encryption, compression, damage and a lone first volume).
+          damaged headers, nested archives and large entries), rar (stored RAR 1.5-4 and RAR 5
+          archives: names, comments, encryption, compression, damage and a lone first volume) and
+          rar-carriers (a RAR 1.5-4 or RAR 5 archive ending a ZIP, gzip, tar, old CPIO, Office Open
+          XML, Hangul or TNEF object, and the look-alikes that no archive ends).
         required: false
         type: string
         default: basic
@@ -102,6 +104,15 @@ on:
           an admitted kind that no independent extractor can check. Without one, every object only
           Debar reached fails, and so does every detection only Debar makes that the reference does
           not make in its own run over the whole input.
+        required: false
+        type: string
+        default: ""
+      expectations:
+        description: >-
+          The expectations Debar is held to besides the known differences and additions, paths in
+          the harness repository separated by spaces, as harness run --expectations takes them: an
+          archive and its files Debar must report on an input, and inputs on which it must claim
+          no object the reference did not reach.
         required: false
         type: string
         default: ""
@@ -148,7 +159,7 @@ jobs:
           for set in $FIXTURE_SETS; do
             case "$set" in
               basic) harness/fixtures/build fixtures ;;
-              scan-core | containers | cpio | rar) "harness/fixtures/build-$set" fixtures ;;
+              scan-core | containers | cpio | rar | rar-carriers) "harness/fixtures/build-$set" fixtures ;;
               *) echo "unknown fixture set $set" >&2; exit 2 ;;
             esac
           done
@@ -172,6 +183,9 @@ jobs:
           if [ -n "$ADDITIONS" ]; then
             set -- "$@" --additions "harness/$ADDITIONS"
           fi
+          for expectations in $EXPECTATIONS; do
+            set -- "$@" --expectations "harness/$expectations"
+          done
           harness/run-harness run "$@" \
             --debar-command "$DEBAR_COMMAND" \
             --known-differences "harness/$KNOWN_DIFFERENCES" \
@@ -183,6 +197,7 @@ jobs:
           BUILT_TARGET: ${{ inputs.built-target }}
           KNOWN_DIFFERENCES: ${{ inputs.known-differences }}
           ADDITIONS: ${{ inputs.additions }}
+          EXPECTATIONS: ${{ inputs.expectations }}
           MATCHING: ${{ inputs.matching }}
           SCAN_OPTIONS: ${{ inputs.scan-options }}
           DEBAR_COMMAND: ${{ inputs.debar-command }}

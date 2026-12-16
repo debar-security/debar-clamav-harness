@@ -8,6 +8,8 @@ on:
       - .github/workflows/compare.yml
       - .github/workflows/compare-debar.yml
       - "*known-differences*.jsonl"
+      - "debar-expected-*.jsonl"
+      - "debar-refused-*.jsonl"
       - debar-additions.jsonl
       - fixtures/**
       - builder/**
@@ -163,6 +165,15 @@ jobs:
             known-differences: debar-known-differences-rar.jsonl
             fixture-sets: rar
             matching: first
+          - name: the RAR archives ending the objects the reference does not search, with the extra content no comparison has proved yet
+            known-differences: debar-known-differences-rar-carriers.jsonl
+            fixture-sets: rar-carriers
+            debar-options: --unproved-extra-content
+            expectations: debar-expected-rar-carrier-extra-content.jsonl debar-refused-rar-carrier-claims.jsonl
+          - name: the RAR archives ending the objects the reference does not search, in a normal scan
+            known-differences: debar-known-differences-rar-carriers.jsonl
+            fixture-sets: rar-carriers
+            expectations: debar-refused-rar-carrier-claims.jsonl
           - name: every fixture, raw-only
             known-differences: debar-known-differences-scan-core.jsonl
             fixture-sets: basic scan-core containers
@@ -216,6 +227,7 @@ jobs:
       logical-sample: ${{ matrix.logical-sample || '0' }}
       matching: ${{ matrix.matching || 'every' }}
       fixture-sets: ${{ matrix.fixture-sets || 'basic' }}
+      expectations: ${{ matrix.expectations || '' }}
       scan-options: ${{ matrix.scan-options || '' }}
       build-command: ./in-toolchain cargo build --release --locked --bin debar --bin debar-compiler
       debar-command: >-
@@ -224,7 +236,7 @@ jobs:
         && mkdir -p "$HARNESS_OBJECTS"
         && debar/target/release/debar comparison-report --image debar.image --objects "$HARNESS_OBJECTS"
         --certificate-validity-time "$HARNESS_STARTED_AT"
-        $( [ "$HARNESS_MATCHING" = every ] && echo --every-match ) $HARNESS_SCAN_OPTIONS
+        $( [ "$HARNESS_MATCHING" = every ] && echo --every-match ) ${{ matrix.debar-options }} $HARNESS_SCAN_OPTIONS
         "$HARNESS_INPUT" "$HARNESS_REPORT"
 
   report:

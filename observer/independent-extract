@@ -454,6 +454,85 @@ is_an_archive_past_the_reference_s_marker_search() {
     ! holds_the_reference_s_marker_before "$1" "$2" "$3"
 }
 
+rar4_end_block_shortest_length=7
+rar4_end_block_longest_length=20
+rar4_end_block_type=7b
+
+copy_bytes_within_the_bound() {
+    (
+        bound_each_file_written
+        tail -c +$(($2 + 1)) -- "$1" | head -c "$3" > "$4"
+    ) 2> /dev/null || return 1
+    [ "$(wc -c < "$4" | tr -d ' ')" = "$3" ]
+}
+
+keep_the_archive_ending_the_object() {
+    if [ "$4" -gt $((largest_extracted_file_kib * 1024)) ]; then
+        ending_stopped=yes
+        return 0
+    fi
+    if ! copy_bytes_within_the_bound "$1" "$2" "$4" "$5"; then
+        rm -f -- "$5" || exit 1
+        ending_stopped=yes
+        return 0
+    fi
+    if [ "$3" = Rar ]; then
+        ends_with_a_whole_rar4_end_block_that_seven_zip_walks_to "$5" "$6" || rm -f -- "$5" || exit 1
+    fi
+    [ "$ending_stopped" = no ] || rm -f -- "$5" || exit 1
+}
+
+is_an_archive_ending_the_object() {
+    is_a_byte_count "$2" && [ "$2" -gt 0 ] || return 1
+    is_a_byte_count "$4" && [ "$4" -gt 0 ] || return 1
+    case "$5" in "" | 0) ;; *) return 1 ;; esac
+    [ $(($2 + $4)) -eq "$(wc -c < "$1" | tr -d ' ')" ] || return 1
+    [ "$(head -c 4 -- "$1")" != 'Rar!' ] || return 1
+    case "$3" in
+        Rar) starts_with "$1" "$2" 526172211a0700 ;;
+        Rar5) starts_with "$1" "$2" 526172211a070100 ;;
+        *) return 1 ;;
+    esac
+}
+
+is_a_rar4_end_block_at() {
+    [ "$2" -gt 0 ] || return 1
+    [ "$(bytes_at "$1" $(($2 + 2)) 1)" = "$rar4_end_block_type" ] || return 1
+    [ "$(unsigned_at "$1" $(($2 + 5)) 2)" = "$3" ] || return 1
+    copy_bytes_within_the_bound "$1" $(($2 + 2)) $(($3 - 2)) "$4/end-block-after-its-checksum" || { ending_stopped=yes; return 1; }
+    end_block_checksum="$(7z h -scrcCRC32 -ba -- "$4/end-block-after-its-checksum" < /dev/null 2> /dev/null | awk 'NR == 1 { print $1 }')"
+    [ "$(printf '%04X' "$(unsigned_at "$1" "$2" 2)")" = "$(printf '%s' "$end_block_checksum" | tail -c 4)" ]
+}
+
+seven_zip_walks_a_rar4_archive_to_where_its_end_block_starts() {
+    copy_bytes_within_the_bound "$1" 0 "$2" "$3/archive-before-its-end-block" || { ending_stopped=yes; return 1; }
+    walk="$(rar_listing "$3/archive-before-its-end-block" Rar "$3/walk-errors")"
+    walk_status=$?
+    if stopped_by_a_limit "$walk_status"; then
+        ending_stopped=yes
+        return 1
+    fi
+    [ "$walk_status" -eq 0 ] || return 1
+    rar_listing_shows_only_a_missing_next_volume_or_data_after_the_archive 0 "$walk" "$3/walk-errors" Rar no || return 1
+    [ -z "$(archive_property "$walk" Offset)" ] || return 1
+    [ -z "$(archive_property "$walk" 'Tail Size')" ] || return 1
+    [ "$(archive_property "$walk" 'Physical Size')" = "$2" ]
+}
+
+ends_with_a_whole_rar4_end_block_that_seven_zip_walks_to() {
+    archive_length="$(wc -c < "$1" | tr -d ' ')"
+    end_block_length=$rar4_end_block_shortest_length
+    while [ "$end_block_length" -le "$rar4_end_block_longest_length" ] && [ "$ending_stopped" = no ]; do
+        end_block_start=$((archive_length - end_block_length))
+        if is_a_rar4_end_block_at "$1" "$end_block_start" "$end_block_length" "$2" &&
+            seven_zip_walks_a_rar4_archive_to_where_its_end_block_starts "$1" "$end_block_start" "$2"; then
+            return 0
+        fi
+        end_block_length=$((end_block_length + 1))
+    done
+    return 1
+}
+
 is_a_rar5_archive_followed_by_other_bytes() {
     is_a_rar5_archive_inside_a_file_the_reference_does_not_search "$1" "$2" "$3" "$4" || return 1
     is_a_byte_count "$5" && [ "$5" -gt 0 ] || return 1
@@ -555,28 +634,39 @@ extract_rar_format() {
         tail -c +$((offset + 1)) -- "$container" | head -c "$physical_size" > "$private/rar-extra-content/$format-archive" || exit 1
         [ "$(wc -c < "$private/rar-extra-content/$format-archive" | tr -d ' ')" = "$physical_size" ] || exit 1
     fi
+    if [ "$listing_status" -eq 0 ] && [ "$data_after_the_archive" = no ] &&
+        is_an_archive_ending_the_object "$container" "$offset" "$type" "$physical_size" "$(archive_property "$listing" 'Tail Size')"; then
+        keep_the_archive_ending_the_object "$container" "$offset" "$type" "$physical_size" \
+            "$private/rar-ending-an-unsearched-object/$format-archive" "$private"
+    fi
 }
 
 extract_rar() {
-    mkdir -p "$2/rar" "$2/rar-extra-content" || exit 1
+    mkdir -p "$2/rar" "$2/rar-extra-content" "$2/rar-ending-an-unsearched-object" || exit 1
     rar_private="$(realpath -e -- "$(mktemp -d)")" || exit 1
     ln -s -- "$(realpath -e -- "$1")" "$rar_private/$rar_archive_name" || exit 1
-    mkdir "$rar_private/rar" "$rar_private/rar-extra-content" || exit 1
+    mkdir "$rar_private/rar" "$rar_private/rar-extra-content" "$rar_private/rar-ending-an-unsearched-object" || exit 1
     : > "$rar_private/rar.failed" || exit 1
     rar_opened=no
     rar_stopped=no
+    ending_stopped=no
     extract_rar_format "$1" "$rar_private" rar Rar
     extract_rar_format "$1" "$rar_private" rar5 Rar5
     if [ "$rar_stopped" = yes ]; then
         : > "$2/rar.stopped" || exit 1
     fi
+    if [ "$ending_stopped" = yes ]; then
+        : > "$2/rar-ending-an-unsearched-object.stopped" || exit 1
+    fi
     if [ "$rar_opened" = yes ]; then
-        rmdir -- "$2/rar" "$2/rar-extra-content" || exit 1
+        rmdir -- "$2/rar" "$2/rar-extra-content" "$2/rar-ending-an-unsearched-object" || exit 1
         mv -- "$rar_private/rar" "$2/rar" || exit 1
         mv -- "$rar_private/rar-extra-content" "$2/rar-extra-content" || exit 1
+        mv -- "$rar_private/rar-ending-an-unsearched-object" "$2/rar-ending-an-unsearched-object" || exit 1
         mv -- "$rar_private/rar.failed" "$2/rar.failed" || exit 1
         : > "$2/rar.opened" || exit 1
         : > "$2/rar-extra-content.opened" || exit 1
+        : > "$2/rar-ending-an-unsearched-object.opened" || exit 1
     fi
     rm -rf -- "$rar_private"
 }

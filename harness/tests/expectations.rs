@@ -1,0 +1,235 @@
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeSet;
+
+use harness::difference::{Difference, DifferenceKind, ObjectPath};
+use harness::expectations::{Expectations, Unmet};
+use harness_report::Sha256;
+
+fn sha(fill: u8) -> Sha256 {
+    Sha256::from_digest([fill; 32])
+}
+
+fn hex(fill: u8) -> String {
+    format!("{fill:02x}").repeat(32)
+}
+
+fn inputs(fills: &[u8]) -> BTreeSet<Sha256> {
+    fills.iter().map(|fill| sha(*fill)).collect()
+}
+
+fn expectations(lines: &[String]) -> Expectations {
+    Expectations::read(lines.join("\n").as_bytes()).unwrap()
+}
+
+fn required(input: u8, archive: u8, files: &[u8]) -> String {
+    let files: Vec<String> = files
+        .iter()
+        .map(|file| format!("\"{}\"", hex(*file)))
+        .collect();
+    format!(
+        r#"{{"kind":"extra_content_required","input":"{}","archive":"{}","files":[{}]}}"#,
+        hex(input),
+        hex(archive),
+        files.join(",")
+    )
+}
+
+fn refused(input: u8) -> String {
+    format!(
+        r#"{{"kind":"extra_content_refused","input":"{}"}}"#,
+        hex(input)
+    )
+}
+
+fn object_only_in_debar(input: u8, path: &[u8]) -> Difference {
+    let path = ObjectPath(path.iter().map(|object| sha(*object)).collect());
+    Difference {
+        input: sha(input),
+        kind: DifferenceKind::ObjectOnlyInDebar {
+            path: path.clone(),
+            debar_path: path,
+            file_type: Some("CL_TYPE_RAR".to_owned()),
+            container_type: Some("CL_TYPE_ZIP".to_owned()),
+            detections: vec![],
+        },
+    }
+}
+
+fn a_carrier_with_its_archive_and_files(input: u8) -> Vec<Difference> {
+    vec![
+        object_only_in_debar(input, &[7]),
+        object_only_in_debar(input, &[7, 8]),
+        object_only_in_debar(input, &[7, 9]),
+    ]
+}
+
+#[test]
+fn an_archive_and_its_files_debar_reports_meet_what_is_required() {
+    let expected = expectations(&[required(1, 7, &[8, 9])]);
+
+    assert_eq!(
+        expected.check(&inputs(&[1]), &a_carrier_with_its_archive_and_files(1)),
+        vec![]
+    );
+}
+
+#[test]
+fn a_report_without_the_archive_fails_even_when_nothing_else_differs() {
+    let expected = expectations(&[required(1, 7, &[8, 9])]);
+
+    assert_eq!(
+        expected.check(&inputs(&[1]), &[]),
+        vec![
+            Unmet::ArchiveNotReported {
+                input: sha(1),
+                archive: sha(7)
+            },
+            Unmet::FileNotReported {
+                input: sha(1),
+                archive: sha(7),
+                file: sha(8)
+            },
+            Unmet::FileNotReported {
+                input: sha(1),
+                archive: sha(7),
+                file: sha(9)
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_report_missing_one_file_of_the_archive_fails_for_that_file_alone() {
+    let expected = expectations(&[required(1, 7, &[8, 9])]);
+    let mut reported = a_carrier_with_its_archive_and_files(1);
+    reported.pop();
+
+    assert_eq!(
+        expected.check(&inputs(&[1]), &reported),
+        vec![Unmet::FileNotReported {
+            input: sha(1),
+            archive: sha(7),
+            file: sha(9)
+        }]
+    );
+}
+
+#[test]
+fn an_object_reported_at_another_path_or_for_another_input_does_not_meet_what_is_required() {
+    let expected = expectations(&[required(1, 7, &[8])]);
+    let reported = vec![
+        object_only_in_debar(1, &[8]),
+        object_only_in_debar(1, &[8, 7]),
+        object_only_in_debar(2, &[7]),
+        object_only_in_debar(2, &[7, 8]),
+    ];
+
+    assert_eq!(
+        expected.check(&inputs(&[1, 2]), &reported),
+        vec![
+            Unmet::ArchiveNotReported {
+                input: sha(1),
+                archive: sha(7)
+            },
+            Unmet::FileNotReported {
+                input: sha(1),
+                archive: sha(7),
+                file: sha(8)
+            },
+        ]
+    );
+}
+
+#[test]
+fn an_input_the_run_did_not_compare_fails_what_is_required_of_it() {
+    let expected = expectations(&[required(1, 7, &[8]), refused(2)]);
+
+    assert_eq!(
+        expected.check(&inputs(&[]), &[]),
+        vec![
+            Unmet::InputNotCompared { input: sha(1) },
+            Unmet::InputNotCompared { input: sha(2) },
+        ]
+    );
+}
+
+#[test]
+fn an_object_claimed_on_a_refused_input_fails_whatever_it_is_or_how_it_is_admitted() {
+    let expected = expectations(&[refused(3)]);
+    let reported = vec![
+        object_only_in_debar(3, &[7]),
+        object_only_in_debar(3, &[7, 8]),
+        object_only_in_debar(4, &[7]),
+    ];
+
+    assert_eq!(
+        expected.check(&inputs(&[3, 4]), &reported),
+        vec![
+            Unmet::ClaimedOnARefusedInput {
+                input: sha(3),
+                debar_path: ObjectPath(vec![sha(7)])
+            },
+            Unmet::ClaimedOnARefusedInput {
+                input: sha(3),
+                debar_path: ObjectPath(vec![sha(7), sha(8)])
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_refused_input_on_which_debar_claims_nothing_meets_what_is_expected_of_it() {
+    let expected = expectations(&[refused(3)]);
+    let reported = vec![Difference {
+        input: sha(3),
+        kind: DifferenceKind::DetectionOnlyInReference {
+            path: ObjectPath(vec![]),
+            signature: "Win.Test.Example-1".to_owned(),
+        },
+    }];
+
+    assert_eq!(expected.check(&inputs(&[3]), &reported), vec![]);
+}
+
+#[test]
+fn lines_are_read_from_several_lists_and_a_line_that_is_not_an_expectation_is_refused() {
+    let first = expectations(&[required(1, 7, &[8])]);
+    let second = expectations(&[refused(2)]);
+
+    let both = first.and(second);
+
+    assert_eq!(both.check(&inputs(&[1, 2]), &[]).len(), 2);
+    for line in [
+        r#"{"kind":"extra_content_required","input":"nothex","archive":"x","files":[]}"#,
+        r#"{"kind":"extra_content_unknown","input":"x"}"#,
+        r#"{"input":"x"}"#,
+        r"not json",
+    ] {
+        assert!(Expectations::read(line.as_bytes()).is_err(), "{line}");
+    }
+}
+
+#[test]
+fn the_committed_expectations_require_each_input_the_carrier_ratchet_pins_and_refuse_the_rest() {
+    let required = Expectations::read(
+        include_str!("../../debar-expected-rar-carrier-extra-content.jsonl").as_bytes(),
+    )
+    .unwrap();
+    let refused =
+        Expectations::read(include_str!("../../debar-refused-rar-carrier-claims.jsonl").as_bytes())
+            .unwrap();
+    let pinned: BTreeSet<String> = include_str!("../../debar-known-differences-rar-carriers.jsonl")
+        .lines()
+        .map(|line| {
+            let line: serde_json::Value = serde_json::from_str(line).unwrap();
+            line["input"].as_str().unwrap().to_owned()
+        })
+        .collect();
+
+    assert_eq!(required.required_inputs(), pinned);
+    assert!(refused.refused_inputs().is_disjoint(&pinned));
+    assert!(required.refused_inputs().is_empty());
+    assert!(refused.required_inputs().is_empty());
+    assert_eq!(refused.refused_inputs().len(), 12);
+}
