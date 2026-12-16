@@ -1,0 +1,82 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+harness="$(cd "$(dirname "$0")/.." && pwd)"
+mkdir -p "$destination"
+cp "$harness"/fixtures/upx/*.exe "$destination/"
+
+pinned_argument() {
+    value="$(sed -n "s/^ARG $1=//p" "$harness/observer/Dockerfile")"
+    if [ -z "$value" ]; then
+        echo "observer/Dockerfile pins no $1" >&2
+        exit 1
+    fi
+    printf '%s\n' "$value"
+}
+
+clamav_version="$(pinned_argument CLAMAV_VERSION)"
+clamav_source_sha256="$(pinned_argument CLAMAV_SOURCE_SHA256)"
+download="$(mktemp -d)"
+trap 'rm -rf "$download"' EXIT
+curl --fail --location --silent --show-error --retry 3 --output "$download/clamav.tar.gz" \
+    "https://github.com/Cisco-Talos/clamav/releases/download/clamav-${clamav_version}/clamav-${clamav_version}.tar.gz"
+
+python3 -I - "$download/clamav.tar.gz" "$clamav_version" "$clamav_source_sha256" "$destination" <<'PYTHON'
+import hashlib
+import sys
+import tarfile
+
+source_tarball, clamav_version, source_sha256, destination = sys.argv[1:]
+
+SAMPLE_DIRECTORY = f"clamav-{clamav_version}/unit_tests/input/clamav_hdb_scanfiles"
+SAMPLE_KEY = (
+    b"bhcftqarohcdiayfohalohkgmoefxrrg"
+    b"fnczssgybajvkzjaahpfrlqsratkhhfv"
+    b"pxytculmwgmtyzujlbjlgrhtwxhzpjaz"
+    b"libbwepffyjyfkjwzyofgpopoueurinp"
+    b"dujkphxwhnaxfkaiwrpzdqsnwughtejr"
+)
+SAMPLE_SHA256_BY_PACKER = {
+    "upx": "d1973ca87229f403ef214905c4a9c2f2a4cca73e1b5b0217eb3f7595e706e16f",
+    "upack": "80a03f1b06996e084f54e6218019e1f0e2c3e789c72a9264145c8e0602c84702",
+    "fsg": "13f8764444fb9a0ffc9bfe2120e1ad163779846b747163bf14b71519504cb9ae",
+    "mew": "bfe7eeb1939e8bc16f90cb5d921437056e0e456a00a8ea3b31bd9754f6c89885",
+    "petite": "f4091b710d78322370e849381cddedc878bbe580563d993f4195b2bcb1ffc5b8",
+    "pespin": "1dba66766f99bbd55c28113775a54a9cc22d93735494be96237a4081be89e82b",
+    "yc": "4ebe56972199136a749eca73eb221272cabf725436d6b939b8c1182383c562a9",
+    "wwpack": "f8a027d8f09a8943c32e0cdee35fe0d4ce77da174c7773cafde752397d4a75f4",
+    "aspack": "fa2901d4e97497165ce275bd8a9e94fe5266ea7a0795d96e0e439da0c7645c36",
+}
+
+
+def sha256_of_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        for block in iter(lambda: file.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def decoded(encoded):
+    return bytes(byte ^ SAMPLE_KEY[index % len(SAMPLE_KEY)] for index, byte in enumerate(encoded))
+
+
+def encoded_sample(source, packer):
+    member = source.extractfile(f"{SAMPLE_DIRECTORY}/clam-{packer}.exe.xor")
+    if member is None:
+        sys.exit(f"the ClamAV {clamav_version} source holds no regular file for the {packer} sample")
+    return member.read()
+
+
+if sha256_of_file(source_tarball) != source_sha256:
+    sys.exit(f"the ClamAV {clamav_version} source does not have its pinned SHA-256 {source_sha256}")
+
+with tarfile.open(source_tarball, "r:gz") as source:
+    for packer, pinned_sha256 in SAMPLE_SHA256_BY_PACKER.items():
+        sample = decoded(encoded_sample(source, packer))
+        if hashlib.sha256(sample).hexdigest() != pinned_sha256:
+            sys.exit(f"the decoded {packer} sample does not have its pinned SHA-256 {pinned_sha256}")
+        with open(f"{destination}/clam-{packer}.exe", "wb") as file:
+            file.write(sample)
+PYTHON
