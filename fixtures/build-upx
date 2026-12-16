@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+cp "$(dirname "$0")"/upx/*.exe "$destination/"

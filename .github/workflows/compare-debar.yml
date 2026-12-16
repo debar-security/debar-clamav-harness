@@ -158,6 +158,13 @@ jobs:
             known-differences: debar-known-differences-cpio.jsonl
             fixture-sets: cpio
             matching: first
+          - name: the UPX fixtures
+            known-differences: debar-known-differences-upx.jsonl
+            fixture-sets: upx
+          - name: the UPX fixtures, without every match
+            known-differences: debar-known-differences-upx.jsonl
+            fixture-sets: upx
+            matching: first
           - name: the RAR fixtures
             known-differences: debar-known-differences-rar.jsonl
             fixture-sets: rar

@@ -78,9 +78,10 @@ on:
           AI models, ignored kinds, objects at offsets and handler-type rescans), containers
           (archives, documents and executables), cpio (CPIO archives of every variant, with
           damaged headers, nested archives and large entries), rar (stored RAR 1.5-4 and RAR 5
-          archives: names, comments, encryption, compression, damage and a lone first volume) and
+          archives: names, comments, encryption, compression, damage and a lone first volume),
           rar-carriers (a RAR 1.5-4 or RAR 5 archive ending a ZIP, gzip, tar, old CPIO, Office Open
-          XML, Hangul or TNEF object, and the look-alikes that no archive ends).
+          XML, Hangul or TNEF object, and the look-alikes that no archive ends) and upx (UPX-packed
+          Windows executables).
         required: false
         type: string
         default: basic
@@ -159,7 +160,7 @@ jobs:
           for set in $FIXTURE_SETS; do
             case "$set" in
               basic) harness/fixtures/build fixtures ;;
-              scan-core | containers | cpio | rar | rar-carriers) "harness/fixtures/build-$set" fixtures ;;
+              scan-core | containers | cpio | rar | rar-carriers | upx) "harness/fixtures/build-$set" fixtures ;;
               *) echo "unknown fixture set $set" >&2; exit 2 ;;
             esac
           done
