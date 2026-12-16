@@ -606,6 +606,68 @@ jobs:
           done
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Find a RAR archive only where its end block ends a ZIP, gzip, tar, old CPIO, Office Open XML, Hangul or TNEF object, and its files
+        run: |
+          mkdir -p "$RUNNER_TEMP/carrier-input" "$RUNNER_TEMP/carrier-extracted" "$RUNNER_TEMP/carrier-archives" "$RUNNER_TEMP/carrier-archives-extracted"
+          chmod 777 "$RUNNER_TEMP/carrier-input" "$RUNNER_TEMP/carrier-extracted" "$RUNNER_TEMP/carrier-archives" "$RUNNER_TEMP/carrier-archives-extracted"
+          fixtures/build-rar-carriers "$RUNNER_TEMP/carrier-input"
+          set --
+          for input in "$RUNNER_TEMP"/carrier-input/*; do
+            name="$(basename "$input")"
+            set -- "$@" "/input/$name" "/extracted/$name"
+          done
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/carrier-input:/input:ro" \
+            --volume "$RUNNER_TEMP/carrier-extracted:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
+          extracted="$RUNNER_TEMP/carrier-extracted"
+          ending() { find "$extracted/$1/rar-ending-an-unsearched-object" -type f | sort; }
+          set --
+          for name in $(cd "$RUNNER_TEMP/carrier-input" && ls); do
+            test -f "$extracted/$name/extraction.finished"
+            case "$name" in
+              *-ending-with-rar4.* | *-ending-with-rar4-end-block-of-20-bytes.*) marker=526172211a0700 ;;
+              *-ending-with-rar5.*) marker=526172211a070100 ;;
+              *)
+                test -z "$(ending "$name")"
+                continue
+                ;;
+            esac
+            archive="$(ending "$name")"
+            test -f "$archive"
+            test "$(printf '%s\n' "$archive" | wc -l)" = 1
+            test "$(head -c "$((${#marker} / 2))" "$archive" | od --address-radix=n --format=x1 | tr -d ' \n')" = "$marker"
+            size="$(wc -c < "$archive" | tr -d ' ')"
+            test "$(tail -c "$size" "$RUNNER_TEMP/carrier-input/$name" | sha256sum)" = "$(sha256sum < "$archive")"
+            cp "$archive" "$RUNNER_TEMP/carrier-archives/$name"
+            set -- "$@" "/input/$name" "/extracted/$name"
+          done
+          test "$#" = 60
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/carrier-archives:/input:ro" \
+            --volume "$RUNNER_TEMP/carrier-archives-extracted:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
+          for name in $(cd "$RUNNER_TEMP/carrier-archives" && ls); do
+            files="$RUNNER_TEMP/carrier-archives-extracted/$name"
+            test -f "$files/rar.opened"
+            test ! -e "$files/rar.stopped"
+            test ! -s "$files/rar.failed"
+            test "$(find "$files/rar" -type f | wc -l)" = 2
+          done
+          for look_alike in zip-ending-with-rar4-without-an-end-block.zip zip-ending-with-rar4-end-block-of-21-bytes.zip \
+            tar-ending-with-rar4-without-an-end-block.tar tar-ending-with-rar4-end-block-of-21-bytes.tar \
+            zip-ending-with-rar5-end-block-then-bytes.zip tar-ending-with-rar5-end-block-then-bytes.tar \
+            zip-holding-a-stored-rar5.zip; do
+            test -f "$extracted/$look_alike/rar.opened"
+            test -z "$(ending "$look_alike")"
+          done
+          for refused in zip-ending-with-rar4-end-block-then-bytes.zip tar-ending-with-rar4-end-block-then-bytes.tar \
+            zip-ending-with-rar5-without-an-end-block.zip tar-ending-with-rar5-without-an-end-block.tar zip-holding-a-stored-rar4.zip; do
+            test -f "$extracted/$refused/rar.stopped"
+            test -z "$(ending "$refused")"
+          done
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
       - name: Find the entries after a split file only where the run's size limit refuses that file, in a volume missing its next one
         run: |
           mkdir -p "$RUNNER_TEMP/size-input"

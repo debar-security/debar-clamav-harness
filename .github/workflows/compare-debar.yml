@@ -163,6 +163,10 @@ jobs:
             known-differences: debar-known-differences-rar.jsonl
             fixture-sets: rar
             matching: first
+          - name: the RAR archives ending the objects the reference does not search, with the extra content no comparison has proved yet
+            known-differences: debar-known-differences-rar-carriers.jsonl
+            fixture-sets: rar-carriers
+            debar-options: --unproved-extra-content
           - name: every fixture, raw-only
             known-differences: debar-known-differences-scan-core.jsonl
             fixture-sets: basic scan-core containers
@@ -224,7 +228,7 @@ jobs:
         && mkdir -p "$HARNESS_OBJECTS"
         && debar/target/release/debar comparison-report --image debar.image --objects "$HARNESS_OBJECTS"
         --certificate-validity-time "$HARNESS_STARTED_AT"
-        $( [ "$HARNESS_MATCHING" = every ] && echo --every-match ) $HARNESS_SCAN_OPTIONS
+        $( [ "$HARNESS_MATCHING" = every ] && echo --every-match ) ${{ matrix.debar-options }} $HARNESS_SCAN_OPTIONS
         "$HARNESS_INPUT" "$HARNESS_REPORT"
 
   report:
