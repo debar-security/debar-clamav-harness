@@ -760,6 +760,18 @@ fn a_vba_module_size_limit_is_a_difference_like_any_other() {
 }
 
 #[test]
+fn an_embedded_executable_size_limit_is_a_difference_like_any_other() {
+    let reference = zip_with(vec![]);
+    let debar = reaching(zip_with(vec![]), &[Limit::EmbeddedExecutableSize]);
+    assert_eq!(
+        kinds(&reference, &debar),
+        [DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::EmbeddedExecutableSize
+        }]
+    );
+}
+
+#[test]
 fn a_limit_the_reference_alerted_on_is_no_difference() {
     for (alert, limit) in [
         ("Heuristics.Limits.Exceeded.MaxScanTime", Limit::ScanTime),
