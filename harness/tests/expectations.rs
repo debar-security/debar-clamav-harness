@@ -236,5 +236,5 @@ fn the_carrier_expectations_hold_every_fixture_with_no_known_difference() {
     );
     assert!(required.refused_inputs().is_empty());
     assert!(refused.required_inputs().is_empty());
-    assert_eq!(refused.refused_inputs().len(), 12);
+    assert_eq!(refused.refused_inputs().len(), 16);
 }

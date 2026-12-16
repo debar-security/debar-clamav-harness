@@ -109,6 +109,12 @@ class Rar5:
                 + b"".join(cls.entry(name, data) for name, data in files) + end)
 
 
+def failing_its_file_header_checksum(family, main_fields):
+    archive = bytearray(family.archive(family.end()))
+    archive[len(family.MARKER) + len(family.block(family.MAIN, 0, main_fields))] ^= 0xFF
+    return bytes(archive)
+
+
 def stored_zip(entries):
     archive_bytes = io.BytesIO()
     with zipfile.ZipFile(archive_bytes, "w") as archive:
@@ -194,6 +200,10 @@ for carrier, extension, carried in [("zip", "zip", ZIP), ("tar", "tar", TAR)]:
     write(f"{carrier}-ending-with-rar5-end-block-then-bytes.{extension}",
           carried + Rar5.archive(Rar5.end()) + b"trailing bytes")
     write(f"{carrier}-ending-with-rar5-without-an-end-block.{extension}", carried + Rar5.archive(b""))
+    write(f"{carrier}-ending-with-rar4-whose-file-header-fails-its-checksum.{extension}",
+          carried + failing_its_file_header_checksum(Rar4, bytes(6)))
+    write(f"{carrier}-ending-with-rar5-whose-file-header-fails-its-checksum.{extension}",
+          carried + failing_its_file_header_checksum(Rar5, vint(0)))
 
 write("zip-holding-a-stored-rar4.zip", stored_zip([("stored.rar", Rar4.archive(Rar4.end()))]))
 write("zip-holding-a-stored-rar5.zip", stored_zip([("stored.rar", Rar5.archive(Rar5.end()))]))
