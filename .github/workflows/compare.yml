@@ -107,6 +107,15 @@ on:
         required: false
         type: string
         default: ""
+      expectations:
+        description: >-
+          The expectations Debar is held to besides the known differences and additions, paths in
+          the harness repository separated by spaces, as harness run --expectations takes them: an
+          archive and its files Debar must report on an input, and inputs on which it must claim
+          no object the reference did not reach.
+        required: false
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -174,6 +183,9 @@ jobs:
           if [ -n "$ADDITIONS" ]; then
             set -- "$@" --additions "harness/$ADDITIONS"
           fi
+          for expectations in $EXPECTATIONS; do
+            set -- "$@" --expectations "harness/$expectations"
+          done
           harness/run-harness run "$@" \
             --debar-command "$DEBAR_COMMAND" \
             --known-differences "harness/$KNOWN_DIFFERENCES" \
@@ -185,6 +197,7 @@ jobs:
           BUILT_TARGET: ${{ inputs.built-target }}
           KNOWN_DIFFERENCES: ${{ inputs.known-differences }}
           ADDITIONS: ${{ inputs.additions }}
+          EXPECTATIONS: ${{ inputs.expectations }}
           MATCHING: ${{ inputs.matching }}
           SCAN_OPTIONS: ${{ inputs.scan-options }}
           DEBAR_COMMAND: ${{ inputs.debar-command }}

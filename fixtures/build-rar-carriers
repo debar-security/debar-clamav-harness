@@ -16,6 +16,8 @@ destination = sys.argv[1]
 GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
 CLEAN = b"A clean entry with nothing to detect.\n"
 INSIDE = bytes(range(1, 200)) + GENERIC
+FILES = [(b"inside.bin", INSIDE), (b"clean.txt", CLEAN)]
+LARGE_FILES = [(b"large-%d.bin" % number, bytes((byte * 31 + number) % 251 for byte in range(10 * 1024))) for number in range(3)]
 DOS_TIME = 0x5A8E3100
 FIXED_TIME = (1980, 1, 1, 0, 0, 0)
 
@@ -72,9 +74,9 @@ class Rar4:
         return cls.end(fields, flags)
 
     @classmethod
-    def archive(cls, end):
+    def archive(cls, end, files=FILES):
         return (cls.MARKER + cls.block(cls.MAIN, 0, bytes(6))
-                + cls.entry(b"inside.bin", INSIDE) + cls.entry(b"clean.txt", CLEAN) + end)
+                + b"".join(cls.entry(name, data) for name, data in files) + end)
 
 
 class Rar5:
@@ -102,9 +104,9 @@ class Rar5:
         return cls.block(cls.END, 0, vint(0))
 
     @classmethod
-    def archive(cls, end):
+    def archive(cls, end, files=FILES):
         return (cls.MARKER + cls.block(cls.MAIN, 0, vint(0))
-                + cls.entry(b"inside.bin", INSIDE) + cls.entry(b"clean.txt", CLEAN) + end)
+                + b"".join(cls.entry(name, data) for name, data in files) + end)
 
 
 def stored_zip(entries):
@@ -179,6 +181,9 @@ for carrier, extension, carried in CARRIERS:
     write(f"{carrier}-ending-with-rar5.{extension}", carried + Rar5.archive(Rar5.end()))
 
 ZIP = CARRIERS[0][2]
+for family, archive in [("rar4", Rar4.archive(Rar4.end(), LARGE_FILES)), ("rar5", Rar5.archive(Rar5.end(), LARGE_FILES))]:
+    write(f"zip-ending-with-{family}-holding-large-files.zip", CARRIERS[0][2] + archive)
+
 TAR = CARRIERS[2][2]
 for carrier, extension, carried in [("zip", "zip", ZIP), ("tar", "tar", TAR)]:
     write(f"{carrier}-ending-with-rar4-without-an-end-block.{extension}", carried + Rar4.archive(b""))

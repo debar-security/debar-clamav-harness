@@ -5,6 +5,7 @@ use harness_report::{Limit, Sha256};
 
 use crate::clean::CleanJudgement;
 use crate::difference::{Difference, DifferenceKind, short_hash};
+use crate::expectations::Unmet;
 use crate::printable_name::printable;
 use crate::ratchet::{AdditionFailure, AdditionsJudgement, Judgement, PassingGround};
 use crate::run::{ComparedInput, Judged, Outcome};
@@ -298,4 +299,31 @@ fn print_difference(
         "    {}",
         serde_json::to_string(difference).map_err(io::Error::from)?
     )
+}
+
+pub fn print_unmet_expectations(
+    outcome: &Outcome,
+    unmet: &[Unmet],
+    output: &mut impl Write,
+) -> io::Result<()> {
+    if unmet.is_empty() {
+        return Ok(());
+    }
+    writeln!(
+        output,
+        "Expectations not met. Each fails the run whatever the known differences and additions say: Debar must report what is required of an input, and nothing on an input where it must claim none."
+    )?;
+    let names: BTreeMap<Sha256, &str> = outcome
+        .compared
+        .iter()
+        .map(|input| (input.input, input.name.as_str()))
+        .collect();
+    for unmet in unmet {
+        let name = names
+            .get(&unmet.input())
+            .copied()
+            .unwrap_or("an input not compared");
+        writeln!(output, "  {}: {unmet}", printable(name))?;
+    }
+    Ok(())
 }

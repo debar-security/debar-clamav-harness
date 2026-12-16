@@ -626,8 +626,8 @@ jobs:
           for name in $(cd "$RUNNER_TEMP/carrier-input" && ls); do
             test -f "$extracted/$name/extraction.finished"
             case "$name" in
-              *-ending-with-rar4.* | *-ending-with-rar4-end-block-of-20-bytes.*) marker=526172211a0700 ;;
-              *-ending-with-rar5.*) marker=526172211a070100 ;;
+              *-ending-with-rar4.* | *-ending-with-rar4-end-block-of-20-bytes.* | *-ending-with-rar4-holding-large-files.*) marker=526172211a0700 ;;
+              *-ending-with-rar5.* | *-ending-with-rar5-holding-large-files.*) marker=526172211a070100 ;;
               *)
                 test -z "$(ending "$name")"
                 continue
@@ -642,7 +642,7 @@ jobs:
             cp "$archive" "$RUNNER_TEMP/carrier-archives/$name"
             set -- "$@" "/input/$name" "/extracted/$name"
           done
-          test "$#" = 60
+          test "$#" = 64
           docker run --rm --network none \
             --volume "$RUNNER_TEMP/carrier-archives:/input:ro" \
             --volume "$RUNNER_TEMP/carrier-archives-extracted:/extracted" \
@@ -652,7 +652,8 @@ jobs:
             test -f "$files/rar.opened"
             test ! -e "$files/rar.stopped"
             test ! -s "$files/rar.failed"
-            test "$(find "$files/rar" -type f | wc -l)" = 2
+            case "$name" in *-holding-large-files.*) members=3 ;; *) members=2 ;; esac
+            test "$(find "$files/rar" -type f | wc -l)" = "$members"
           done
           for look_alike in zip-ending-with-rar4-without-an-end-block.zip zip-ending-with-rar4-end-block-of-21-bytes.zip \
             tar-ending-with-rar4-without-an-end-block.tar tar-ending-with-rar4-end-block-of-21-bytes.tar \
@@ -661,6 +662,25 @@ jobs:
             test -f "$extracted/$look_alike/rar.opened"
             test -z "$(ending "$look_alike")"
           done
+          bounded="$RUNNER_TEMP/carrier-bounded"
+          mkdir -p "$bounded"
+          chmod 777 "$bounded"
+          docker run --rm --network none \
+            --env INDEPENDENT_EXTRACT_LARGEST_FILE_KIB=16 \
+            --volume "$RUNNER_TEMP/carrier-input:/input:ro" \
+            --volume "$bounded:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            /input/zip-ending-with-rar4-holding-large-files.zip /extracted/rar4 /input/zip-ending-with-rar5-holding-large-files.zip /extracted/rar5 \
+            /input/zip-ending-with-rar4.zip /extracted/small
+          for large in rar4 rar5; do
+            test -f "$bounded/$large/extraction.finished"
+            test -f "$bounded/$large/rar-ending-an-unsearched-object.stopped"
+            test ! -e "$bounded/$large/rar.stopped"
+            test -z "$(find "$bounded/$large/rar-ending-an-unsearched-object" -type f)"
+            test "$(find "$bounded/$large/rar" -type f | wc -l)" = 3
+          done
+          test ! -e "$bounded/small/rar-ending-an-unsearched-object.stopped"
+          test "$(find "$bounded/small/rar-ending-an-unsearched-object" -type f | wc -l)" = 1
           for refused in zip-ending-with-rar4-end-block-then-bytes.zip tar-ending-with-rar4-end-block-then-bytes.tar \
             zip-ending-with-rar5-without-an-end-block.zip tar-ending-with-rar5-without-an-end-block.tar zip-holding-a-stored-rar4.zip; do
             test -f "$extracted/$refused/rar.stopped"

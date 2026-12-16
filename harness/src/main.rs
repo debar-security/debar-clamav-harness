@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use harness::console::print_outcome;
+use harness::console::{print_outcome, print_unmet_expectations};
 use harness::coverage::{ResultsFile, tabulate};
 use harness::debar_command::DebarCommand;
+use harness::expectations::Expectations;
 use harness::matching::Matching;
 use harness::observer::Observer;
 use harness::proof::Proofs;
@@ -23,6 +24,7 @@ const USAGE: &str = "usage:
                   [--additions FILE] [--reference-every-match REPORT]
   harness run --input FILE_OR_DIRECTORY --debar-command COMMAND
               [--known-differences FILE] [--additions FILE] [--observer-image IMAGE]
+              [--expectations FILE]...
               [--databases DIRECTORY] [--work-directory DIRECTORY]
               [--manifest FILE] [--matching every|first] [--scan-options OPTIONS]
               [--judge differences|clean-inputs]
@@ -107,6 +109,8 @@ reference on any file, since the table then does not compare like with like.
 --container-label adds KEY=VALUE to every container it starts, beside the harness's own label,
 so a run's containers can be found, removed and checked by it.
 
+An --expectations FILE (repeatable) holds lines that fail the run whatever the known differences and additions say, both naming an input by its SHA-256: extra_content_required (an archive and its files, by their SHA-256) fails unless Debar reports each as an object the reference did not reach, directly under the input for the archive and under the archive for each file, and extra_content_refused fails if Debar reports any object the reference did not reach on that input. An input an expectation names that the run did not compare fails too.
+
 Exit status: 0 when every difference is a known one and every addition passes, 1 when a new
 difference or a failing addition (or, on clean inputs, a false positive) was found, 2 when the
 comparison could not be made.";
@@ -129,6 +133,7 @@ enum Task {
         debar_command: String,
         known_differences: Option<PathBuf>,
         additions: Option<PathBuf>,
+        expectations: Vec<PathBuf>,
         observer_image: Option<String>,
         databases: Option<PathBuf>,
         work_directory: Option<PathBuf>,
@@ -168,45 +173,14 @@ fn perform(task: Task) -> Result<bool, String> {
             results,
             container_label,
         } => {
-            let observer =
-                observer(observer_image).with_time_limit_per_input(COVERAGE_TIME_LIMIT_PER_SAMPLE);
-            let observer = match container_label {
-                Some(label) => observer.with_run_label(label),
-                None => observer,
-            };
-            let settings = CoverageSettings {
+            return perform_coverage(
                 input,
-                debar_command: DebarCommand::with_time_limit(
-                    debar_command,
-                    COVERAGE_TIME_LIMIT_PER_SAMPLE,
-                ),
-                observer,
-                work_directory: work_directory_or_default(work_directory),
-            };
-            if let Some(path) = results.as_deref().filter(|path| {
-                lies_where_the_work_directory_setup_deletes(&settings.work_directory, path)
-            }) {
-                return Err(format!(
-                    "--results {} lies where the work directory's setup deletes; name a file outside {}'s databases, reference, reference-every-match and debar",
-                    path.display(),
-                    settings.work_directory.display()
-                ));
-            }
-            let mut results = results
-                .as_deref()
-                .map(ResultsFile::create)
-                .transpose()
-                .map_err(|error| error.to_string())?;
-            let samples = measure_coverage(&settings, |sample| {
-                results
-                    .as_mut()
-                    .map_or(Ok(()), |results| results.record(sample))
-                    .map_err(|error| error.to_string())
-            })
-            .map_err(|error| error.to_string())?;
-            let table = tabulate(&samples);
-            print!("{table}");
-            return Ok(table.samples_with_other_databases() == 0);
+                debar_command,
+                observer_image,
+                work_directory,
+                results.as_deref(),
+                container_label,
+            );
         }
         Task::Compare {
             reference,
@@ -225,13 +199,17 @@ fn perform(task: Task) -> Result<bool, String> {
                 &ScanOptions::default(),
             )
             .map_err(|error| error.to_string())?;
-            judge(&known, &additions, &Proofs::default(), vec![compared])
+            (
+                judge(&known, &additions, &Proofs::default(), vec![compared]),
+                Vec::new(),
+            )
         }
         Task::Run {
             input,
             debar_command,
             known_differences,
             additions,
+            expectations,
             observer_image,
             databases,
             work_directory,
@@ -253,11 +231,16 @@ fn perform(task: Task) -> Result<bool, String> {
                 work_directory: work_directory_or_default(work_directory),
                 manifest,
             };
-            run(&settings).map_err(|error| error.to_string())?
+            let outcome = run(&settings).map_err(|error| error.to_string())?;
+            let unmet = unmet_expectations(&expectations, &outcome)?;
+            (outcome, unmet)
         }
     };
+    let (outcome, unmet) = outcome;
     print_outcome(&outcome, &mut io::stdout().lock()).map_err(|error| error.to_string())?;
-    Ok(!outcome.fails())
+    print_unmet_expectations(&outcome, &unmet, &mut io::stdout().lock())
+        .map_err(|error| error.to_string())?;
+    Ok(!outcome.fails() && unmet.is_empty())
 }
 
 fn observer(image: Option<String>) -> Observer {
@@ -312,6 +295,11 @@ fn parse_task(arguments: Vec<OsString>) -> Result<Task, String> {
                 .map_err(|_| "--debar-command must be valid UTF-8".to_owned())?,
             known_differences: options.known_differences.map(PathBuf::from),
             additions: options.additions.map(PathBuf::from),
+            expectations: options
+                .expectations
+                .into_iter()
+                .map(PathBuf::from)
+                .collect(),
             observer_image: options
                 .observer_image
                 .map(OsString::into_string)
@@ -377,6 +365,7 @@ struct Options {
     debar_command: Option<OsString>,
     known_differences: Option<OsString>,
     additions: Option<OsString>,
+    expectations: Vec<OsString>,
     observer_image: Option<OsString>,
     databases: Option<OsString>,
     work_directory: Option<OsString>,
@@ -390,6 +379,10 @@ struct Options {
 
 impl Options {
     fn set(&mut self, flag: &OsString, value: OsString) -> Result<(), String> {
+        if flag.to_str() == Some("--expectations") {
+            self.expectations.push(value);
+            return Ok(());
+        }
         let slot = match flag.to_str() {
             Some("--reference") => &mut self.reference,
             Some("--reference-every-match") => &mut self.reference_every_match,
@@ -416,4 +409,70 @@ impl Options {
 
 fn required(flag: &str, value: Option<OsString>) -> Result<OsString, String> {
     value.ok_or_else(|| format!("{flag} is required\n{USAGE}"))
+}
+
+fn unmet_expectations(
+    files: &[PathBuf],
+    outcome: &harness::run::Outcome,
+) -> Result<Vec<harness::expectations::Unmet>, String> {
+    let mut expectations = Expectations::default();
+    for path in files {
+        let file =
+            File::open(path).map_err(|error| format!("cannot open {}: {error}", path.display()))?;
+        let read = Expectations::read(BufReader::new(file))
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        expectations = expectations.and(read);
+    }
+    let inputs_compared = outcome.compared.iter().map(|input| input.input).collect();
+    let differences: Vec<_> = outcome
+        .compared
+        .iter()
+        .flat_map(|input| input.differences.iter().cloned())
+        .collect();
+    Ok(expectations.check(&inputs_compared, &differences))
+}
+
+fn perform_coverage(
+    input: PathBuf,
+    debar_command: String,
+    observer_image: Option<String>,
+    work_directory: Option<PathBuf>,
+    results: Option<&Path>,
+    container_label: Option<String>,
+) -> Result<bool, String> {
+    let observer =
+        observer(observer_image).with_time_limit_per_input(COVERAGE_TIME_LIMIT_PER_SAMPLE);
+    let observer = match container_label {
+        Some(label) => observer.with_run_label(label),
+        None => observer,
+    };
+    let settings = CoverageSettings {
+        input,
+        debar_command: DebarCommand::with_time_limit(debar_command, COVERAGE_TIME_LIMIT_PER_SAMPLE),
+        observer,
+        work_directory: work_directory_or_default(work_directory),
+    };
+    if let Some(path) = results
+        .filter(|path| lies_where_the_work_directory_setup_deletes(&settings.work_directory, path))
+    {
+        return Err(format!(
+            "--results {} lies where the work directory's setup deletes; name a file outside {}'s databases, reference, reference-every-match and debar",
+            path.display(),
+            settings.work_directory.display()
+        ));
+    }
+    let mut results = results
+        .map(ResultsFile::create)
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    let samples = measure_coverage(&settings, |sample| {
+        results
+            .as_mut()
+            .map_or(Ok(()), |results| results.record(sample))
+            .map_err(|error| error.to_string())
+    })
+    .map_err(|error| error.to_string())?;
+    let table = tabulate(&samples);
+    print!("{table}");
+    Ok(table.samples_with_other_databases() == 0)
 }
