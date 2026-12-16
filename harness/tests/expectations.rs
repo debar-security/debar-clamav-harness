@@ -211,7 +211,7 @@ fn lines_are_read_from_several_lists_and_a_line_that_is_not_an_expectation_is_re
 }
 
 #[test]
-fn the_committed_expectations_require_each_input_the_carrier_ratchet_pins_and_refuse_the_rest() {
+fn the_carrier_expectations_hold_every_fixture_with_no_known_difference() {
     let required = Expectations::read(
         include_str!("../../debar-expected-rar-carrier-extra-content.jsonl").as_bytes(),
     )
@@ -227,8 +227,13 @@ fn the_committed_expectations_require_each_input_the_carrier_ratchet_pins_and_re
         })
         .collect();
 
-    assert_eq!(required.required_inputs(), pinned);
-    assert!(refused.refused_inputs().is_disjoint(&pinned));
+    assert!(pinned.is_empty(), "{pinned:?}");
+    assert_eq!(required.required_inputs().len(), 32);
+    assert!(
+        refused
+            .refused_inputs()
+            .is_disjoint(&required.required_inputs())
+    );
     assert!(required.refused_inputs().is_empty());
     assert!(refused.required_inputs().is_empty());
     assert_eq!(refused.refused_inputs().len(), 12);

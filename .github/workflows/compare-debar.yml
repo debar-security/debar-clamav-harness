@@ -173,7 +173,7 @@ jobs:
           - name: the RAR archives ending the objects the reference does not search, in a normal scan
             known-differences: debar-known-differences-rar-carriers.jsonl
             fixture-sets: rar-carriers
-            expectations: debar-refused-rar-carrier-claims.jsonl
+            expectations: debar-expected-rar-carrier-extra-content.jsonl debar-refused-rar-carrier-claims.jsonl
           - name: every fixture, raw-only
             known-differences: debar-known-differences-scan-core.jsonl
             fixture-sets: basic scan-core containers
