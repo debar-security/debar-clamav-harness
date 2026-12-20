@@ -25,8 +25,8 @@ closing_commit() {
         return
     fi
     pull_request="$(gh api --paginate "repos/$debar/issues/$issue/timeline?per_page=100" \
-        | jq --slurp --raw-output '[add // [] | .[] | select(.event == "cross-referenced") | .source.issue
-            | select(.pull_request.merged_at != null)] | last | .number // empty')"
+        | jq --slurp --raw-output --arg debar "$debar" '[add // [] | .[] | select(.event == "cross-referenced") | .source.issue
+            | select(.repository.full_name == $debar and .pull_request.merged_at != null)] | last | .number // empty')"
     if [ -n "$pull_request" ]; then
         gh api "repos/$debar/pulls/$pull_request" --jq .merge_commit_sha
         return
