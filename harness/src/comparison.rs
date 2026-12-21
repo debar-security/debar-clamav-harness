@@ -259,6 +259,9 @@ impl Bound {
             | Limit::VbaModuleSize
             | Limit::IconGroupEntries
             | Limit::EmbeddedExecutableSize
+            | Limit::NormalisedPageSize
+            | Limit::PageWithoutTagsSize
+            | Limit::NormalisedTextSize
             | Limit::EmailLineFolds
             | Limit::EmailHeaderBytes
             | Limit::EmailHeaders

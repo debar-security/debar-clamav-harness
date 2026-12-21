@@ -772,6 +772,24 @@ fn an_embedded_executable_size_limit_is_a_difference_like_any_other() {
 }
 
 #[test]
+fn a_view_size_limit_is_a_difference_like_any_other() {
+    for limit in [
+        Limit::NormalisedPageSize,
+        Limit::PageWithoutTagsSize,
+        Limit::NormalisedTextSize,
+    ] {
+        let reference = zip_with(vec![]);
+        let debar = reaching(zip_with(vec![]), &[limit]);
+        assert_eq!(
+            kinds(&reference, &debar),
+            [DifferenceKind::LimitOnlyInDebar { limit }],
+            "{}",
+            limit.name()
+        );
+    }
+}
+
+#[test]
 fn a_limit_the_reference_alerted_on_is_no_difference() {
     for (alert, limit) in [
         ("Heuristics.Limits.Exceeded.MaxScanTime", Limit::ScanTime),
