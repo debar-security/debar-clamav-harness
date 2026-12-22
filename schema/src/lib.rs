@@ -112,6 +112,7 @@ every_limit! {
     RegeneratedReadingMemory => "regenerated-reading-memory",
     SolidBlocksKept => "solid-blocks-kept",
     Picture => "picture",
+    Script => "script",
 }
 
 impl Limit {
