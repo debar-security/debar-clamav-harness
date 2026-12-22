@@ -1,0 +1,183 @@
+#!/usr/bin/python3 -I
+import pathlib
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+EXTRACTOR, FIXTURES = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, FIXTURES)
+from ole2_documents import (
+    POWERPOINT_STORAGE,
+    Storage,
+    Stream,
+    compressed,
+    compressed_storage,
+    filler,
+    native_stream,
+    ole2_document,
+    package,
+    powerpoint_record,
+    powerpoint_stream,
+)
+
+LARGEST_PART = 1 << 20
+OPENED = 0
+NOT_AN_OLE2_DOCUMENT = 3
+STOPPED_BY_A_LIMIT = 4
+END_OF_CHAIN = struct.pack("<I", 0xFFFFFFFE)
+
+SMALL = filler(700, "small")
+LARGE = filler(9000, "large")
+FILE = filler(3000, "a file")
+
+
+class Extraction:
+    def __init__(self, content):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "document")
+            source.write_bytes(content)
+            parts = pathlib.Path(scratch, "parts")
+            parts.mkdir()
+            run = subprocess.run(
+                [sys.executable, "-I", EXTRACTOR, source, parts, str(LARGEST_PART)],
+                stderr=subprocess.PIPE,
+                timeout=60,
+            )
+            self.status = run.returncode
+            self.errors = run.stderr.decode()
+            self.credited = sorted(part.read_bytes() for part in parts.iterdir())
+            failed = pathlib.Path(scratch, "parts.failed")
+            refused = failed.read_text().splitlines() if failed.exists() else []
+            self.refused = [line.split("\t")[1] for line in refused]
+
+
+def first_sector_of(document, name):
+    entry = document.index(name.encode("utf-16-le") + b"\x00\x00")
+    return struct.unpack_from("<I", document, entry + 116)[0]
+
+
+def with_entry_field(document, name, at, value):
+    entry = document.index(name.encode("utf-16-le") + b"\x00\x00")
+    return document[: entry + at] + value + document[entry + at + len(value) :]
+
+
+def with_next_sector(document, sector, value):
+    table_sector = struct.unpack_from("<I", document, 76)[0]
+    at = (table_sector + 1) * 512 + sector * 4
+    return document[:at] + struct.pack("<I", value) + document[at + 4 :]
+
+
+class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
+    def assert_credited(self, content, *parts, refused=()):
+        extraction = Extraction(content)
+        self.assertEqual(extraction.status, OPENED, extraction.errors)
+        self.assertEqual(extraction.credited, sorted(parts))
+        self.assertEqual(extraction.refused, list(refused))
+
+    def assert_refused_whole(self, content):
+        self.assert_credited(content, refused=["damaged-structure"])
+
+    def test_every_stream_is_credited_whatever_storage_holds_it_and_whatever_the_sector_size(self):
+        for sector_bytes in (512, 4096):
+            with self.subTest(sector_bytes=sector_bytes):
+                document = ole2_document(
+                    Stream("Small", SMALL),
+                    Storage("Outer", Storage("Inner", Stream("Large", LARGE))),
+                    Stream("Empty", b""),
+                    sector_bytes=sector_bytes,
+                )
+                self.assert_credited(document, SMALL, LARGE)
+
+    def test_a_compressed_stream_is_credited_as_stored_and_inflated(self):
+        self.assert_credited(ole2_document(Stream("Held", compressed(FILE))), compressed(FILE), FILE)
+
+    def test_a_compressed_stream_that_does_not_inflate_whole_is_credited_only_as_stored(self):
+        for damaged in (compressed(FILE)[:-9], compressed(FILE) + b"more", b"\x00\x00\x00\x00\x78\x9cnot deflate"):
+            with self.subTest(length=len(damaged)):
+                self.assert_credited(
+                    ole2_document(Stream("Held", damaged)), damaged, refused=["damaged-compression"]
+                )
+
+    def test_the_storages_of_a_powerpoint_document_are_credited(self):
+        stored = powerpoint_record(POWERPOINT_STORAGE, SMALL)
+        slides = powerpoint_stream(compressed_storage(FILE), stored)
+        self.assert_credited(ole2_document(slides), slides.contents, FILE, SMALL)
+
+    def test_a_storage_that_inflates_to_another_length_than_it_declares_is_not_credited(self):
+        body = struct.pack("<I", len(FILE) + 1) + compressed(FILE)[4:]
+        slides = powerpoint_stream(powerpoint_record(POWERPOINT_STORAGE, body, instance=1), compressed_storage(SMALL))
+        self.assert_credited(ole2_document(slides), slides.contents, SMALL, refused=["damaged-storage"])
+
+    def test_no_storage_is_credited_from_records_that_do_not_fill_their_stream(self):
+        slides = powerpoint_stream(compressed_storage(FILE), b"\x00\x00\x00")
+        self.assert_credited(ole2_document(slides), slides.contents, refused=["damaged-records"])
+
+    def test_records_in_a_stream_of_another_name_are_no_storages(self):
+        slides = powerpoint_stream(compressed_storage(FILE))
+        self.assert_credited(ole2_document(Stream("Slides", slides.contents)), slides.contents)
+
+    def test_a_packaged_file_is_credited(self):
+        native = native_stream(package(b"a.bin", FILE))
+        self.assert_credited(ole2_document(Storage("Object", native)), native.contents, FILE)
+
+    def test_a_package_that_does_not_hold_what_it_declares_credits_no_file(self):
+        whole = package(b"a.bin", FILE)
+        for native in (
+            native_stream(package(b"a.bin", FILE, declared=len(FILE) + 1)),
+            native_stream(whole, declared=len(whole) + 1),
+            native_stream(whole[:30]),
+        ):
+            with self.subTest(length=len(native.contents)):
+                self.assert_credited(ole2_document(native), native.contents, refused=["damaged-package"])
+
+    def test_native_data_of_another_class_is_no_package(self):
+        native = native_stream(b"\x1c\x00" + SMALL)
+        self.assert_credited(ole2_document(native), native.contents)
+
+    def test_a_document_with_an_entry_nothing_links_to_credits_nothing(self):
+        self.assert_refused_whole(
+            ole2_document(Stream("Linked", LARGE), linked_to_nothing=[Stream("Lost", filler(9000, "lost"))])
+        )
+
+    def test_a_document_whose_streams_share_a_sector_credits_nothing(self):
+        document = ole2_document(Stream("One", LARGE), Stream("Two", filler(9000, "two")))
+        one, two = first_sector_of(document, "One"), first_sector_of(document, "Two")
+        self.assert_refused_whole(with_next_sector(document, one, two + 1))
+
+    def test_a_document_with_a_chain_that_ends_early_late_or_never_credits_nothing(self):
+        document = ole2_document(Stream("One", LARGE))
+        first = first_sector_of(document, "One")
+        self.assert_refused_whole(with_next_sector(document, first, 0xFFFFFFFE))
+        self.assert_refused_whole(with_next_sector(document, first + 1, first))
+        self.assert_refused_whole(with_entry_field(document, "One", 120, struct.pack("<Q", 5000)))
+
+    def test_a_document_cut_short_credits_nothing(self):
+        document = ole2_document(Stream("One", LARGE), Stream("Two", SMALL))
+        for length in (600, 8000, len(document) - 600):
+            with self.subTest(length=length):
+                self.assert_refused_whole(document[:length])
+
+    def test_a_document_with_an_entry_linked_twice_credits_nothing(self):
+        document = ole2_document(Stream("One", LARGE), Stream("Two", SMALL))
+        self.assert_refused_whole(with_entry_field(document, "Two", 72, struct.pack("<I", 1)))
+
+    def test_a_file_that_is_not_an_ole2_document_is_not_opened(self):
+        for content in (b"", b"words", ole2_document(Stream("One", LARGE))[1:]):
+            with self.subTest(length=len(content)):
+                extraction = Extraction(content)
+                self.assertEqual(extraction.status, NOT_AN_OLE2_DOCUMENT)
+                self.assertEqual(extraction.credited, [])
+
+    def test_a_document_or_a_part_larger_than_the_bound_stops_the_extractor(self):
+        for document in (
+            ole2_document(Stream("One", bytes(LARGEST_PART + 1))),
+            ole2_document(Stream("One", compressed(bytes(LARGEST_PART + 1)))),
+        ):
+            with self.subTest(length=len(document)):
+                self.assertEqual(Extraction(document).status, STOPPED_BY_A_LIMIT)
+
+
+unittest.main(argv=sys.argv[:1])
