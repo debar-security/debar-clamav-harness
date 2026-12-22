@@ -31,8 +31,7 @@ def waiting_groups($states):
   | group_by(.commit)
   | map({
       commit: .[0].commit,
-      issues: (map(.issue) | sort),
-      closed_at: (map(.closed_at) | min)
+      issues: (map(.issue) | sort)
     })
   | map(select($judged[.commit] | not))
   | map(. as $group | . + {earlier_runs: ([$states[] | select(.commit == $group.commit) | .earlier_runs] | first // [])});
@@ -61,15 +60,20 @@ def earlier_runs_note($group):
 
 def attempts_before_giving_up: 3;
 
+def newest_first_key:
+  if .age == null then [1, 0, .commit] else [0, .age, .commit] end;
+
 def plan_mode:
   . as $state
   | $state.ledger as $ledger
   | $state.relations as $relations
   | ($state.judgement_in_flight_for_unknown_commit or any($ledger[]; .state == "inflight")) as $one_in_flight
   | $state.regression_open as $regression_open
+  | $state.ages as $ages
   | [$state.waiting[]
       | . as $group
       | . + {
+          age: $ages[$group.commit],
           attempted: [$group.earlier_runs[] | select(.conclusion == "success" or .conclusion == "failure") | .id],
           covered_by: ([$ledger[] | select(.state == "passed" and contains_commit($relations; .commit; $group.commit)) | .commit] | first),
           awaiting: ([$ledger[] | select(.state == "inflight" and contains_commit($relations; .commit; $group.commit)) | .commit] | first),
@@ -83,8 +87,8 @@ def plan_mode:
      else
        ($candidates | map(select(.under_failure | not))) as $fresh
        | ($candidates | map(select($regression_open and .under_failure and .above_failure == null))) as $to_attribute
-       | if ($fresh | length) > 0 then ($fresh | sort_by(.closed_at) | last) + {attributing: false}
-         elif ($to_attribute | length) > 0 then ($to_attribute | sort_by(.closed_at) | .[(length / 2 | floor)]) + {attributing: true}
+       | if ($fresh | length) > 0 then ($fresh | sort_by(newest_first_key) | first) + {attributing: false}
+         elif ($to_attribute | length) > 0 then ($to_attribute | sort_by(newest_first_key) | reverse | .[(length / 2 | floor)]) + {attributing: true}
          else null
          end
      end) as $chosen
@@ -93,6 +97,8 @@ def plan_mode:
       gave_up: [$given_up[] | {commit, runs: .attempted}],
       notes: (
         [$state.waiting[] | select(.earlier_runs | length > 0) | . as $group | earlier_runs_note($group)]
+        + [$groups[] | select(.age == null and ($state.waiting | length) > 1) | . as $group
+            | "\($group.commit | commit_name), which closed \($group.issues | issue_names): is not in debar-security/debar's main, so it is judged after the commits that are"]
         + [$groups[]
             | . as $group
             | "\($group.commit | commit_name), which closed \($group.issues | issue_names): "
