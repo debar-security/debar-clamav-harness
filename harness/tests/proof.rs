@@ -2326,3 +2326,80 @@ fn a_file_in_a_rar_archive_ending_an_object_the_reference_does_not_search_is_pro
     );
     assert!(!judgement.fails(), "{:?}", judgement.additions.failing);
 }
+
+const MAIL_MESSAGE: &[u8] = b"From: a@b.c a message with a part the reference leaves out";
+const MAIL_PART: &[u8] = b"<html>a part the reference leaves out</html>";
+
+fn a_reference_that_detects_the_mail_part_alone(whole: Seen) -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .scanning(MAIL_MESSAGE, whole)
+        .scanning(
+            MAIL_PART,
+            sees(
+                Verdict::StrongIndicator,
+                &[(MAIL_PART, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(Extractor::MailParts, MAIL_MESSAGE, &[MAIL_PART])
+}
+
+#[test]
+fn a_mail_part_the_reference_leaves_out_is_proved_by_the_mail_extractor_and_a_scan_alone() {
+    let scratch = Scratch::new("mail-part");
+    let request = scratch.request(MAIL_MESSAGE, &[MAIL_PART], "Html.Big");
+    let reference = a_reference_that_detects_the_mail_part_alone(sees(
+        Verdict::NothingFound,
+        &[(MAIL_MESSAGE, None, &[])],
+    ));
+
+    assert_eq!(
+        proof_of(&scratch, &request, &reference),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(MAIL_PART),
+            scanned_in: content_of(MAIL_PART),
+            links: vec![link(Extractor::MailParts, &[MAIL_PART])],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+#[test]
+fn a_mail_part_the_reference_reaches_elsewhere_in_the_input_is_never_one_it_leaves_out() {
+    let scratch = Scratch::new("mail-part-reached-elsewhere");
+    let request = scratch.request(MAIL_MESSAGE, &[MAIL_PART], "Html.Big");
+    let reference = a_reference_that_detects_the_mail_part_alone(sees(
+        Verdict::StrongIndicator,
+        &[
+            (MAIL_MESSAGE, None, &[]),
+            (NESTED, Some(0), &[]),
+            (MAIL_PART, Some(1), &["Html.Big"]),
+        ],
+    ));
+
+    assert!(matches!(
+        proof_of(&scratch, &request, &reference),
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
+    ));
+}
+
+#[test]
+fn bytes_the_mail_extractor_did_not_find_in_the_message_are_never_proved() {
+    let scratch = Scratch::new("mail-part-carved-wrongly");
+    let request = scratch.request(MAIL_MESSAGE, &[CARVED], "Html.Big");
+    let reference = a_reference_that_detects_the_mail_part_alone(sees(
+        Verdict::NothingFound,
+        &[(MAIL_MESSAGE, None, &[])],
+    ))
+    .scanning(
+        CARVED,
+        sees(Verdict::StrongIndicator, &[(CARVED, None, &["Html.Big"])]),
+    );
+
+    assert_eq!(
+        proof_of(&scratch, &request, &reference),
+        Proof::NotConfirmed(Unconfirmed::NotAmongExtractedMembers {
+            container: content_of(MAIL_MESSAGE),
+            object: content_of(CARVED),
+        })
+    );
+}

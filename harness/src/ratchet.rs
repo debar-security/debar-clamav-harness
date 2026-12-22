@@ -53,11 +53,12 @@ pub enum AdmittedCause {
     UpxLzmaImage,
     RarExtraContent,
     RarEndingAnUnsearchedObject,
+    MailPart,
 }
 
 struct VerifiedLink {
     debar_path: ObjectPath,
-    verified_cause: AdmittedCause,
+    verified_causes: Vec<AdmittedCause>,
 }
 
 struct AdmittedObject {
@@ -191,7 +192,7 @@ fn judge_additions(
         }
     }
     let objects = additions.admitted_kinds.sort(inputs_compared, objects);
-    let admitted: Vec<AdmittedObject> = objects
+    let mut admitted: Vec<AdmittedObject> = objects
         .covered
         .iter()
         .filter_map(|(difference, admission)| match &difference.kind {
@@ -203,6 +204,34 @@ fn judge_additions(
             _ => None,
         })
         .collect();
+    let (below_a_mail_part, not_listed): (Vec<_>, Vec<_>) = objects
+        .uncovered
+        .into_iter()
+        .map(|difference| {
+            let cause = cause_of_the_mail_part_holding(&difference, &objects.covered);
+            (difference, cause)
+        })
+        .partition(|(_, cause)| cause.is_some());
+    admitted.extend(admitted_below_a_mail_part(
+        objects
+            .covered
+            .iter()
+            .filter(|(difference, _)| {
+                cause_of_the_mail_part_holding(difference, &objects.covered).is_some()
+            })
+            .map(|(difference, _)| difference)
+            .chain(below_a_mail_part.iter().map(|(difference, _)| difference)),
+    ));
+    judgement.passing.extend(
+        below_a_mail_part
+            .into_iter()
+            .filter_map(|(difference, cause)| {
+                Some(PassingAddition {
+                    difference,
+                    ground: PassingGround::Cause(cause?),
+                })
+            }),
+    );
     judgement
         .passing
         .extend(
@@ -215,10 +244,9 @@ fn judge_additions(
                 }),
         );
     judgement.failing.extend(
-        objects
-            .uncovered
+        not_listed
             .into_iter()
-            .map(|difference| FailingAddition {
+            .map(|(difference, _)| FailingAddition {
                 difference,
                 failure: AdditionFailure::NotListed,
             }),
@@ -247,6 +275,43 @@ fn judge_additions(
     judgement.no_longer_occurring.extend(decided);
     judgement.rules_not_used = objects.rules_not_used;
     judgement
+}
+
+fn cause_of_the_mail_part_holding(
+    object: &Difference,
+    covered: &[(Difference, Admission)],
+) -> Option<String> {
+    let DifferenceKind::ObjectOnlyInDebar { debar_path, .. } = &object.kind else {
+        return None;
+    };
+    covered.iter().find_map(|(difference, admission)| {
+        let DifferenceKind::ObjectOnlyInDebar {
+            debar_path: part, ..
+        } = &difference.kind
+        else {
+            return None;
+        };
+        (admission.verified_cause == AdmittedCause::MailPart
+            && difference.input == object.input
+            && debar_path != part
+            && debar_path.is_within(part))
+        .then(|| admission.cause.clone())
+    })
+}
+
+fn admitted_below_a_mail_part<'difference>(
+    objects: impl Iterator<Item = &'difference Difference>,
+) -> Vec<AdmittedObject> {
+    objects
+        .filter_map(|difference| match &difference.kind {
+            DifferenceKind::ObjectOnlyInDebar { debar_path, .. } => Some(AdmittedObject {
+                input: difference.input,
+                debar_path: debar_path.clone(),
+                verified_cause: AdmittedCause::MailPart,
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 fn judge_detections(
@@ -336,18 +401,21 @@ fn extracted_by_admitted_extractors(
 ) -> Result<(), AdditionFailure> {
     let mut its_container: Option<VerifiedLink> = None;
     for link in links {
-        let verified_cause = admitted
+        let verified_causes: Vec<AdmittedCause> = admitted
             .iter()
             .filter(|object| object.input == input && object.debar_path == link.debar_path)
             .map(|object| object.verified_cause)
-            .find(|cause| cause.is_verified_on(link, its_container.as_ref()))
-            .ok_or_else(|| AdditionFailure::AdmittedCauseNotVerified {
+            .filter(|cause| cause.is_verified_on(link, its_container.as_ref()))
+            .collect();
+        if verified_causes.is_empty() {
+            return Err(AdditionFailure::AdmittedCauseNotVerified {
                 debar_path: link.debar_path.clone(),
                 extractors: link.extractors.clone(),
-            })?;
+            });
+        }
         its_container = Some(VerifiedLink {
             debar_path: link.debar_path.clone(),
-            verified_cause,
+            verified_causes,
         });
     }
     Ok(())
@@ -513,12 +581,12 @@ fn admitted_cause(
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
             )
         }),
         _ => Err(malformed(
             line,
-            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
+            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
         )),
     }
 }
@@ -540,12 +608,13 @@ fn refuse_an_unverified_cause_naming_no_content(
 }
 
 impl AdmittedCause {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Zip64Entry,
         Self::PdfAttachment,
         Self::RarExtraContent,
         Self::RarEndingAnUnsearchedObject,
         Self::UpxLzmaImage,
+        Self::MailPart,
     ];
 
     #[must_use]
@@ -556,6 +625,7 @@ impl AdmittedCause {
             Self::RarExtraContent => "rar-extra-content",
             Self::RarEndingAnUnsearchedObject => "rar-ending-an-unsearched-object",
             Self::UpxLzmaImage => "upx-lzma-image",
+            Self::MailPart => "mail-part",
         }
     }
 
@@ -571,6 +641,7 @@ impl AdmittedCause {
             Self::PdfAttachment => Some(Extractor::PdfAttachments),
             Self::RarExtraContent => Some(Extractor::RarExtraContent),
             Self::RarEndingAnUnsearchedObject => Some(Extractor::RarEndingAnUnsearchedObject),
+            Self::MailPart => Some(Extractor::MailParts),
             Self::UpxLzmaImage => None,
         }
     }
@@ -587,15 +658,22 @@ impl AdmittedCause {
         link: &ExtractedLink,
         its_container: Option<&VerifiedLink>,
     ) -> bool {
+        let inside = its_container.filter(|container| {
+            link.debar_path.0.split_last().map(|(_, path)| path)
+                == Some(container.debar_path.0.as_slice())
+        });
         match self {
-            Self::RarExtraContent => its_container.is_some_and(|container| {
+            Self::RarExtraContent => inside.is_some_and(|container| {
                 container
-                    .verified_cause
-                    .holds_rar_archives_found_beyond_the_reference()
-                    && link.debar_path.0.split_last().map(|(_, path)| path)
-                        == Some(container.debar_path.0.as_slice())
+                    .verified_causes
+                    .iter()
+                    .any(|cause| cause.holds_rar_archives_found_beyond_the_reference())
                     && link.extractors.contains(&Extractor::Rar)
             }),
+            Self::MailPart => {
+                inside.is_some_and(|container| container.verified_causes.contains(&Self::MailPart))
+                    && !link.extractors.is_empty()
+            }
             Self::Zip64Entry
             | Self::PdfAttachment
             | Self::RarEndingAnUnsearchedObject

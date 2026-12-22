@@ -1,0 +1,236 @@
+#!/usr/bin/python3 -I
+import base64
+import binascii
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+EXTRACTOR = sys.argv[1]
+LARGEST_PART = 1 << 20
+OPENED = 0
+NOT_A_MAIL_MESSAGE = 3
+STOPPED_BY_A_LIMIT = 4
+
+PAGE = b"<html>an attached page</html>"
+PAGE_IN_BASE64 = base64.b64encode(PAGE)
+HEADERS = b"From: a@example.org\nSubject: s\nMIME-Version: 1.0\n"
+SEPARATOR = b"From a@example.org Sat Jan  3 01:05:34 2026\n"
+
+
+def multipart(*parts, end=b"--q--\n"):
+    joined = b"".join(b"--q\n" + part + b"\n" for part in parts)
+    return HEADERS + b"Content-Type: multipart/mixed; boundary=q\n\npreamble\n" + joined + end
+
+
+def encoded(encoding, body):
+    return b"Content-Type: text/html\nContent-Transfer-Encoding: " + encoding + b"\n\n" + body
+
+
+def uuencoded(content):
+    lines = [content[start : start + 45] for start in range(0, len(content), 45)]
+    return b"begin 644 page.html\n" + b"".join(map(binascii.b2a_uu, lines)) + b"`\nend\n"
+
+
+WORDS = b"Content-Type: text/plain\n\nwords"
+ATTACHED_PAGE = encoded(b"base64", PAGE_IN_BASE64)
+MESSAGE = multipart(WORDS, ATTACHED_PAGE)
+
+
+class Extraction:
+    def __init__(self, content):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "message")
+            source.write_bytes(content)
+            parts = pathlib.Path(scratch, "parts")
+            parts.mkdir()
+            run = subprocess.run(
+                [sys.executable, "-I", EXTRACTOR, source, parts, str(LARGEST_PART)],
+                stderr=subprocess.PIPE,
+                timeout=60,
+            )
+            self.status = run.returncode
+            self.credited = sorted(part.read_bytes() for part in parts.iterdir())
+            failed = pathlib.Path(scratch, "parts.failed")
+            refused = failed.read_text().splitlines() if failed.exists() else []
+            self.refused = [line.split("\t")[1] for line in refused]
+
+
+class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
+    def assert_credited(self, content, *parts, refused=()):
+        extraction = Extraction(content)
+        self.assertEqual(extraction.status, OPENED)
+        self.assertEqual(extraction.credited, sorted(parts))
+        self.assertEqual(extraction.refused, list(refused))
+
+    def test_every_part_of_a_message_is_credited_and_text_outside_them_is_not(self):
+        self.assert_credited(MESSAGE, b"words", PAGE)
+
+    def test_the_parts_of_an_attached_message_are_credited(self):
+        attached = b"Content-Type: message/rfc822\n\n" + MESSAGE.replace(b"q", b"inner")
+        self.assert_credited(multipart(attached), b"words", PAGE)
+
+    def test_a_file_that_does_not_start_with_mail_headers_is_not_mail(self):
+        for content in (PAGE, b"words before a header\nContent-Type: text/html\n\n" + PAGE):
+            extraction = Extraction(content)
+            self.assertEqual(extraction.status, NOT_A_MAIL_MESSAGE)
+            self.assertEqual(extraction.credited, [])
+
+    def test_a_message_nested_too_deeply_or_too_large_is_stopped(self):
+        nested = b"".join(
+            b"Content-Type: multipart/mixed; boundary=b%d\n\n--b%d\n" % (level, level)
+            for level in range(3000)
+        )
+        for content in (HEADERS + nested, HEADERS + b"\n" + bytes(LARGEST_PART)):
+            self.assertEqual(Extraction(content).status, STOPPED_BY_A_LIMIT)
+
+    def test_each_message_of_a_mailbox_is_read_on_its_own(self):
+        first = SEPARATOR + HEADERS + b"\nfirst\n\n"
+        self.assert_credited(first + SEPARATOR + MESSAGE, b"first\n\n", b"words", PAGE)
+        with_carriage_returns = (first + SEPARATOR + MESSAGE).replace(b"\n", b"\r\n")
+        self.assert_credited(with_carriage_returns, b"first\r\n\r\n", b"words", PAGE)
+
+    def test_a_line_of_text_starting_with_from_does_not_end_a_message(self):
+        body = b"words\n\nFrom the archive comes this\n\nmore words\n"
+        self.assert_credited(SEPARATOR + HEADERS + b"\n" + body, body)
+
+    def test_text_that_may_or_may_not_start_another_message_credits_nothing_from_there_on(self):
+        first = SEPARATOR + HEADERS + b"\nfirst\n\n"
+        for uncertain in (
+            SEPARATOR + b"no headers here\n",
+            b"From somewhere\nSubject: undated\n\nwords\n",
+        ):
+            content = first + SEPARATOR + HEADERS + b"\nsecond\n\n" + uncertain
+            self.assert_credited(content, b"first\n\n", refused=["uncertain-separator"])
+        not_after_a_blank_line = SEPARATOR + HEADERS + b"\nfirst\n" + SEPARATOR + MESSAGE
+        self.assert_credited(not_after_a_blank_line, refused=["uncertain-separator"])
+
+    def test_a_mailbox_quoted_inside_a_part_credits_nothing(self):
+        quoted = b"Content-Type: text/plain\n\nas follows\n\n" + SEPARATOR + HEADERS + b"\nquoted"
+        self.assert_credited(
+            SEPARATOR + multipart(quoted) + b"\n" + SEPARATOR + MESSAGE,
+            refused=["damaged-structure"],
+        )
+
+    def test_a_message_whose_structure_is_damaged_credits_none_of_its_parts(self):
+        type_of_the_message = b"Content-Type: multipart/mixed; boundary=q\n"
+        inner_never_closed = b"Content-Type: multipart/mixed; boundary=i\n\n--i\n" + WORDS
+        for damaged in (
+            MESSAGE.replace(b"; boundary=q", b""),
+            MESSAGE.replace(b"boundary=q", b"boundary=other"),
+            multipart(WORDS, ATTACHED_PAGE, end=b""),
+            multipart(ATTACHED_PAGE, inner_never_closed),
+            multipart(ATTACHED_PAGE, b"Content-Type: text/plain\nno colon here\n\nwords"),
+            MESSAGE.replace(
+                type_of_the_message, type_of_the_message + b"Content-Transfer-Encoding: base64\n"
+            ),
+        ):
+            with self.subTest(damaged):
+                self.assert_credited(damaged, refused=["damaged-structure"])
+
+    def test_a_message_that_states_its_type_or_encoding_twice_credits_none_of_its_parts(self):
+        for repeated in (b"Content-Type: text/plain", b"content-transfer-encoding: 8bit"):
+            with self.subTest(repeated):
+                message = multipart(WORDS, repeated + b"\n" + ATTACHED_PAGE)
+                self.assert_credited(message, refused=["damaged-structure"])
+
+    def test_an_attached_message_that_is_itself_encoded_credits_nothing(self):
+        attached = b"Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n"
+        message = multipart(attached + b"Subject: s\n\nwords=20here")
+        self.assert_credited(message, refused=["damaged-structure"])
+
+    def test_a_part_in_an_encoding_it_does_not_know_is_refused(self):
+        for encoding in (b"x-other", b"base64 (quoted-printable)"):
+            with self.subTest(encoding):
+                message = multipart(WORDS, encoded(encoding, PAGE_IN_BASE64))
+                self.assert_credited(message, b"words", refused=["unknown-encoding"])
+
+    def test_a_part_of_no_encoding_is_credited_as_written(self):
+        for encoding in (b"7bit", b"8BIT", b"binary"):
+            message = multipart(encoded(encoding, b"\xffa=ZZ\0"))
+            self.assert_credited(message, b"\xffa=ZZ\0")
+
+    def test_a_part_in_quoted_printable_keeps_bytes_its_character_set_would_change(self):
+        for charset in (b"utf-7", b"utf-16", b"iso-8859-1", b"no-such-set"):
+            part = b"Content-Type: text/plain; charset=" + charset + b"\n"
+            body = part + b"Content-Transfer-Encoding: quoted-printable\n\n+AGE-\xe9=41"
+            self.assert_credited(multipart(body), b"+AGE-\xe9A")
+
+    def assert_part_refused(self, encoding, body):
+        with self.subTest(body):
+            message = multipart(WORDS, encoded(encoding, body))
+            self.assert_credited(message, b"words", refused=["damaged-encoding"])
+
+    def test_a_part_in_damaged_base64_is_refused(self):
+        for body in (
+            PAGE_IN_BASE64[:5] + b"=" + PAGE_IN_BASE64[5:],
+            PAGE_IN_BASE64[:5] + b"!" + PAGE_IN_BASE64[5:],
+            PAGE_IN_BASE64.rstrip(b"="),
+            b"QQ",
+            b"QQ==QQ==",
+        ):
+            self.assert_part_refused(b"base64", body)
+
+    def test_a_part_in_quoted_printable_is_decoded(self):
+        message = multipart(encoded(b"Quoted-Printable", b"a=3D=3db=\nc=\r\nd\r\n\xe9"))
+        self.assert_credited(message, b"a==bcd\r\n\xe9")
+
+    def test_a_part_in_damaged_quoted_printable_is_refused(self):
+        for body in (
+            b"bad=ZZ",
+            b"bad=4",
+            b"bad=4\nmore",
+            b"bad==41",
+            b"ends in an escape=",
+            b"bad=\rdropped\nmore",
+            b"bad= \nmore",
+            b"ends in blanks \t\nmore",
+            b"ends in blanks ",
+        ):
+            self.assert_part_refused(b"quoted-printable", body)
+
+    def test_a_part_in_uuencode_is_decoded(self):
+        content = bytes(range(256))
+        for encoding in (b"x-uuencode", b"uuencode", b"uue", b"x-uue"):
+            message = multipart(encoded(encoding, uuencoded(content)))
+            self.assert_credited(message, content)
+        with_carriage_returns = multipart(encoded(b"uuencode", uuencoded(content)))
+        self.assert_credited(with_carriage_returns.replace(b"\n", b"\r\n"), content)
+
+    def test_a_part_in_damaged_uuencode_is_refused(self):
+        whole = uuencoded(PAGE)
+        begin, line, zero, end = whole.splitlines(keepends=True)
+        for body in (
+            b"no block at all",
+            b"words\n" + whole,
+            whole + b"words\n",
+            whole + whole,
+            begin + line + zero,
+            begin + line + end,
+            begin + line[:-3] + b"\n" + zero + end,
+            begin + line[:-1] + b"!!\n" + zero + end,
+            begin + line[:5] + b"~" + line[6:] + zero + end,
+            begin + b"\n" + line + zero + end,
+            begin + zero + line + end,
+            whole.replace(b"644", b"698"),
+        ):
+            self.assert_part_refused(b"x-uuencode", body)
+
+    def test_hostile_messages_are_read_in_time_that_grows_with_their_length(self):
+        for hostile in (
+            SEPARATOR + HEADERS + b"\n" + b"From x\n" * 100000,
+            SEPARATOR + HEADERS + b"\n" + b"From x\nX-Other: y\n" * 40000,
+            SEPARATOR + HEADERS + b"\n" + b"\nFrom x\n" + b" folded\n" * 90000,
+            multipart(encoded(b"uuencode", b"begin 644 a\n" + b"AAAAAAAAAA\n" * 80000)),
+            multipart(encoded(b"quoted-printable", b"=" * 900000)),
+            multipart(encoded(b"quoted-printable", b" " * 900000 + b"x")),
+        ):
+            started = time.monotonic()
+            self.assertEqual(Extraction(hostile).status, OPENED)
+            self.assertLess(time.monotonic() - started, 20)
+
+
+if __name__ == "__main__":
+    unittest.main(argv=[sys.argv[0], *sys.argv[2:]])

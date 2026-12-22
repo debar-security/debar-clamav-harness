@@ -58,13 +58,14 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Zip,
         Self::Zip64Entries,
         Self::PdfAttachments,
         Self::Rar,
         Self::RarExtraContent,
         Self::RarEndingAnUnsearchedObject,
+        Self::MailParts,
     ];
 
     #[must_use]
@@ -76,6 +77,7 @@ impl Extractor {
             Self::Rar => "rar",
             Self::RarExtraContent => "rar-extra-content",
             Self::RarEndingAnUnsearchedObject => "rar-ending-an-unsearched-object",
+            Self::MailParts => "mail-parts",
         }
     }
 
@@ -84,7 +86,8 @@ impl Extractor {
             Self::Zip64Entries
             | Self::PdfAttachments
             | Self::RarExtraContent
-            | Self::RarEndingAnUnsearchedObject => true,
+            | Self::RarEndingAnUnsearchedObject
+            | Self::MailParts => true,
             Self::Zip | Self::Rar => false,
         }
     }
@@ -139,6 +142,7 @@ pub enum Extractor {
     Rar,
     RarExtraContent,
     RarEndingAnUnsearchedObject,
+    MailParts,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
