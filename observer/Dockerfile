@@ -29,14 +29,15 @@ RUN cc -std=c11 -O2 -Wall -Wextra -Werror -D_GNU_SOURCE \
 FROM ${CLAMAV_IMAGE}
 ARG SEVEN_ZIP_VERSION=25.01+dfsg-1~deb13u2
 ARG QPDF_VERSION=12.2.0-1
+ARG PYTHON_VERSION=3.13.5-1
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends "7zip=${SEVEN_ZIP_VERSION}" "qpdf=${QPDF_VERSION}" \
+    && apt-get install --yes --no-install-recommends "7zip=${SEVEN_ZIP_VERSION}" "qpdf=${QPDF_VERSION}" "python3=${PYTHON_VERSION}" \
     && rm -rf /var/lib/apt/lists/*
 LABEL org.opencontainers.image.source="https://github.com/debar-security/debar-clamav-harness" \
-      org.opencontainers.image.description="Records what libclamav 1.5.4 reaches and detects, object by object, with the official databases of the pinned clamav/clamav-debian image, and extracts objects independently with 7-Zip and qpdf" \
+      org.opencontainers.image.description="Records what libclamav 1.5.4 reaches and detects, object by object, with the official databases of the pinned clamav/clamav-debian image, and extracts objects independently with 7-Zip, qpdf and Python's email package" \
       org.opencontainers.image.licenses="GPL-2.0-only"
 COPY --from=observer /build/clamav-observer /usr/local/bin/clamav-observer
-COPY independent-extract context-bound-signatures /usr/local/bin/
+COPY independent-extract independent-mail-parts context-bound-signatures /usr/local/bin/
 COPY reviewed-bytecode-names /usr/local/share/clamav-observer/
 USER clamav
 ENTRYPOINT ["/usr/local/bin/clamav-observer"]

@@ -1,0 +1,81 @@
+#!/usr/bin/python3 -I
+import email
+import re
+import sys
+
+NOT_A_MAIL_MESSAGE = 3
+STOPPED_BY_A_LIMIT = 4
+MOST_PARTS = 100000
+MAILBOX_SEPARATOR = b"From "
+HEADER_FIELD = re.compile(rb"([!-9;-~]+)[ \t]*:")
+HEADERS_ONLY_MAIL_HAS = {
+    b"content-type",
+    b"date",
+    b"from",
+    b"message-id",
+    b"mime-version",
+    b"received",
+    b"return-path",
+    b"subject",
+    b"to",
+}
+
+
+def without_mailbox_separator(message):
+    if not message.startswith(MAILBOX_SEPARATOR):
+        return message
+    return message.partition(b"\n")[2]
+
+
+def starts_with_mail_headers(message):
+    names = set()
+    for number, line in enumerate(without_mailbox_separator(message).splitlines()):
+        if not line.strip():
+            break
+        if number > 0 and line[:1] in b" \t":
+            continue
+        field = HEADER_FIELD.match(line)
+        if field is None:
+            break
+        names.add(field.group(1).lower())
+    return not names.isdisjoint(HEADERS_ONLY_MAIL_HAS)
+
+
+def messages_in(content):
+    if not content.startswith(MAILBOX_SEPARATOR):
+        return [content]
+    return re.split(rb"(?<=\n\n)(?=From )|(?<=\r\n\r\n)(?=From )", content)
+
+
+def main():
+    source, directory, largest_part = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as file:
+        content = file.read(largest_part + 1)
+    if not starts_with_mail_headers(content):
+        return NOT_A_MAIL_MESSAGE
+    if len(content) > largest_part:
+        return STOPPED_BY_A_LIMIT
+    number = 0
+    with open(directory + ".failed", "w", encoding="ascii") as refused:
+        for message in messages_in(content):
+            parsed = email.message_from_bytes(without_mailbox_separator(message))
+            for part in parsed.walk():
+                if part.is_multipart():
+                    continue
+                number += 1
+                if number > MOST_PARTS:
+                    return STOPPED_BY_A_LIMIT
+                defects_before_decoding = len(part.defects)
+                decoded = part.get_payload(decode=True)
+                if len(part.defects) > defects_before_decoding:
+                    refused.write(f"{number}\tdamaged-encoding\n")
+                elif decoded:
+                    with open(f"{directory}/{number}", "xb") as written:
+                        written.write(decoded)
+    return 0
+
+
+try:
+    sys.exit(main())
+except (MemoryError, RecursionError):
+    sys.exit(STOPPED_BY_A_LIMIT)

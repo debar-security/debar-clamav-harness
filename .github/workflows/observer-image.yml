@@ -766,6 +766,54 @@ jobs:
           fi
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Find the parts of a mail message and of each message in a mailbox, never text in a file that is not mail or a part whose encoding is damaged
+        run: |
+          mkdir -p "$RUNNER_TEMP/mail-input" "$RUNNER_TEMP/mail-extracted"
+          chmod 777 "$RUNNER_TEMP/mail-extracted"
+          python3 -I -c 'import base64, sys
+          directory = sys.argv[1]
+          page = b"<html>an attached page</html>"
+          encoded = base64.b64encode(page)
+          headers = b"From: a@example.org\nSubject: s\nMIME-Version: 1.0\n"
+          def message(attachment):
+              return (headers + b"Content-Type: multipart/mixed; boundary=q\n\npreamble\n--q\nContent-Type: text/plain\n\nwords\n"
+                      b"--q\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + attachment + b"\n--q--\n")
+          separator = b"From a@example.org Sat Jan  3 01:05:34 2026\n"
+          inputs = {
+              "message": message(encoded),
+              "mailbox": separator + headers + b"\nfirst\n\n" + separator + message(encoded),
+              "attached": headers + b"Content-Type: multipart/mixed; boundary=o\n\n--o\nContent-Type: message/rfc822\n\n" + message(encoded) + b"\n--o--\n",
+              "damaged": message(encoded[:5] + b"=" + encoded[5:]),
+              "too-deep": headers + b"".join(b"Content-Type: multipart/mixed; boundary=b%d\n\n--b%d\n" % (level, level) for level in range(3000)) + b"\nwords\n",
+              "text": b"words before a header\nContent-Type: text/html\n\n" + page,
+              "page": page,
+          }
+          for name, content in inputs.items():
+              open(directory + "/" + name, "wb").write(content)' "$RUNNER_TEMP/mail-input"
+          set --
+          for name in message mailbox attached damaged too-deep text page; do set -- "$@" "/input/$name" "/extracted/$name"; done
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/mail-input:/input:ro" \
+            --volume "$RUNNER_TEMP/mail-extracted:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
+          page="$(sha256sum < "$RUNNER_TEMP/mail-input/page" | cut -d ' ' -f 1)"
+          for found in message mailbox attached; do
+            test -f "$RUNNER_TEMP/mail-extracted/$found/mail-parts.opened"
+            find "$RUNNER_TEMP/mail-extracted/$found/mail-parts" -type f -exec sha256sum {} + | grep --quiet "^$page "
+          done
+          test "$(find "$RUNNER_TEMP/mail-extracted/message/mail-parts" -type f | wc -l)" -eq 2
+          test "$(find "$RUNNER_TEMP/mail-extracted/mailbox/mail-parts" -type f | wc -l)" -eq 3
+          test "$(find "$RUNNER_TEMP/mail-extracted/damaged/mail-parts" -type f | wc -l)" -eq 1
+          grep --quiet "damaged-encoding" "$RUNNER_TEMP/mail-extracted/damaged/mail-parts.failed"
+          test -f "$RUNNER_TEMP/mail-extracted/too-deep/mail-parts.stopped"
+          test ! -e "$RUNNER_TEMP/mail-extracted/too-deep/mail-parts.opened"
+          for not_mail in text page; do
+            test -f "$RUNNER_TEMP/mail-extracted/$not_mail/extraction.finished"
+            test ! -e "$RUNNER_TEMP/mail-extracted/$not_mail/mail-parts.opened"
+            test ! -e "$RUNNER_TEMP/mail-extracted/$not_mail/mail-parts.stopped"
+          done
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
       - name: Log in to the GitHub container registry
         run: echo "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
         env:
