@@ -1,0 +1,114 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import io
+import struct
+import sys
+import zipfile
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from ole2_documents import (
+    Storage,
+    Stream,
+    compressed_storage,
+    filler,
+    native_stream,
+    ole2_document,
+    package,
+    powerpoint_stream,
+    workbook_stream,
+)
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def archive():
+    written = io.BytesIO()
+    with zipfile.ZipFile(written, "w") as members:
+        entry = zipfile.ZipInfo("report.bin", date_time=(1980, 1, 1, 0, 0, 0))
+        members.writestr(entry, filler(600, "a member") + GENERIC + filler(200, "the rest"))
+    return written.getvalue()
+
+
+def pdf():
+    page = b"BT /F1 12 Tf 72 720 Td (An attached page) Tj ET\n" + GENERIC
+    objects = [
+        b"<</Type /Catalog /Pages 2 0 R>>",
+        b"<</Type /Pages /Kids [3 0 R] /Count 1>>",
+        b"<</Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R>>",
+        b"<</Length %d>>\nstream\n" % len(page) + page + b"\nendstream",
+    ]
+    written, offsets = b"%PDF-1.4\n", []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(written))
+        written += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    table = b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    return (
+        written
+        + b"xref\n0 5\n0000000000 65535 f \n"
+        + table
+        + b"trailer\n<</Size 5 /Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % len(written)
+    )
+
+
+def executable():
+    code = (b"\x31\xc0\xc3" + GENERIC).ljust(512, b"\x00")
+    optional = (
+        struct.pack("<HBBIIIIII", 0x10B, 14, 0, 512, 0, 0, 0x1000, 0x1000, 0x2000)
+        + struct.pack("<IIIHHHHHHIIIIHH", 0x400000, 0x1000, 0x200, 6, 0, 0, 0, 6, 0, 0, 0x2000, 0x200, 0, 3, 0)
+        + struct.pack("<IIIIII", 0x100000, 0x1000, 0x100000, 0x1000, 0, 16)
+        + bytes(16 * 8)
+    )
+    section = b".text\x00\x00\x00" + struct.pack(
+        "<IIIIIIHHI", len(code), 0x1000, len(code), 0x200, 0, 0, 0, 0, 0x60000020
+    )
+    header = (
+        b"MZ".ljust(0x3C, b"\x00")
+        + struct.pack("<I", 0x40)
+        + b"PE\x00\x00"
+        + struct.pack("<HHIIIHH", 0x14C, 1, 0, 0, 0, len(optional), 0x0102)
+        + optional
+        + section
+    )
+    return header.ljust(0x200, b"\x00") + code
+
+
+def word_document(*native_streams):
+    objects = [Storage(f"_{number}", native) for number, native in enumerate(native_streams, 1234567890)]
+    return ole2_document(Stream("WordDocument", filler(4200, "text")), Storage("ObjectPool", *objects))
+
+
+packaged = [
+    native_stream(package(b"report.zip", archive())),
+    native_stream(package(b"report.pdf", pdf())),
+    native_stream(package(b"report.exe", executable())),
+]
+write("ole2-word-packaged-files.doc", word_document(*packaged))
+write(
+    "ole2-excel-packaged-files.xls",
+    ole2_document(
+        workbook_stream(), *[Storage(f"MBD{number:08X}", native) for number, native in enumerate(packaged, 1)]
+    ),
+)
+write(
+    "ole2-powerpoint-packaged-files.ppt",
+    ole2_document(powerpoint_stream(*[compressed_storage(ole2_document(native)) for native in packaged])),
+)
+
+large = package(b"large.bin", filler(9000, "a large file") + GENERIC + filler(9000, "the rest of it"))
+write("ole2-package-cut-short.doc", word_document(native_stream(large[:-500])))
+write("ole2-package-shorter-than-it-says.doc", word_document(native_stream(large, len(large) + 4000)))
+write("ole2-package-without-a-file.doc", word_document(native_stream(package(b"report.zip", b"")[:-2])))
+write("ole2-native-equation.doc", word_document(native_stream(b"\x1c\x00" + filler(600, "an equation"))))
+PYTHON

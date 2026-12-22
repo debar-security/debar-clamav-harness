@@ -180,6 +180,9 @@ jobs:
             known-differences: debar-known-differences-cpio.jsonl
             fixture-sets: cpio
             matching: first
+          - name: the files packaged in OLE2 documents
+            known-differences: debar-known-differences-ole2.jsonl
+            fixture-sets: ole2
           - name: the packed Windows executables
             known-differences: debar-known-differences-packed-executables.jsonl
             fixture-sets: packed-executables
