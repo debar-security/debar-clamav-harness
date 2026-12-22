@@ -1,5 +1,5 @@
 name: Compare Debar with the reference scanner
-run-name: ${{ inputs.debar-issue != '' && format('Judge the commit that closed debar-security/debar#{0}', inputs.debar-issue) || format('Compare Debar {0} with the reference scanner', inputs.debar-ref || 'main') }}
+run-name: ${{ inputs.debar-issues != '' && format('Judge the commit that closed debar-security/debar{0} at {1}', inputs.debar-issues, inputs.debar-ref) || format('Compare Debar {0} with the reference scanner', inputs.debar-ref || 'main') }}
 
 on:
   push:
@@ -24,11 +24,16 @@ on:
         required: false
         type: string
         default: main
-      debar-issue:
-        description: The Debar issue whose closing commit debar-ref is, when the poll of closed issues asks for the judgement.
+      debar-issues:
+        description: "The Debar issues the commit debar-ref closed, as '#12, #34', when the poll of closed issues asks for the judgement."
         required: false
         type: string
         default: ""
+      debar-attributing:
+        description: Judge the commit only to find where a difference that a newer commit failed came in, so a pass leaves the regression issue open.
+        required: false
+        type: boolean
+        default: false
       judge-again:
         description: Judge the commit even when this harness commit has already judged it.
         required: false
@@ -38,7 +43,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ inputs.debar-issue || inputs.debar-ref || github.ref }}
+  group: ${{ github.workflow }}-${{ inputs.debar-ref || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -49,7 +54,9 @@ jobs:
     outputs:
       debar-sha: ${{ steps.commit.outputs.sha }}
       judgement-key: ${{ steps.commit.outputs.judgement-key }}
-      judge: ${{ steps.judged.outputs.cache-hit != 'true' || inputs.judge-again == true || inputs.debar-issue != '' }}
+      reported-key: ${{ steps.commit.outputs.reported-key }}
+      earlier-judgement: ${{ steps.earlier.outputs.judgement }}
+      judge: ${{ steps.earlier.outputs.judgement == '' || inputs.judge-again == true }}
     steps:
       - name: Resolve the Debar commit
         id: commit
@@ -57,18 +64,33 @@ jobs:
           sha="$(gh api "repos/debar-security/debar/commits/${DEBAR_REF:-main}" --jq .sha)"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "judgement-key=judgement-debar-$sha-harness-$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          echo "Debar ${DEBAR_REF:-main} is $sha${DEBAR_ISSUE:+, the commit that closed debar-security/debar#$DEBAR_ISSUE}" >> "$GITHUB_STEP_SUMMARY"
+          echo "reported-key=reported-debar-$sha-harness-$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "Debar ${DEBAR_REF:-main} is $sha${DEBAR_ISSUES:+, the commit that closed debar-security/debar$DEBAR_ISSUES}" >> "$GITHUB_STEP_SUMMARY"
         env:
           DEBAR_REF: ${{ inputs.debar-ref }}
-          DEBAR_ISSUE: ${{ inputs.debar-issue }}
+          DEBAR_ISSUES: ${{ inputs.debar-issues }}
           GH_TOKEN: ${{ github.token }}
       - name: Look for an earlier judgement of this commit by this harness commit
-        id: judged
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: judgement
-          key: ${{ steps.commit.outputs.judgement-key }}
-          lookup-only: true
+          key: ${{ steps.commit.outputs.judgement-key }}-none
+          restore-keys: ${{ steps.commit.outputs.judgement-key }}-
+      - name: Read the earlier judgement
+        id: earlier
+        run: |
+          judgement=
+          if [ -f judgement ]; then
+              judgement="$(cat judgement)"
+              case "$judgement" in
+                passed | failed) ;;
+                *) echo "The earlier judgement is '$judgement', neither passed nor failed." >&2; exit 1 ;;
+              esac
+              echo "Debar $DEBAR_SHA was already judged by harness $GITHUB_SHA: $judgement" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "judgement=$judgement" >> "$GITHUB_OUTPUT"
+        env:
+          DEBAR_SHA: ${{ steps.commit.outputs.sha }}
 
   compare:
     name: ${{ matrix.name }}
@@ -249,7 +271,7 @@ jobs:
   report:
     name: report the judgement
     needs: [choose, compare]
-    if: always() && needs.choose.outputs.judge == 'true'
+    if: always() && needs.choose.result == 'success' && (needs.choose.outputs.judge == 'true' || inputs.debar-issues != '')
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -259,29 +281,48 @@ jobs:
         with:
           persist-credentials: false
       - name: Write the judgement
+        id: judged
         run: |
-          case "$COMPARISON" in
-            success) echo passed ;;
-            failure) echo failed ;;
-            *) echo "The comparison did not finish ($COMPARISON); nothing is judged." >&2; exit 1 ;;
-          esac > judgement
+          if [ "$JUDGE" != true ]; then
+              echo "$EARLIER_JUDGEMENT" > judgement
+          else
+              case "$COMPARISON" in
+                success) echo passed ;;
+                failure) echo failed ;;
+                *) echo "The comparison did not finish ($COMPARISON); nothing is judged." >&2; exit 1 ;;
+              esac > judgement
+          fi
           echo "Debar $DEBAR_SHA, judged by harness $GITHUB_SHA: $(cat judgement)" >> "$GITHUB_STEP_SUMMARY"
+          echo "judgement=$(cat judgement)" >> "$GITHUB_OUTPUT"
         env:
+          JUDGE: ${{ needs.choose.outputs.judge }}
+          EARLIER_JUDGEMENT: ${{ needs.choose.outputs.earlier-judgement }}
           COMPARISON: ${{ needs.compare.result }}
           DEBAR_SHA: ${{ needs.choose.outputs.debar-sha }}
       - name: Remember the judgement, so later runs skip this commit
+        if: needs.choose.outputs.judge == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: judgement
-          key: ${{ needs.choose.outputs.judgement-key }}
+          key: ${{ needs.choose.outputs.judgement-key }}-${{ steps.judged.outputs.judgement }}-${{ github.run_id }}
       - name: Keep the regression issue up to date
-        if: github.ref == 'refs/heads/main' && (inputs.debar-issue != '' || inputs.debar-ref == '' || inputs.debar-ref == 'main')
-        run: ./report-judgement "$(cat judgement)" "$DEBAR_SHA" "$RUN_URL" "$DEBAR_ISSUE"
+        id: report
+        if: github.ref == 'refs/heads/main' && (inputs.debar-issues != '' || inputs.debar-ref == '' || inputs.debar-ref == 'main')
+        run: |
+          ./report-judgement $( [ "$ATTRIBUTING" = true ] && echo --attributing ) "$(cat judgement)" "$DEBAR_SHA" "$RUN_URL" "$DEBAR_ISSUES"
+          echo "reported=true" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           DEBAR_SHA: ${{ needs.choose.outputs.debar-sha }}
-          DEBAR_ISSUE: ${{ inputs.debar-issue }}
+          DEBAR_ISSUES: ${{ inputs.debar-issues }}
+          ATTRIBUTING: ${{ inputs.debar-attributing }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      - name: Remember that main reported the judgement, so the poll of closed issues counts the commit as judged
+        if: steps.report.outputs.reported == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: judgement
+          key: ${{ needs.choose.outputs.reported-key }}-${{ steps.judged.outputs.judgement }}-${{ github.run_id }}
       - name: Fail when the comparison found new differences
         run: test "$(cat judgement)" = passed
