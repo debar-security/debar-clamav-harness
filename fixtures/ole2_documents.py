@@ -16,8 +16,9 @@ WORKBOOK_BEGINNING, WORKBOOK_END = 0x0809, 0x000A
 
 
 class Stream:
-    def __init__(self, name, contents):
+    def __init__(self, name, contents, last_sector_first=False):
         self.name, self.contents, self.kind, self.children = name, contents, STREAM, ()
+        self.last_sector_first = last_sector_first
 
 
 class Storage:
@@ -29,13 +30,19 @@ class Sectors:
     def __init__(self, bytes_each):
         self.bytes_each, self.next, self.content = bytes_each, [], b""
 
-    def chained(self, content):
+    def chained(self, content, last_sector_first=False):
         if not content:
             return END_OF_CHAIN
         first = len(self.next)
         count = -(-len(content) // self.bytes_each)
+        content = content.ljust(count * self.bytes_each, b"\x00")
+        if last_sector_first:
+            self.next += [END_OF_CHAIN, *range(first, first + count - 1)]
+            starts = reversed(range(0, len(content), self.bytes_each))
+            self.content += b"".join(content[at : at + self.bytes_each] for at in starts)
+            return first + count - 1
         self.next += [*range(first + 1, first + count), END_OF_CHAIN]
-        self.content += content.ljust(count * self.bytes_each, b"\x00")
+        self.content += content
         return first
 
     def table(self, sector_bytes):
@@ -74,7 +81,7 @@ def ole2_document(*children, sector_bytes=512, linked_to_nothing=()):
     for index, node in enumerate(nodes):
         if node.kind == STREAM:
             holding = mini_sectors if sizes[index] < MINI_STREAM_CUTOFF else sectors
-            starts[index] = holding.chained(node.contents)
+            starts[index] = holding.chained(node.contents, node.last_sector_first)
     starts[0], sizes[0] = sectors.chained(mini_sectors.content), len(mini_sectors.content)
     directory = b"".join(
         directory_entry(node, right.get(index, FREE), child.get(index, FREE), starts[index], sizes[index])

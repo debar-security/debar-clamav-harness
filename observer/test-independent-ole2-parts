@@ -91,6 +91,12 @@ class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
                 )
                 self.assert_credited(document, SMALL, LARGE)
 
+    def test_a_stream_is_credited_in_the_order_its_chain_gives_not_the_order_its_sectors_lie_in(self):
+        document = ole2_document(
+            Stream("Small", SMALL, last_sector_first=True), Stream("Large", LARGE, last_sector_first=True)
+        )
+        self.assert_credited(document, SMALL, LARGE)
+
     def test_a_compressed_stream_is_credited_as_stored_and_inflated(self):
         self.assert_credited(ole2_document(Stream("Held", compressed(FILE))), compressed(FILE), FILE)
 

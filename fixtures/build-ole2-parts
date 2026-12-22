@@ -56,7 +56,7 @@ write(
     ole2_document(
         workbook_stream(pictures),
         Stream("Report", detected(5000, "a stream beside the workbook")),
-        Storage("Outer", Storage("Inner", Stream("Archive", archive("a stream in a storage")))),
+        Storage("Outer", Storage("Inner", Stream("Archive", archive("a stream in a storage"), last_sector_first=True))),
         Stream("Compressed", compressed(detected(3000, "a compressed stream of a workbook"))),
     ),
 )
@@ -65,7 +65,7 @@ write(
     ole2_document(
         *[Stream(f"Table{number}", detected(300 * number, f"table {number}")) for number in range(1, 9)],
         Stream("Files", detected(20000, "the files of an installer")),
-        Stream("Archive", archive("an installer")),
+        Stream("Archive", archive("an installer"), last_sector_first=True),
         sector_bytes=4096,
     ),
 )
