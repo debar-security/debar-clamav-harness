@@ -30,20 +30,25 @@ closed_by() {
 }
 
 run() {
-    local id="$1" issues="$2" commit="$3" status="$4" conclusion="$5" created="$6"
+    local id="$1" issues="$2" commit="$3" status="$4" conclusion="$5" created="$6" branch="${7:-main}"
     local at=
     if [ -n "$commit" ]; then
         at=" at $commit"
     fi
     jq --null-input --compact-output --argjson id "$id" --arg issues "$issues" --arg at "$at" --arg status "$status" \
-        --arg conclusion "$conclusion" --arg created "2026-12-22T$created" \
+        --arg conclusion "$conclusion" --arg created "2026-12-22T$created" --arg branch "$branch" \
         '{databaseId: $id, displayTitle: "Judge the commit that closed debar-security/debar\($issues)\($at)", status: $status,
-          conclusion: $conclusion, createdAt: $created, headSha: "h1"}'
+          conclusion: $conclusion, createdAt: $created, headSha: "h1", headBranch: $branch}'
 }
 
-remembered() {
-    local commit="$1" outcome="$2" created="$3"
-    printf '{"key": "judgement-debar-%s-harness-h1-%s-1", "createdAt": "2026-12-22T%s"}' "$commit" "$outcome" "$created"
+reported() {
+    local commit="$1" outcome="$2" created="$3" ref="${4:-refs/heads/main}"
+    printf '{"key": "reported-debar-%s-harness-h1-%s-1", "ref": "%s", "createdAt": "2026-12-22T%s"}' "$commit" "$outcome" "$ref" "$created"
+}
+
+remembered_by_a_run_that_did_not_report() {
+    local commit="$1" outcome="$2" created="$3" ref="${4:-refs/heads/main}"
+    printf '{"key": "judgement-debar-%s-harness-h1-%s-7", "ref": "%s", "createdAt": "2026-12-22T%s"}' "$commit" "$outcome" "$ref" "$created"
 }
 
 world() {
@@ -156,7 +161,7 @@ fi
 name="a commit that passed is not judged again, and covers the older ones"
 if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z),$(issue 2 2026-12-22T02:00:00Z)" \
         "$(closed_by 1 "$c1"),$(closed_by 2 "$c2")" \
-        "$(run 10 '#2, #3' "$c2" completed success 02:10:00Z)" "" "\"$c1...$c2\": {\"status\": \"ahead\"}")"; then
+        "$(run 10 '#2, #3' "$c2" completed success 02:10:00Z)" "$(reported "$c2" passed 02:09:00Z)" "\"$c1...$c2\": {\"status\": \"ahead\"}")"; then
     expect_dispatches "$name" 0
     expect_summary "$name: says why" "covered by the passing judgement of debar-security/debar@$c2"
 fi
@@ -171,7 +176,7 @@ fi
 name="when the newest commit failed the waiting commits are judged to attribute it, marked as attributions"
 if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z),$(issue 2 2026-12-22T02:00:00Z),$(issue 3 2026-12-22T03:00:00Z)" \
         "$(closed_by 1 "$c1"),$(closed_by 2 "$c2"),$(closed_by 3 "$c3")" \
-        "$(run 10 '#3' "$c3" completed failure 03:10:00Z)" "$(remembered "$c3" failed 03:09:00Z)" \
+        "$(run 10 '#3' "$c3" completed failure 03:10:00Z)" "$(reported "$c3" failed 03:09:00Z)" \
         "\"$c1...$c3\": {\"status\": \"ahead\"}, \"$c2...$c3\": {\"status\": \"ahead\"}" | with_regression_issue_open)"; then
     expect_dispatches "$name" 1 "debar-ref=$c2" 'debar-issues=#2' 'debar-attributing=true'
 fi
@@ -179,7 +184,7 @@ fi
 name="a failure with no regression issue open is not attributed"
 if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z),$(issue 2 2026-12-22T02:00:00Z),$(issue 3 2026-12-22T03:00:00Z)" \
         "$(closed_by 1 "$c1"),$(closed_by 2 "$c2"),$(closed_by 3 "$c3")" \
-        "$(run 10 '#3' "$c3" completed failure 03:10:00Z)" "$(remembered "$c3" failed 03:09:00Z)" \
+        "$(run 10 '#3' "$c3" completed failure 03:10:00Z)" "$(reported "$c3" failed 03:09:00Z)" \
         "\"$c1...$c3\": {\"status\": \"ahead\"}, \"$c2...$c3\": {\"status\": \"ahead\"}")"; then
     expect_dispatches "$name" 0
     expect_summary "$name: says why" 'no regression issue is open'
@@ -211,6 +216,55 @@ poll_outcome "$(world "$(issue 1 2026-12-22T01:00:00Z)" '"1": [{"event": "closed
     | jq --compact-output --arg sha "$main_at_close" '.main_head_at_close = [{"sha": $sha}] | .failing = ["issues/1/events"]')"
 if [ "$poll_status" -ne 0 ]; then
     expect_dispatches "$name" 0
+else
+    echo "FAILED: $name: the poll finished as if nothing had gone wrong"
+    failures=$((failures + 1))
+fi
+
+for outcome in failed passed; do
+    name="a commit judged $outcome by a comparison asked for by hand, which reported nothing, is asked for again"
+    if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z)" "$(closed_by 1 "$c1")" "" \
+            "$(remembered_by_a_run_that_did_not_report "$c1" "$outcome" 01:09:00Z)")"; then
+        expect_dispatches "$name" 1 "debar-ref=$c1" 'debar-issues=#1'
+    fi
+done
+
+for outcome in failed passed; do
+    name="a commit reported $outcome from main is not asked for again"
+    if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z)" "$(closed_by 1 "$c1")" "" \
+            "$(reported "$c1" "$outcome" 01:09:00Z)")"; then
+        expect_dispatches "$name" 0
+    fi
+done
+
+for outcome in failed passed; do
+    name="a commit reported $outcome from a harness branch is asked for again"
+    if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z)" "$(closed_by 1 "$c1")" "" \
+            "$(reported "$c1" "$outcome" 01:09:00Z refs/heads/known-differences-for-a-fixture)")"; then
+        expect_dispatches "$name" 1 "debar-ref=$c1"
+    fi
+done
+
+name="a judgement in flight on a harness branch holds nothing back"
+if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z)" "$(closed_by 1 "$c1")" \
+        "$(run 10 '#1' "$c1" in_progress '' 01:10:00Z some-harness-branch)")"; then
+    expect_dispatches "$name" 1 "debar-ref=$c1"
+fi
+
+name="a commit that two runs ended without reporting is asked for once more"
+if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z)" "$(closed_by 1 "$c1")" \
+        "$(run 10 '#1' "$c1" completed failure 01:10:00Z),$(run 11 '#1' "$c1" completed failure 02:10:00Z)" \
+        "$(remembered_by_a_run_that_did_not_report "$c1" passed 01:09:00Z)")"; then
+    expect_dispatches "$name" 1 "debar-ref=$c1"
+fi
+
+name="a commit that three runs ended without reporting is given up on, loudly"
+poll_outcome "$(world "$(issue 1 2026-12-22T01:00:00Z)" "$(closed_by 1 "$c1")" \
+    "$(run 10 '#1' "$c1" completed failure 01:10:00Z),$(run 11 '#1' "$c1" completed failure 02:10:00Z),$(run 12 '#1' "$c1" completed success 03:10:00Z)" \
+    "$(remembered_by_a_run_that_did_not_report "$c1" passed 01:09:00Z)")"
+if [ "$poll_status" -ne 0 ]; then
+    expect_dispatches "$name" 0
+    expect_summary "$name: says so" 'is not asked for again'
 else
     echo "FAILED: $name: the poll finished as if nothing had gone wrong"
     failures=$((failures + 1))

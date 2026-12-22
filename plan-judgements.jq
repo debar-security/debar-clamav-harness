@@ -2,15 +2,15 @@ def commit_name: "debar-security/debar@\(.)";
 
 def issue_names: map("debar-security/debar#\(.)") | join(", ");
 
-def remembered_judgements:
+def reported_judgements:
   [.cache_entries[] as $entry
     | $entry.key
-    | capture("^judgement-debar-(?<commit>.+)-harness-(?<harness>.+)-(?<outcome>passed|failed)-(?<run>[0-9]+)$")
+    | capture("^reported-debar-(?<commit>.+)-harness-(?<harness>.+)-(?<outcome>passed|failed)-(?<run>[0-9]+)$")
     | {commit, state: .outcome, created_at: $entry.created_at}];
 
 def commit_states:
-  (remembered_judgements | group_by(.commit)
-    | map({key: .[0].commit, value: (sort_by(.created_at) | last | .state)}) | from_entries) as $remembered
+  (reported_judgements | group_by(.commit)
+    | map({key: .[0].commit, value: (sort_by(.created_at) | last | .state)}) | from_entries) as $reported
   | (.runs | map(select(.commit != null))) as $runs
   | ([$runs[].commit] + [.closed[].commit] | unique)
   | map(. as $commit
@@ -19,11 +19,10 @@ def commit_states:
           commit: $commit,
           state: (
             if any($mine[]; .status != "completed") then "inflight"
-            elif $remembered[$commit] != null then $remembered[$commit]
-            elif any($mine[]; .conclusion == "success") then "passed"
+            elif $reported[$commit] != null then $reported[$commit]
             else null
             end),
-          unfinished: [$mine[] | select(.status == "completed" and .conclusion != "success") | {id, conclusion}] | sort_by(.id)
+          earlier_runs: [$mine[] | select(.status == "completed") | {id, conclusion}] | sort_by(.id)
         });
 
 def waiting_groups($states):
@@ -36,7 +35,7 @@ def waiting_groups($states):
       closed_at: (map(.closed_at) | min)
     })
   | map(select($judged[.commit] | not))
-  | map(. as $group | . + {unfinished: ([$states[] | select(.commit == $group.commit) | .unfinished] | first // [])});
+  | map(. as $group | . + {earlier_runs: ([$states[] | select(.commit == $group.commit) | .earlier_runs] | first // [])});
 
 def state_mode:
   commit_states as $states
@@ -56,9 +55,11 @@ def contains_commit($relations; $outer; $inner):
     (.base == $inner and .head == $outer and (.status == "ahead" or .status == "identical"))
     or (.base == $outer and .head == $inner and (.status == "behind" or .status == "identical")));
 
-def unfinished_note($group):
-  "\($group.commit | commit_name), which closed \($group.issues | issue_names): a judgement ended without judging it: "
-  + ($group.unfinished | map("run \(.id) (\(.conclusion))") | join(", "));
+def earlier_runs_note($group):
+  "\($group.commit | commit_name), which closed \($group.issues | issue_names): an earlier run did not report it from main: "
+  + ($group.earlier_runs | map("run \(.id) (\(.conclusion))") | join(", "));
+
+def attempts_before_giving_up: 3;
 
 def plan_mode:
   . as $state
@@ -69,12 +70,15 @@ def plan_mode:
   | [$state.waiting[]
       | . as $group
       | . + {
+          attempted: [$group.earlier_runs[] | select(.conclusion == "success" or .conclusion == "failure") | .id],
           covered_by: ([$ledger[] | select(.state == "passed" and contains_commit($relations; .commit; $group.commit)) | .commit] | first),
           awaiting: ([$ledger[] | select(.state == "inflight" and contains_commit($relations; .commit; $group.commit)) | .commit] | first),
           under_failure: any($ledger[]; .state == "failed" and contains_commit($relations; .commit; $group.commit)),
           above_failure: ([$ledger[] | select(.state == "failed" and .commit != $group.commit and contains_commit($relations; $group.commit; .commit)) | .commit] | first)
         }] as $groups
-  | ($groups | map(select(.covered_by == null and .awaiting == null))) as $candidates
+  | ($groups | map(select(.covered_by == null and .awaiting == null))) as $unsettled
+  | ($unsettled | map(select(.attempted | length >= attempts_before_giving_up))) as $given_up
+  | ($unsettled - $given_up) as $candidates
   | (if $one_in_flight then null
      else
        ($candidates | map(select(.under_failure | not))) as $fresh
@@ -86,13 +90,15 @@ def plan_mode:
      end) as $chosen
   | {
       judge: ($chosen | if . == null then null else {commit, issues, attributing} end),
+      gave_up: [$given_up[] | {commit, runs: .attempted}],
       notes: (
-        [$state.waiting[] | select(.unfinished | length > 0) | . as $group | unfinished_note($group)]
+        [$state.waiting[] | select(.earlier_runs | length > 0) | . as $group | earlier_runs_note($group)]
         + [$groups[]
             | . as $group
             | "\($group.commit | commit_name), which closed \($group.issues | issue_names): "
               + (if $group.covered_by != null then "covered by the passing judgement of \($group.covered_by | commit_name), which contains it, so it is not judged"
                  elif $group.awaiting != null then "waits for the judgement in flight of \($group.awaiting | commit_name), which contains it"
+                 elif ($given_up | any(.commit == $group.commit)) then "is not asked for again: runs \($group.attempted | map(tostring) | join(", ")) each ended without reporting it from main, so something keeps it from being reported; read their logs"
                  elif $group.under_failure and ($regression_open | not) then "needs no attribution: it lies under a failed commit, but no regression issue is open, so there is no difference to find where it came in"
                  elif $group.under_failure and $group.above_failure != null then "needs no judgement of its own: it lies above \($group.above_failure | commit_name), which failed, so the difference came in at or before that commit"
                  elif $chosen != null and $chosen.commit == $group.commit then "is judged now\(if $chosen.attributing then ", to find whether the difference that a later commit failed came in at or before it" else "" end)"

@@ -54,6 +54,7 @@ jobs:
     outputs:
       debar-sha: ${{ steps.commit.outputs.sha }}
       judgement-key: ${{ steps.commit.outputs.judgement-key }}
+      reported-key: ${{ steps.commit.outputs.reported-key }}
       earlier-judgement: ${{ steps.earlier.outputs.judgement }}
       judge: ${{ steps.earlier.outputs.judgement == '' || inputs.judge-again == true }}
     steps:
@@ -63,6 +64,7 @@ jobs:
           sha="$(gh api "repos/debar-security/debar/commits/${DEBAR_REF:-main}" --jq .sha)"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "judgement-key=judgement-debar-$sha-harness-$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "reported-key=reported-debar-$sha-harness-$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           echo "Debar ${DEBAR_REF:-main} is $sha${DEBAR_ISSUES:+, the commit that closed debar-security/debar$DEBAR_ISSUES}" >> "$GITHUB_STEP_SUMMARY"
         env:
           DEBAR_REF: ${{ inputs.debar-ref }}
@@ -304,8 +306,11 @@ jobs:
           path: judgement
           key: ${{ needs.choose.outputs.judgement-key }}-${{ steps.judged.outputs.judgement }}-${{ github.run_id }}
       - name: Keep the regression issue up to date
+        id: report
         if: github.ref == 'refs/heads/main' && (inputs.debar-issues != '' || inputs.debar-ref == '' || inputs.debar-ref == 'main')
-        run: ./report-judgement $( [ "$ATTRIBUTING" = true ] && echo --attributing ) "$(cat judgement)" "$DEBAR_SHA" "$RUN_URL" "$DEBAR_ISSUES"
+        run: |
+          ./report-judgement $( [ "$ATTRIBUTING" = true ] && echo --attributing ) "$(cat judgement)" "$DEBAR_SHA" "$RUN_URL" "$DEBAR_ISSUES"
+          echo "reported=true" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -313,5 +318,11 @@ jobs:
           DEBAR_ISSUES: ${{ inputs.debar-issues }}
           ATTRIBUTING: ${{ inputs.debar-attributing }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      - name: Remember that main reported the judgement, so the poll of closed issues counts the commit as judged
+        if: steps.report.outputs.reported == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: judgement
+          key: ${{ needs.choose.outputs.reported-key }}-${{ steps.judged.outputs.judgement }}-${{ github.run_id }}
       - name: Fail when the comparison found new differences
         run: test "$(cat judgement)" = passed

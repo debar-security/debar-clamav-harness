@@ -80,15 +80,15 @@ collect_closed_issues() {
 
 collect_judgement_runs() {
     gh run list --workflow compare-debar.yml --limit 1000 \
-        --json databaseId,displayTitle,status,conclusion,createdAt \
-        | jq --compact-output --arg since "$since" --arg prefix "$judgement_title_prefix" 'map(select((.displayTitle | startswith($prefix)) and .createdAt >= $since)
+        --json databaseId,displayTitle,status,conclusion,createdAt,headBranch \
+        | jq --compact-output --arg since "$since" --arg prefix "$judgement_title_prefix" 'map(select(.headBranch == "main" and (.displayTitle | startswith($prefix)) and .createdAt >= $since)
             | {id: .databaseId, status, conclusion, created_at: .createdAt,
                commit: ([.displayTitle | capture(" at (?<commit>[0-9a-f]{40})$") | .commit] | first)})' > "$work/runs.json"
 }
 
-collect_remembered_judgements() {
-    gh cache list --key judgement-debar- --limit 1000 --json key,createdAt \
-        | jq --compact-output 'map({key, created_at: .createdAt})' > "$work/cache-entries.json"
+collect_reported_judgements() {
+    gh cache list --key reported-debar- --limit 1000 --json key,createdAt,ref \
+        | jq --compact-output 'map(select(.ref == "refs/heads/main") | {key, created_at: .createdAt})' > "$work/cache-entries.json"
 }
 
 regression_issue_is_open() {
@@ -120,7 +120,7 @@ relate_waiting_commits_to_judged_ones() {
 say "Debar issues closed as completed since $since"
 collect_closed_issues
 collect_judgement_runs
-collect_remembered_judgements
+collect_reported_judgements
 regression_open="$(regression_issue_is_open)"
 
 jq --null-input --slurpfile closed "$work/closed.json" --slurpfile runs "$work/runs.json" --slurpfile entries "$work/cache-entries.json" \
@@ -143,6 +143,12 @@ if [ -n "$commit" ]; then
     say "Asked for the judgement of $debar@$commit, which closed $issues in $debar"
 else
     say "No judgement to ask for"
+fi
+
+gave_up="$(jq --raw-output '.gave_up | length' "$work/plan.json")"
+if [ "$gave_up" -gt 0 ]; then
+    echo "poll-debar-issues: $gave_up commit(s) were asked for several times and never reported from main; see the notes above" >&2
+    exit 1
 fi
 
 if [ "$unresolved" -gt 0 ]; then

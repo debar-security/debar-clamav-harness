@@ -41,9 +41,9 @@ run() {
         "$id" "$commit" "$status" "$conclusion" "$created"
 }
 
-recorded() {
+reported() {
     local commit="$1" outcome="$2" created="$3" run_id="${4:-1}"
-    printf '{"key":"judgement-debar-%s-harness-h1-%s-%s","created_at":"2026-12-22T%sZ"}' "$commit" "$outcome" "$run_id" "$created"
+    printf '{"key":"reported-debar-%s-harness-h1-%s-%s","created_at":"2026-12-22T%sZ"}' "$commit" "$outcome" "$run_id" "$created"
 }
 
 scenario() {
@@ -61,17 +61,17 @@ expect "of several waiting commits only the newest is judged" \
     '.judge == {commit: "c3", issues: [3, 4], attributing: false}'
 
 expect "an issue is not judged twice when its commit already passed" \
-    "$(scenario "$(closed 1 c1 01:00:00)" "$(run 10 c1 completed success 01:10:00)" "" "")" \
+    "$(scenario "$(closed 1 c1 01:00:00)" "$(run 10 c1 completed success 01:10:00)" "$(reported c1 passed 01:09:00)" "")" \
     '.judge == null and .notes == []'
 
 expect "older commits are covered by a newer commit that passed" \
     "$(scenario "$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00),$(closed 3 c3 03:00:00)" \
-        "$(run 10 c3 completed success 03:10:00)" "" '"c1 c3":"ahead","c2 c3":"ahead"')" \
+        "$(run 10 c3 completed success 03:10:00)" "$(reported c3 passed 03:09:00)" '"c1 c3":"ahead","c2 c3":"ahead"')" \
     '.judge == null and (.notes | length) == 2 and (.notes | all(test("covered by the passing judgement of debar-security/debar@c3")))'
 
 expect "a commit the passing judgement does not contain is judged" \
     "$(scenario "$(closed 1 c1 01:00:00),$(closed 3 c3 03:00:00)" \
-        "$(run 10 c3 completed success 03:10:00)" "" '"c1 c3":"diverged"')" \
+        "$(run 10 c3 completed success 03:10:00)" "$(reported c3 passed 03:09:00)" '"c1 c3":"diverged"')" \
     '.judge.commit == "c1" and .judge.attributing == false'
 
 expect "nothing is started while a judgement is in flight, and the waiting commits it contains are named" \
@@ -99,37 +99,37 @@ expect "a finished run whose title names no commit judges nothing" \
 
 expect "when the newest commit fails the middle of the waiting commits is judged to attribute it" \
     "$(scenario "$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00),$(closed 3 c3 03:00:00),$(closed 4 c4 04:00:00)" \
-        "$(run 10 c4 completed failure 04:10:00)" "$(recorded c4 failed 04:09:00)" \
+        "$(run 10 c4 completed failure 04:10:00)" "$(reported c4 failed 04:09:00)" \
         '"c1 c4":"ahead","c2 c4":"ahead","c3 c4":"ahead"')" \
     '.judge == {commit: "c2", issues: [2], attributing: true}'
 
 expect "attribution walks down: a failed middle commit leaves the older ones to judge" \
     "$(scenario "$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00),$(closed 3 c3 03:00:00)" \
         "$(run 10 c3 completed failure 03:10:00),$(run 11 c2 completed failure 03:20:00)" \
-        "$(recorded c3 failed 03:09:00),$(recorded c2 failed 03:19:00)" '"c1 c3":"ahead","c1 c2":"ahead"')" \
+        "$(reported c3 failed 03:09:00),$(reported c2 failed 03:19:00)" '"c1 c3":"ahead","c1 c2":"ahead"')" \
     '.judge == {commit: "c1", issues: [1], attributing: true}'
 
 expect "attribution stops when a commit below the failure passed" \
     "$(scenario "$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00),$(closed 3 c3 03:00:00)" \
         "$(run 10 c3 completed failure 03:10:00),$(run 11 c2 completed success 03:20:00)" \
-        "$(recorded c3 failed 03:09:00)" '"c1 c3":"ahead","c1 c2":"ahead"')" \
+        "$(reported c3 failed 03:09:00),$(reported c2 passed 03:19:00)" '"c1 c3":"ahead","c1 c2":"ahead"')" \
     '.judge == null'
 
 expect "commits above a failed one need no attribution" \
     "$(scenario "$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00),$(closed 3 c3 03:00:00)" \
         "$(run 10 c3 completed failure 03:10:00),$(run 11 c1 completed failure 03:20:00)" \
-        "$(recorded c3 failed 03:09:00),$(recorded c1 failed 03:19:00)" '"c2 c3":"ahead","c2 c1":"behind"')" \
+        "$(reported c3 failed 03:09:00),$(reported c1 failed 03:19:00)" '"c2 c3":"ahead","c2 c1":"behind"')" \
     '.judge == null and (.notes | any(test("debar-security/debar@c2.*needs no judgement of its own")))'
 
 expect "attribution is not spent when no regression issue is open" \
     "$(scenario "$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00),$(closed 3 c3 03:00:00)" \
-        "$(run 10 c3 completed failure 03:10:00)" "$(recorded c3 failed 03:09:00)" \
+        "$(run 10 c3 completed failure 03:10:00)" "$(reported c3 failed 03:09:00)" \
         '"c1 c3":"ahead","c2 c3":"ahead"' false)" \
     '.judge == null and (.notes | any(test("no regression issue is open")))'
 
 expect "a new commit is judged even when an older commit failed below it" \
     "$(scenario "$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00)" \
-        "$(run 10 c1 completed failure 01:10:00)" "$(recorded c1 failed 01:09:00)" '"c2 c1":"behind"')" \
+        "$(run 10 c1 completed failure 01:10:00)" "$(reported c1 failed 01:09:00)" '"c2 c1":"behind"')" \
     '.judge == {commit: "c2", issues: [2], attributing: false}
      and (.notes | any(test("debar-security/debar@c2.*is judged now")))
      and (.notes | all(test("needs no judgement of its own") | not))'
@@ -140,34 +140,50 @@ expect "a cancelled judgement is judged again, once" \
     '.judge == {commit: "c1", issues: [1, 2], attributing: false}
      and (.notes | any(test("run 10 \\(cancelled\\), run 11 \\(cancelled\\)")))'
 
-expect "a judgement that failed without leaving a judgement is judged again" \
+expect "a run that failed without reporting is asked for again" \
     "$(scenario "$(closed 1 c1 01:00:00)" "$(run 10 c1 completed failure 01:10:00)" "" "")" \
-    '.judge.commit == "c1" and (.notes | any(test("ended without judging.*run 10 \\(failure\\)")))'
+    '.judge.commit == "c1" and (.notes | any(test("did not report it.*run 10 \\(failure\\)")))'
 
 expect "a failed judgement is a judgement" \
-    "$(scenario "$(closed 1 c1 01:00:00)" "$(run 10 c1 completed failure 01:10:00)" "$(recorded c1 failed 01:09:00)" "")" \
+    "$(scenario "$(closed 1 c1 01:00:00)" "$(run 10 c1 completed failure 01:10:00)" "$(reported c1 failed 01:09:00)" "")" \
     '.judge == null'
 
 expect "a comparison that passed is a pass although the run failed after it" \
     "$(scenario "$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00)" \
-        "$(run 10 c2 completed failure 02:10:00)" "$(recorded c2 passed 02:09:00)" '"c1 c2":"ahead"')" \
+        "$(run 10 c2 completed failure 02:10:00)" "$(reported c2 passed 02:09:00)" '"c1 c2":"ahead"')" \
     '.judge == null and (.notes | all(test("covered by the passing judgement of debar-security/debar@c2")))'
 
 expect "the newest remembered judgement of a commit stands, a later pass over an earlier failure" \
     "$(scenario "$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00)" \
         "$(run 10 c2 completed failure 02:10:00),$(run 11 c2 completed success 02:20:00)" \
-        "$(recorded c2 failed 02:09:00 10),$(recorded c2 passed 02:19:00 11)" '"c1 c2":"ahead"')" \
+        "$(reported c2 failed 02:09:00 10),$(reported c2 passed 02:19:00 11)" '"c1 c2":"ahead"')" \
     '.judge == null and (.notes | all(test("covered by the passing")))'
 
 expect "the newest remembered judgement of a commit stands, a later failure over an earlier pass" \
     "$(scenario "$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00)" \
         "$(run 10 c2 completed success 02:10:00),$(run 11 c2 completed failure 02:20:00)" \
-        "$(recorded c2 passed 02:09:00 10),$(recorded c2 failed 02:19:00 11)" '"c1 c2":"ahead"')" \
+        "$(reported c2 passed 02:09:00 10),$(reported c2 failed 02:19:00 11)" '"c1 c2":"ahead"')" \
     '.judge == {commit: "c1", issues: [1], attributing: true}'
 
-expect "a commit judged by a comparison asked for by hand needs no run of its own" \
-    "$(scenario "$(closed 1 c1 01:00:00)" "" "$(recorded c1 passed 01:09:00)" "")" \
+expect "a commit with a judgement reported from main needs no run of its own" \
+    "$(scenario "$(closed 1 c1 01:00:00)" "" "$(reported c1 passed 01:09:00)" "")" \
     '.judge == null and .notes == []'
+
+expect "a commit asked for twice without being reported is asked for a third time" \
+    "$(scenario "$(closed 1 c1 01:00:00)" \
+        "$(run 10 c1 completed failure 01:10:00),$(run 11 c1 completed success 01:20:00)" "" "")" \
+    '.judge.commit == "c1" and .gave_up == []'
+
+expect "runs cancelled by hand do not count against a commit" \
+    "$(scenario "$(closed 1 c1 01:00:00)" \
+        "$(run 10 c1 completed cancelled 01:10:00),$(run 11 c1 completed cancelled 01:20:00),$(run 12 c1 completed cancelled 01:30:00),$(run 13 c1 completed failure 01:40:00)" "" "")" \
+    '.judge.commit == "c1" and .gave_up == []'
+
+expect "a commit asked for three times without being reported is given up on, and the plan says so" \
+    "$(scenario "$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00)" \
+        "$(run 10 c1 completed failure 01:10:00),$(run 11 c1 completed success 01:20:00),$(run 12 c1 completed failure 01:30:00)" "" "")" \
+    '.judge.commit == "c2" and .gave_up == [{commit: "c1", runs: [10, 11, 12]}]
+     and (.notes | any(test("debar-security/debar@c1.*not asked for again.*runs 10, 11, 12")))'
 
 expect "commits that are not related are judged one at a time, newest first" \
     "$(scenario "$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00)" "" "" "")" \
