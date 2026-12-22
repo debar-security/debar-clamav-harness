@@ -1,0 +1,59 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import io
+import random
+import sys
+import zipfile
+
+destination = sys.argv[1]
+generator = random.Random("debar-clamav-harness-own-types-1")
+LENGTH = 96 * 1024
+LAST_START_OF_THE_RANGED_MARK = 40000
+RANGED_MARK = b"OWNTYPE"
+SHORT_MARK = b"OWN-TYPE"
+LONG_MARK = b"OWN-----TYPE"
+
+
+def zip_holding(content):
+    archive_bytes = io.BytesIO()
+    with zipfile.ZipFile(archive_bytes, "w") as archive:
+        entry = zipfile.ZipInfo("a.txt", date_time=(1980, 1, 1, 0, 0, 0))
+        entry.compress_type = zipfile.ZIP_DEFLATED
+        entry.external_attr = 0o644 << 16
+        archive.writestr(entry, content)
+    return archive_bytes.getvalue()
+
+
+ARCHIVE = zip_holding(b"INSIDE-AN-EMBEDDED-ARCHIVE " * 8)
+BACKGROUND = bytes(0 if index % 8 == 0 else generator.randrange(0x80, 0xff) for index in range(LENGTH))
+
+
+def write(name, parts):
+    content = bytearray(BACKGROUND)
+    for offset, part in parts:
+        content[offset:offset + len(part)] = part
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+for name, mark, at in (
+    ("ranged-mark", RANGED_MARK, LAST_START_OF_THE_RANGED_MARK),
+    ("ranged-mark-past-its-range", RANGED_MARK, LAST_START_OF_THE_RANGED_MARK + 1),
+    ("short-mark", SHORT_MARK, 50000),
+    ("long-mark", LONG_MARK, 50000),
+):
+    for place, offset in (
+        ("before", 5000),
+        ("ending-at", at - len(ARCHIVE)),
+        ("starting-after", at + len(mark)),
+        ("after", 80000),
+    ):
+        write(f"own-type-{name}-zip-{place}.bin", [(at, mark), (offset, ARCHIVE)])
+write("own-type-ranged-mark-twice-zip-between.bin",
+      [(100, RANGED_MARK), (5000, ARCHIVE), (LAST_START_OF_THE_RANGED_MARK, RANGED_MARK)])
+PYTHON
