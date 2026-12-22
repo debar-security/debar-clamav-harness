@@ -766,6 +766,14 @@ jobs:
           fi
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Credit only the mail parts the extractor is sure of, with the image's own Python
+        run: |
+          docker run --rm --network none \
+            --volume "$PWD/observer/test-independent-mail-parts:/test-independent-mail-parts:ro" \
+            --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            -I /test-independent-mail-parts /usr/local/bin/independent-mail-parts
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
       - name: Find the parts of a mail message and of each message in a mailbox, never text in a file that is not mail or a part whose encoding is damaged
         run: |
           mkdir -p "$RUNNER_TEMP/mail-input" "$RUNNER_TEMP/mail-extracted"

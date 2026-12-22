@@ -58,7 +58,7 @@ pub enum AdmittedCause {
 
 struct VerifiedLink {
     debar_path: ObjectPath,
-    verified_cause: AdmittedCause,
+    verified_causes: Vec<AdmittedCause>,
 }
 
 struct AdmittedObject {
@@ -401,18 +401,21 @@ fn extracted_by_admitted_extractors(
 ) -> Result<(), AdditionFailure> {
     let mut its_container: Option<VerifiedLink> = None;
     for link in links {
-        let verified_cause = admitted
+        let verified_causes: Vec<AdmittedCause> = admitted
             .iter()
             .filter(|object| object.input == input && object.debar_path == link.debar_path)
             .map(|object| object.verified_cause)
-            .find(|cause| cause.is_verified_on(link, its_container.as_ref()))
-            .ok_or_else(|| AdditionFailure::AdmittedCauseNotVerified {
+            .filter(|cause| cause.is_verified_on(link, its_container.as_ref()))
+            .collect();
+        if verified_causes.is_empty() {
+            return Err(AdditionFailure::AdmittedCauseNotVerified {
                 debar_path: link.debar_path.clone(),
                 extractors: link.extractors.clone(),
-            })?;
+            });
+        }
         its_container = Some(VerifiedLink {
             debar_path: link.debar_path.clone(),
-            verified_cause,
+            verified_causes,
         });
     }
     Ok(())
@@ -662,12 +665,13 @@ impl AdmittedCause {
         match self {
             Self::RarExtraContent => inside.is_some_and(|container| {
                 container
-                    .verified_cause
-                    .holds_rar_archives_found_beyond_the_reference()
+                    .verified_causes
+                    .iter()
+                    .any(|cause| cause.holds_rar_archives_found_beyond_the_reference())
                     && link.extractors.contains(&Extractor::Rar)
             }),
             Self::MailPart => {
-                inside.is_some_and(|container| container.verified_cause == Self::MailPart)
+                inside.is_some_and(|container| container.verified_causes.contains(&Self::MailPart))
                     && !link.extractors.is_empty()
             }
             Self::Zip64Entry

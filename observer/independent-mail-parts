@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+import binascii
 import email
 import re
 import sys
@@ -7,7 +8,16 @@ NOT_A_MAIL_MESSAGE = 3
 STOPPED_BY_A_LIMIT = 4
 MOST_PARTS = 100000
 MAILBOX_SEPARATOR = b"From "
+DATED_MAILBOX_SEPARATOR = re.compile(
+    rb"From \S+ +[A-Z][a-z]{2} [A-Z][a-z]{2} +\d{1,2} \d{2}:\d{2}(:\d{2})?( [-+A-Z0-9]+)? \d{4}[ \t]*\r?\n"
+)
+LINE_THAT_MAY_SEPARATE_MESSAGES = re.compile(rb"^From ", re.MULTILINE)
 HEADER_FIELD = re.compile(rb"([!-9;-~]+)[ \t]*:")
+LINE = re.compile(rb"[^\r\n]*(?:\r\n|\r|\n|\Z)")
+DAMAGED_QUOTED_PRINTABLE = re.compile(rb"=(?![0-9A-Fa-f]{2}|\r?\n)|[ \t](?=\r?\n|\Z)")
+UUENCODED_BLOCK = re.compile(rb"\s*begin [0-7]{3,4} [^\r\n]+\r?\n((?:[!-`][^\r\n]*\r?\n)*)[` ]\r?\nend\s*")
+AS_WRITTEN = {"", "7bit", "8bit", "binary"}
+UUENCODED = {"x-uuencode", "uuencode", "uue", "x-uue"}
 HEADERS_ONLY_MAIL_HAS = {
     b"content-type",
     b"date",
@@ -21,30 +31,109 @@ HEADERS_ONLY_MAIL_HAS = {
 }
 
 
+class NotSureOfThePart(Exception):
+    pass
+
+
 def without_mailbox_separator(message):
     if not message.startswith(MAILBOX_SEPARATOR):
         return message
     return message.partition(b"\n")[2]
 
 
-def starts_with_mail_headers(message):
-    names = set()
-    for number, line in enumerate(without_mailbox_separator(message).splitlines()):
-        if not line.strip():
-            break
-        if number > 0 and line[:1] in b" \t":
-            continue
-        field = HEADER_FIELD.match(line)
-        if field is None:
-            break
-        names.add(field.group(1).lower())
-    return not names.isdisjoint(HEADERS_ONLY_MAIL_HAS)
+def mail_headers_start_at(content, position):
+    while position < len(content):
+        line = LINE.match(content, position)
+        text = line.group().rstrip(b"\r\n")
+        field = HEADER_FIELD.match(text)
+        if field is None or text.startswith(MAILBOX_SEPARATOR):
+            return False
+        if field.group(1).lower() in HEADERS_ONLY_MAIL_HAS:
+            return True
+        position = line.end()
+        while content[position : position + 1] in (b" ", b"\t"):
+            position = LINE.match(content, position).end()
+    return False
 
 
-def messages_in(content):
+def starts_with_mail_headers(content):
+    separator_length = len(content) - len(without_mailbox_separator(content))
+    return mail_headers_start_at(content, separator_length)
+
+
+def follows_a_blank_line(content, position):
+    return content.endswith((b"\n\n", b"\r\n\r\n"), max(0, position - 4), position)
+
+
+def messages_surely_in(content):
     if not content.startswith(MAILBOX_SEPARATOR):
-        return [content]
-    return re.split(rb"(?<=\n\n)(?=From )|(?<=\r\n\r\n)(?=From )", content)
+        return [content], True
+    messages = []
+    start = 0
+    for line in LINE_THAT_MAY_SEPARATE_MESSAGES.finditer(content, 1):
+        at = line.start()
+        dated = DATED_MAILBOX_SEPARATOR.match(content, at) is not None
+        headers_follow = mail_headers_start_at(content, LINE.match(content, at).end())
+        if not dated and not headers_follow:
+            continue
+        if not (dated and headers_follow and follows_a_blank_line(content, at)):
+            return messages, False
+        messages.append(content[start:at])
+        start = at
+    messages.append(content[start:])
+    return messages, True
+
+
+def stated_encoding(part):
+    return str(part.get("content-transfer-encoding", "")).strip().lower()
+
+
+def structure_is_sure(parsed):
+    for part in parsed.walk():
+        if part.defects:
+            return False
+        if len(part.get_all("content-type", [])) > 1:
+            return False
+        if len(part.get_all("content-transfer-encoding", [])) > 1:
+            return False
+        if part.is_multipart() and stated_encoding(part) not in AS_WRITTEN:
+            return False
+    return True
+
+
+def uudecoded(written):
+    block = UUENCODED_BLOCK.fullmatch(written)
+    if block is None:
+        raise NotSureOfThePart("damaged-encoding")
+    decoded = []
+    for line in block.group(1).splitlines():
+        length = (line[0] - 32) & 63
+        if length == 0 or len(line) != 1 + (length + 2) // 3 * 4:
+            raise NotSureOfThePart("damaged-encoding")
+        try:
+            decoded.append(binascii.a2b_uu(line))
+        except binascii.Error as error:
+            raise NotSureOfThePart("damaged-encoding") from error
+    return b"".join(decoded)
+
+
+def as_written(part):
+    del part["content-transfer-encoding"]
+    return part.get_payload(decode=True)
+
+
+def content_surely_in(part):
+    encoding = stated_encoding(part)
+    if encoding not in AS_WRITTEN | UUENCODED | {"base64", "quoted-printable"}:
+        raise NotSureOfThePart("unknown-encoding")
+    if encoding in UUENCODED:
+        return uudecoded(as_written(part))
+    decoded = part.get_payload(decode=True)
+    if part.defects:
+        raise NotSureOfThePart("damaged-encoding")
+    if encoding == "quoted-printable" and DAMAGED_QUOTED_PRINTABLE.search(as_written(part)):
+        raise NotSureOfThePart("damaged-encoding")
+    return decoded
 
 
 def main():
@@ -56,22 +145,29 @@ def main():
     if len(content) > largest_part:
         return STOPPED_BY_A_LIMIT
     number = 0
+    messages, every_message_is_sure = messages_surely_in(content)
     with open(directory + ".failed", "w", encoding="ascii") as refused:
-        for message in messages_in(content):
+        for message in messages:
             parsed = email.message_from_bytes(without_mailbox_separator(message))
+            if not structure_is_sure(parsed):
+                refused.write(f"{number + 1}\tdamaged-structure\n")
+                return 0
             for part in parsed.walk():
                 if part.is_multipart():
                     continue
                 number += 1
                 if number > MOST_PARTS:
                     return STOPPED_BY_A_LIMIT
-                defects_before_decoding = len(part.defects)
-                decoded = part.get_payload(decode=True)
-                if len(part.defects) > defects_before_decoding:
-                    refused.write(f"{number}\tdamaged-encoding\n")
-                elif decoded:
+                try:
+                    surely_the_part = content_surely_in(part)
+                except NotSureOfThePart as reason:
+                    refused.write(f"{number}\t{reason}\n")
+                    continue
+                if surely_the_part:
                     with open(f"{directory}/{number}", "xb") as written:
-                        written.write(decoded)
+                        written.write(surely_the_part)
+        if not every_message_is_sure:
+            refused.write(f"{number + 1}\tuncertain-separator\n")
     return 0
 
 

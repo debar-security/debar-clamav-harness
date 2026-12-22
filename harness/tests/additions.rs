@@ -1833,6 +1833,69 @@ fn a_rar_member_inside_a_mail_part_passes_when_a_rar_rule_covers_it_too() {
     assert!(!judgement.fails(), "{:?}", judgement.additions.failing);
 }
 
+fn an_archive_in_a_zip64_entry_of_an_archive_in_a_mail_part() -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_ZIP", MAIL_TYPE),
+        only_in_debar_at(&[7, 8], "CL_TYPE_ZIP", "CL_TYPE_ZIP"),
+        only_in_debar_at(&[7, 8, 9], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+        detected_at(&[7, 8, 9]),
+    ]
+}
+
+fn refused_under_a_mail_and_a_zip64_rule_in_either_order(
+    links: &[Link],
+) -> [Vec<FailingAddition>; 2] {
+    let mail = mail_part_admission();
+    let zip64 = format!(
+        r#"{{"kind":"object_only_in_debar","container_type":"CL_TYPE_ZIP",{ZIP64_CAUSE},"verified_cause":"zip64-entry"}}"#
+    );
+    [format!("{mail}\n{zip64}"), format!("{zip64}\n{mail}")].map(|rules| {
+        judge(
+            &KnownDifferences::default(),
+            &additions(&rules),
+            &proved_through(links),
+            &inputs(&[1]),
+            an_archive_in_a_zip64_entry_of_an_archive_in_a_mail_part(),
+        )
+        .additions
+        .failing
+    })
+}
+
+#[test]
+fn a_member_deep_inside_a_mail_part_passes_when_another_cause_is_verified_on_a_link_above_it_too() {
+    let refused = refused_under_a_mail_and_a_zip64_rule_in_either_order(&[
+        (&[7], Extractor::MailParts),
+        (&[7, 8], Extractor::Zip64Entries),
+        (&[7, 8, 9], Extractor::Zip),
+    ]);
+
+    assert!(refused.iter().all(Vec::is_empty), "{refused:?}");
+}
+
+#[test]
+fn a_member_below_a_link_only_another_cause_verified_is_not_inside_a_mail_part() {
+    let refused = refused_under_a_mail_and_a_zip64_rule_in_either_order(&[
+        (&[7], Extractor::Zip64Entries),
+        (&[7, 8], Extractor::Zip64Entries),
+        (&[7, 8, 9], Extractor::Zip),
+    ]);
+
+    let not_found_in_the_message = || {
+        vec![failing(
+            detected_at(&[7, 8, 9]),
+            AdditionFailure::AdmittedCauseNotVerified {
+                debar_path: ObjectPath(vec![sha(7)]),
+                extractors: BTreeSet::from([Extractor::Zip64Entries]),
+            },
+        )]
+    };
+    assert_eq!(
+        refused,
+        [not_found_in_the_message(), not_found_in_the_message()]
+    );
+}
+
 #[test]
 fn the_committed_additions_admit_the_parts_of_a_mail_message_and_what_they_hold() {
     let judgement = judge(
