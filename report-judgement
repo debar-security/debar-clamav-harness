@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: report-judgement [--clean-files] passed|failed|error DEBAR_SHA RUN_URL [DEBAR_ISSUE] (error only with --clean-files)
+usage="usage: report-judgement [--clean-files|--attributing] passed|failed|error DEBAR_SHA RUN_URL [DEBAR_ISSUES] (error only with --clean-files)
+       DEBAR_ISSUES lists the issues the commit closed, as '#1, #2'; --attributing marks a judgement made only to find which of several waiting commits introduced a difference
        report-judgement --live-databases passed|failed DEBAR_SHA RUN_URL DATABASE_VERSIONS FAILED_STEP"
 judged_on=differences
+attributing=false
 case "${1:-}" in
+    --attributing)
+        attributing=true
+        shift
+        ;;
     --clean-files)
         judged_on=clean-files
         shift
@@ -17,18 +23,18 @@ esac
 judgement="${1:?$usage}"
 debar_sha="${2:?$usage}"
 run_url="${3:?$usage}"
-debar_issue=
+debar_issues=
 database_versions=
 failed_step=
 if [ "$judged_on" = live-databases ]; then
     database_versions="${4:?$usage}"
     failed_step="${5:?$usage}"
 else
-    debar_issue="${4:-}"
+    debar_issues="${4:-}"
 fi
 judged="debar-security/debar@$debar_sha"
-if [ -n "$debar_issue" ]; then
-    judged="$judged, the commit that closed debar-security/debar#$debar_issue,"
+if [ -n "$debar_issues" ]; then
+    judged="$judged, the commit that closed $(printf '%s' "$debar_issues" | sed 's|#|debar-security/debar#|g'),"
 fi
 label=debar
 case "$judged_on" in
@@ -61,6 +67,10 @@ case "$judged_on" in
 esac
 still_failing="${still_failing:-Still failing at $judged judged in $run_url}"
 passes_again="${passes_again:-The comparison passes again at $judged judged in $run_url}"
+if [ "$attributing" = true ]; then
+    still_failing="Also fails at $judged judged in $run_url, because a newer commit failed and this one is judged to find where the difference came in: at or before this commit."
+    passes_again="Passes at $judged judged in $run_url, because a newer commit failed and this one is judged to find where the difference came in: after this commit. This issue stays open for the newer commit."
+fi
 
 error_title="The harness could not judge Debar's main on clean files"
 error_body="**Problem.** The daily judgement of Debar's main on the clean files of the speed corpus stopped before it could judge: the harness, the reference observer, Debar's command or the runner failed. Nothing was judged, so this says nothing about false positives.
@@ -114,7 +124,10 @@ case "$judgement" in
         fi
         ;;
     passed)
-        if [ -n "$open_issue" ]; then
+        if [ -n "$open_issue" ] && [ "$attributing" = true ]; then
+            gh issue comment "$open_issue" --body "$passes_again"
+            echo "Commented on #$open_issue"
+        elif [ -n "$open_issue" ]; then
             gh issue close "$open_issue" --comment "$passes_again"
             echo "Closed #$open_issue"
         fi

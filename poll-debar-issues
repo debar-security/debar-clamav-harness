@@ -3,21 +3,25 @@ set -euo pipefail
 
 debar=debar-security/debar
 harness="${GH_REPO:?poll-debar-issues needs GH_REPO, this repository}"
+lookback_days=2
+judgement_title_prefix="Judge the commit that closed $debar"
+planner="$(cd "$(dirname "$0")" && pwd)/plan-judgements.jq"
 since="${1:-}"
 
 if [ -z "$since" ]; then
-    since="$(gh api "repos/$harness/actions/workflows/poll-debar-issues.yml/runs?status=success&per_page=1" \
-        --jq '.workflow_runs[0].created_at // empty')"
+    since="$(date -u -d "$lookback_days days ago" +%Y-%m-%dT%H:%M:%SZ)"
 fi
-if [ -z "$since" ]; then
-    since="$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%SZ)"
-fi
-echo "Debar issues closed as completed since $since"
 
-judged_titles="$(gh run list --workflow compare-debar.yml --limit 1000 --json displayTitle --jq '.[].displayTitle')"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+unresolved=0
 
-closing_commit() {
-    local issue="$1" closed_at="$2" commit pull_request
+say() {
+    printf '%s\n' "$*" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+}
+
+resolve_closing_commit() {
+    local issue="$1" commit pull_request closed_at
     commit="$(gh api --paginate "repos/$debar/issues/$issue/events?per_page=100" \
         | jq --slurp --raw-output '[add // [] | .[] | select(.event == "closed")] | last | .commit_id // empty')"
     if [ -n "$commit" ]; then
@@ -31,28 +35,123 @@ closing_commit() {
         gh api "repos/$debar/pulls/$pull_request" --jq .merge_commit_sha
         return
     fi
-    gh api "repos/$debar/commits?sha=main&until=$closed_at&per_page=1" --jq '.[0].sha'
+    closed_at="$(gh api "repos/$debar/issues/$issue" --jq .closed_at)"
+    gh api "repos/$debar/commits?sha=main&until=$closed_at&per_page=1" --jq '.[0].sha // empty'
 }
 
-gh api --paginate "repos/$debar/issues?state=closed&since=$since&per_page=100" \
-    | jq --slurp --raw-output --arg since "$since" --arg harness "$harness" 'add // [] | .[]
-        | select(.pull_request == null and .state_reason == "completed" and .closed_at >= $since)
-        | "\(.number) \(.closed_at) \((.body // "") | [scan("<!-- comparison-issue: https://github\\.com/(?<repository>[^/ ]+/[^/ ]+)/issues/(?<number>[0-9]+) -->")
-            | select(.[0] == $harness) | .[1]] | first // "-")"' \
-    | while read -r issue closed_at followed; do
+closing_commit() {
+    local issue="$1" remembered="$work/closing-commit-$1" commit
+    if [ ! -s "$remembered" ]; then
+        commit="$(resolve_closing_commit "$issue" < /dev/null)"
+        if [ -z "$commit" ]; then
+            return 1
+        fi
+        echo "$commit" > "$remembered"
+    fi
+    cat "$remembered"
+}
+
+collect_closed_issues() {
+    local issue closed_at followed followed_state commit
+    gh api --paginate "repos/$debar/issues?state=closed&since=$since&per_page=100" \
+        | jq --slurp --raw-output --arg since "$since" --arg harness "$harness" 'add // [] | .[]
+            | select(.pull_request == null and .state_reason == "completed" and .closed_at >= $since)
+            | "\(.number) \(.closed_at) \((.body // "") | [scan("<!-- comparison-issue: https://github\\.com/(?<repository>[^/ ]+/[^/ ]+)/issues/(?<number>[0-9]+) -->")
+                | select(.[0] == $harness) | .[1]] | first // "-")"' > "$work/closed-issues"
+    : > "$work/closed"
+    while read -r issue closed_at followed; do
         if [ "$followed" != - ]; then
-            followed_state="$(gh api "repos/$harness/issues/$followed" --jq .state)"
+            followed_state="$(gh api "repos/$harness/issues/$followed" --jq .state < /dev/null)"
             if [ "$followed_state" = closed ]; then
-                echo "$debar#$issue followed $harness#$followed, which closed, so there is nothing to judge"
+                say "$debar#$issue followed $harness#$followed, which closed, so there is nothing to judge"
                 continue
             fi
         fi
-        title="Judge the commit that closed $debar#$issue"
-        if printf '%s\n' "$judged_titles" | grep -qxF "$title"; then
-            echo "$debar#$issue is already judged"
+        if ! commit="$(closing_commit "$issue")"; then
+            say "The commit that closed $debar#$issue cannot be found, so it is not judged"
+            unresolved=$((unresolved + 1))
             continue
         fi
-        commit="$(closing_commit "$issue" "$closed_at")"
-        gh workflow run compare-debar.yml --ref main -f debar-ref="$commit" -f debar-issue="$issue"
-        echo "Asked for the judgement of $debar@$commit, which closed $debar#$issue" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
-    done
+        echo "$issue $commit $closed_at" >> "$work/closed"
+    done < "$work/closed-issues"
+    jq --raw-input --slurp 'split("\n") | map(select(length > 0) | split(" ")
+        | {issue: (.[0] | tonumber), commit: .[1], closed_at: .[2]})' "$work/closed" > "$work/closed.json"
+}
+
+collect_judgement_runs() {
+    local run issue commit
+    gh run list --workflow compare-debar.yml --limit 1000 \
+        --json databaseId,displayTitle,status,conclusion,createdAt,headSha \
+        | jq --compact-output --arg since "$since" --arg prefix "$judgement_title_prefix" '.[]
+            | select((.displayTitle | startswith($prefix)) and .createdAt >= $since)
+            | {id: .databaseId, status, conclusion, created_at: .createdAt, head_sha: .headSha,
+               issues: [.displayTitle | ltrimstr($prefix) | scan("#([0-9]+)") | .[0] | tonumber]}' > "$work/runs"
+    : > "$work/runs-with-commits"
+    while read -r run; do
+        issue="$(printf '%s' "$run" | jq '.issues[0] // empty')"
+        [ -n "$issue" ] || continue
+        if ! commit="$(closing_commit "$issue")"; then
+            unresolved=$((unresolved + 1))
+            continue
+        fi
+        printf '%s' "$run" | jq --compact-output --arg commit "$commit" '. + {commit: $commit}' >> "$work/runs-with-commits"
+    done < "$work/runs"
+    jq --slurp . "$work/runs-with-commits" > "$work/runs.json"
+}
+
+collect_judgement_keys() {
+    gh cache list --key judgement-debar- --limit 1000 --json key --jq '.[].key' \
+        | jq --raw-input --slurp 'split("\n") | map(select(length > 0))' > "$work/cache-keys.json"
+}
+
+relation() {
+    local waiting_commit="$1" judged_commit="$2" status
+    if ! status="$(gh api "repos/$debar/compare/$waiting_commit...$judged_commit?per_page=1" --jq .status)"; then
+        status=unknown
+    fi
+    jq --null-input --compact-output --arg base "$waiting_commit" --arg head "$judged_commit" --arg status "$status" \
+        '{base: $base, head: $head, status: $status}'
+}
+
+relate_waiting_commits_to_judged_ones() {
+    local base head
+    jq --compact-output '.pairs[]' "$work/state.json" > "$work/pairs"
+    : > "$work/relations"
+    while read -r pair; do
+        base="$(printf '%s' "$pair" | jq --raw-output '.[0]')"
+        head="$(printf '%s' "$pair" | jq --raw-output '.[1]')"
+        relation "$base" "$head" >> "$work/relations"
+    done < "$work/pairs"
+    jq --slurp . "$work/relations" > "$work/relations.json"
+}
+
+say "Debar issues closed as completed since $since"
+collect_closed_issues
+collect_judgement_runs
+collect_judgement_keys
+
+jq --null-input --slurpfile closed "$work/closed.json" --slurpfile runs "$work/runs.json" --slurpfile keys "$work/cache-keys.json" \
+    '{closed: $closed[0], runs: $runs[0], cache_keys: $keys[0]}' > "$work/facts.json"
+jq --arg mode state --from-file "$planner" "$work/facts.json" > "$work/state.json"
+relate_waiting_commits_to_judged_ones
+jq --slurpfile relations "$work/relations.json" '. + {relations: $relations[0]}' "$work/state.json" \
+    | jq --arg mode plan --from-file "$planner" > "$work/plan.json"
+
+jq --raw-output '.notes[]' "$work/plan.json" | while read -r note; do
+    say "$note"
+done
+
+commit="$(jq --raw-output '.judge.commit // empty' "$work/plan.json")"
+if [ -n "$commit" ]; then
+    issues="$(jq --raw-output '.judge.issues | map("#\(.)") | join(", ")' "$work/plan.json")"
+    attributing="$(jq --raw-output '.judge.attributing' "$work/plan.json")"
+    gh workflow run compare-debar.yml --ref main -f debar-ref="$commit" -f debar-issues="$issues" -f debar-attributing="$attributing"
+    say "Asked for the judgement of $debar@$commit, which closed $issues in $debar"
+else
+    say "No judgement to ask for"
+fi
+
+if [ "$unresolved" -gt 0 ]; then
+    echo "poll-debar-issues: $unresolved issue(s) have no commit to judge" >&2
+    exit 1
+fi

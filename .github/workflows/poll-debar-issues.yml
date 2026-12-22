@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       since:
-        description: Look at Debar issues closed since this time (ISO 8601), instead of since the last successful poll.
+        description: Look at Debar issues closed since this time (ISO 8601), instead of the last two days.
         required: false
         type: string
         default: ""
@@ -19,11 +19,11 @@ concurrency:
 
 jobs:
   poll:
-    name: judge the commit that closed each Debar issue
+    name: judge the newest commit that closed Debar issues
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      actions: write # dispatches one comparison per closed Debar issue
+      actions: write # reads the comparisons and the judgements they remember, and asks for at most one comparison per poll
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

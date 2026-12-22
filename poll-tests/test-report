@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+repository="$here/.."
+failures=0
+title="Debar's main differs from the reference scanner in ways the harness does not yet know"
+
+report() {
+    local open_issues="$1"
+    shift
+    scratch="$(mktemp -d)"
+    printf '{"open_issues": %s}' "$open_issues" > "$scratch/world.json"
+    : > "$scratch/log"
+    STUB_WORLD="$scratch/world.json" STUB_LOG="$scratch/log" STUB_HARNESS=unused PATH="$here:$PATH" \
+        "$repository/report-judgement" "$@" > "$scratch/output" 2>&1
+}
+
+expect_logged() {
+    local name="$1" fragment="$2"
+    if grep -qF -- "$fragment" "$scratch/log"; then
+        echo "ok: $name"
+    else
+        echo "FAILED: $name: no call with $fragment"
+        cat "$scratch/log"
+        failures=$((failures + 1))
+    fi
+}
+
+expect_not_logged() {
+    local name="$1" fragment="$2"
+    if grep -qF -- "$fragment" "$scratch/log"; then
+        echo "FAILED: $name: unexpected call with $fragment"
+        cat "$scratch/log"
+        failures=$((failures + 1))
+    else
+        echo "ok: $name"
+    fi
+}
+
+open="[{\"number\": 5, \"title\": \"$title\"}]"
+
+report "[]" failed c1 https://example.test/run/1 '#1, #2'
+expect_logged "a failing judgement opens the issue, naming every issue the commit closed" \
+    'debar-security/debar@c1, the commit that closed debar-security/debar#1, debar-security/debar#2,'
+expect_logged "a failing judgement opens the issue" 'gh issue create'
+
+report "$open" passed c1 https://example.test/run/1 '#1'
+expect_logged "a passing judgement closes the open issue" 'gh issue close 5'
+
+report "$open" --attributing passed c1 https://example.test/run/1 '#1'
+expect_logged "a passing judgement that attributes a failure comments" 'gh issue comment 5 --body Passes at'
+expect_not_logged "a passing judgement that attributes a failure leaves the issue open" 'gh issue close'
+
+report "$open" --attributing failed c1 https://example.test/run/1 '#1, #2'
+expect_logged "a failing judgement that attributes a failure comments" 'gh issue comment 5 --body Also fails at'
+expect_not_logged "a failing judgement that attributes a failure opens no second issue" 'gh issue create'
+
+report "[]" --attributing failed c1 https://example.test/run/1 '#1'
+expect_logged "a failing judgement that attributes a failure opens the issue when none is open" 'gh issue create'
+
+report "[]" --attributing passed c1 https://example.test/run/1 '#1'
+expect_not_logged "a passing judgement that attributes a failure writes nothing when no issue is open" 'gh issue c'
+
+if [ "$failures" -ne 0 ]; then
+    echo "$failures report test(s) failed" >&2
+    exit 1
+fi

@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+planner="$here/../plan-judgements.jq"
+failures=0
+
+plan() {
+    local scenario="$1" state
+    state="$(printf '%s' "$scenario" | jq --arg mode state -f "$planner")"
+    printf '%s' "$state" | jq --argjson scenario "$scenario" '
+        . + {relations: [.pairs[] | . as [$base, $head]
+            | {base: $base, head: $head, status: ($scenario.compare["\($base) \($head)"] // "diverged")}]}' \
+        | jq --arg mode plan -f "$planner"
+}
+
+expect() {
+    local name="$1" scenario="$2" assertion="$3" result
+    result="$(plan "$scenario")"
+    if printf '%s' "$result" | jq --exit-status "$assertion" >/dev/null; then
+        echo "ok: $name"
+    else
+        echo "FAILED: $name"
+        echo "  expected: $assertion"
+        echo "  plan: $result"
+        failures=$((failures + 1))
+    fi
+}
+
+closed() {
+    local issue="$1" commit="$2" closed_at="$3"
+    printf '{"issue":%s,"commit":"%s","closed_at":"2026-12-22T%sZ"}' "$issue" "$commit" "$closed_at"
+}
+
+run() {
+    local id="$1" commit="$2" status="$3" conclusion="$4" created="$5"
+    printf '{"id":%s,"commit":"%s","status":"%s","conclusion":"%s","created_at":"2026-12-22T%sZ","head_sha":"h1"}' \
+        "$id" "$commit" "$status" "$conclusion" "$created"
+}
+
+judged_key() {
+    printf '"judgement-debar-%s-harness-h1"' "$1"
+}
+
+expect "one commit that closed three issues is judged once, naming all three" \
+    "{\"closed\":[$(closed 1 c1 01:00:00),$(closed 2 c1 01:00:01),$(closed 3 c1 01:00:02)],\"runs\":[],\"cache_keys\":[],\"compare\":{}}" \
+    '.judge == {commit: "c1", issues: [1, 2, 3], attributing: false}'
+
+expect "of several waiting commits only the newest is judged" \
+    "{\"closed\":[$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00),$(closed 3 c3 03:00:00),$(closed 4 c3 03:00:01)],\"runs\":[],\"cache_keys\":[],\"compare\":{}}" \
+    '.judge == {commit: "c3", issues: [3, 4], attributing: false}'
+
+expect "an issue is not judged twice when its commit already passed" \
+    "{\"closed\":[$(closed 1 c1 01:00:00)],\"runs\":[$(run 10 c1 completed success 01:10:00)],\"cache_keys\":[],\"compare\":{}}" \
+    '.judge == null and .notes == []'
+
+expect "older commits are covered by a newer commit that passed" \
+    "{\"closed\":[$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00),$(closed 3 c3 03:00:00)],
+      \"runs\":[$(run 10 c3 completed success 03:10:00)],\"cache_keys\":[],
+      \"compare\":{\"c1 c3\":\"ahead\",\"c2 c3\":\"ahead\"}}" \
+    '.judge == null and (.notes | length) == 2 and (.notes | all(test("covered by the passing judgement of debar-security/debar@c3")))'
+
+expect "a commit the passing judgement does not contain is judged" \
+    "{\"closed\":[$(closed 1 c1 01:00:00),$(closed 3 c3 03:00:00)],
+      \"runs\":[$(run 10 c3 completed success 03:10:00)],\"cache_keys\":[],
+      \"compare\":{\"c1 c3\":\"diverged\"}}" \
+    '.judge.commit == "c1" and .judge.attributing == false'
+
+expect "nothing is started while a judgement is in flight, and the waiting commits it contains are named" \
+    "{\"closed\":[$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00),$(closed 3 c3 03:00:00)],
+      \"runs\":[$(run 10 c3 queued '' 03:10:00),$(run 11 c1 completed cancelled 03:11:00),$(run 12 c2 completed cancelled 03:12:00)],
+      \"cache_keys\":[],\"compare\":{\"c1 c3\":\"ahead\",\"c2 c3\":\"ahead\"}}" \
+    '.judge == null
+     and (.notes | length) >= 3
+     and (.notes | any(test("debar-security/debar@c1.*judgement in flight of debar-security/debar@c3")))
+     and (.notes | any(test("debar-security/debar@c2.*judgement in flight of debar-security/debar@c3")))
+     and (.notes | any(test("debar-security/debar@c1.*run 11 \\(cancelled\\)")))'
+
+expect "a newer commit closing issues is not started while an older judgement is in flight" \
+    "{\"closed\":[$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00)],
+      \"runs\":[$(run 10 c1 in_progress '' 02:10:00)],\"cache_keys\":[],
+      \"compare\":{\"c2 c1\":\"behind\"}}" \
+    '.judge == null and (.notes | any(test("in flight")))'
+
+expect "when the newest commit fails the middle of the waiting commits is judged to attribute it" \
+    "{\"closed\":[$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00),$(closed 3 c3 03:00:00),$(closed 4 c4 04:00:00)],
+      \"runs\":[$(run 10 c4 completed failure 04:10:00)],\"cache_keys\":[$(judged_key c4)],
+      \"compare\":{\"c1 c4\":\"ahead\",\"c2 c4\":\"ahead\",\"c3 c4\":\"ahead\"}}" \
+    '.judge == {commit: "c2", issues: [2], attributing: true}'
+
+expect "attribution walks down: a failed middle commit leaves the older ones to judge" \
+    "{\"closed\":[$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00),$(closed 3 c3 03:00:00)],
+      \"runs\":[$(run 10 c3 completed failure 03:10:00),$(run 11 c2 completed failure 03:20:00)],
+      \"cache_keys\":[$(judged_key c3),$(judged_key c2)],
+      \"compare\":{\"c1 c3\":\"ahead\",\"c1 c2\":\"ahead\"}}" \
+    '.judge == {commit: "c1", issues: [1], attributing: true}'
+
+expect "attribution stops when a commit below the failure passed" \
+    "{\"closed\":[$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00),$(closed 3 c3 03:00:00)],
+      \"runs\":[$(run 10 c3 completed failure 03:10:00),$(run 11 c2 completed success 03:20:00)],
+      \"cache_keys\":[$(judged_key c3)],
+      \"compare\":{\"c1 c3\":\"ahead\",\"c1 c2\":\"ahead\"}}" \
+    '.judge == null'
+
+expect "commits above a failed one need no attribution" \
+    "{\"closed\":[$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00),$(closed 3 c3 03:00:00)],
+      \"runs\":[$(run 10 c3 completed failure 03:10:00),$(run 11 c1 completed failure 03:20:00)],
+      \"cache_keys\":[$(judged_key c3),$(judged_key c1)],
+      \"compare\":{\"c2 c3\":\"ahead\",\"c2 c1\":\"behind\"}}" \
+    '.judge == null'
+
+expect "a new commit is judged even when an older commit failed below it" \
+    "{\"closed\":[$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00)],
+      \"runs\":[$(run 10 c1 completed failure 01:10:00)],\"cache_keys\":[$(judged_key c1)],
+      \"compare\":{\"c2 c1\":\"behind\"}}" \
+    '.judge == {commit: "c2", issues: [2], attributing: false}'
+
+expect "a cancelled judgement is judged again, once" \
+    "{\"closed\":[$(closed 1 c1 01:00:00),$(closed 2 c1 01:00:01)],
+      \"runs\":[$(run 10 c1 completed cancelled 01:10:00),$(run 11 c1 completed cancelled 01:10:05)],
+      \"cache_keys\":[],\"compare\":{}}" \
+    '.judge == {commit: "c1", issues: [1, 2], attributing: false}
+     and (.notes | any(test("run 10 \\(cancelled\\), run 11 \\(cancelled\\)")))'
+
+expect "a judgement that failed without judging is judged again" \
+    "{\"closed\":[$(closed 1 c1 01:00:00)],
+      \"runs\":[$(run 10 c1 completed failure 01:10:00)],\"cache_keys\":[],\"compare\":{}}" \
+    '.judge.commit == "c1" and (.notes | any(test("ended without judging.*run 10 \\(failure\\)")))'
+
+expect "a failed judgement is a judgement" \
+    "{\"closed\":[$(closed 1 c1 01:00:00)],
+      \"runs\":[$(run 10 c1 completed failure 01:10:00)],\"cache_keys\":[$(judged_key c1)],\"compare\":{}}" \
+    '.judge == null'
+
+expect "the latest judgement of a commit stands" \
+    "{\"closed\":[$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00)],
+      \"runs\":[$(run 10 c2 completed failure 02:10:00),$(run 11 c2 completed success 02:20:00)],
+      \"cache_keys\":[$(judged_key c2)],
+      \"compare\":{\"c1 c2\":\"ahead\"}}" \
+    '.judge == null and (.notes | all(test("covered by the passing")))'
+
+expect "commits that are not related are judged one at a time, newest first" \
+    "{\"closed\":[$(closed 1 c1 01:00:00),$(closed 2 c2 02:00:00)],\"runs\":[],\"cache_keys\":[],\"compare\":{}}" \
+    '.judge.commit == "c2"'
+
+expect "an issue whose commit is a judgement in flight is not started again" \
+    "{\"closed\":[$(closed 1 c1 01:00:00),$(closed 2 c1 01:00:01)],
+      \"runs\":[$(run 10 c1 queued '' 01:10:00)],\"cache_keys\":[],\"compare\":{}}" \
+    '.judge == null'
+
+if [ "$failures" -ne 0 ]; then
+    echo "$failures planner test(s) failed" >&2
+    exit 1
+fi

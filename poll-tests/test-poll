@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+repository="$here/.."
+failures=0
+harness=debar-security/debar-clamav-harness
+since=2026-12-21T00:00:00Z
+
+issue() {
+    local number="$1" closed_at="$2" body="${3:-}"
+    jq --null-input --compact-output --argjson number "$number" --arg closed_at "$closed_at" --arg body "$body" \
+        '{number: $number, state: "closed", state_reason: "completed", closed_at: $closed_at, body: $body, pull_request: null}'
+}
+
+closed_by() {
+    local number="$1" commit="$2"
+    printf '"%s": [{"event": "created"}, {"event": "closed", "commit_id": "%s"}]' "$number" "$commit"
+}
+
+run() {
+    local id="$1" issues="$2" status="$3" conclusion="$4" created="$5" harness_commit="${6:-h1}"
+    jq --null-input --compact-output --argjson id "$id" --arg issues "$issues" --arg status "$status" \
+        --arg conclusion "$conclusion" --arg created "2026-12-22T$created" --arg head "$harness_commit" \
+        '{databaseId: $id, displayTitle: "Judge the commit that closed debar-security/debar\($issues)", status: $status,
+          conclusion: $conclusion, createdAt: $created, headSha: $head}'
+}
+
+poll() {
+    local name="$1" world="$2"
+    scratch="$(mktemp -d)"
+    printf '%s' "$world" > "$scratch/world.json"
+    : > "$scratch/log"
+    : > "$scratch/summary"
+    STUB_WORLD="$scratch/world.json" STUB_LOG="$scratch/log" STUB_HARNESS="$harness" \
+        GITHUB_STEP_SUMMARY="$scratch/summary" GH_REPO="$harness" PATH="$here:$PATH" \
+        "$repository/poll-debar-issues" "$since" > "$scratch/output" 2> "$scratch/errors" || {
+            echo "FAILED: $name: the poll stopped"
+            cat "$scratch/errors"
+            failures=$((failures + 1))
+            return 1
+        }
+}
+
+dispatches() {
+    grep '^gh workflow run' "$scratch/log" || true
+}
+
+expect_dispatches() {
+    local name="$1" count="$2"
+    shift 2
+    local seen
+    seen="$(dispatches)"
+    local found
+    found="$(printf '%s' "$seen" | grep -c . || true)"
+    if [ "$found" -ne "$count" ]; then
+        echo "FAILED: $name: expected $count judgement(s) asked for, found $found"
+        printf '%s\n' "$seen"
+        failures=$((failures + 1))
+        return
+    fi
+    local fragment
+    for fragment in "$@"; do
+        if ! printf '%s' "$seen" | grep -qF -- "$fragment"; then
+            echo "FAILED: $name: no judgement asked for with $fragment"
+            printf '%s\n' "$seen"
+            failures=$((failures + 1))
+            return
+        fi
+    done
+    echo "ok: $name"
+}
+
+expect_summary() {
+    local name="$1" fragment="$2"
+    if grep -qF -- "$fragment" "$scratch/summary"; then
+        echo "ok: $name"
+    else
+        echo "FAILED: $name: the summary does not say: $fragment"
+        cat "$scratch/summary"
+        failures=$((failures + 1))
+    fi
+}
+
+world() {
+    local closed_issues="$1" events="$2" runs="${3:-}" caches="${4:-}" compare="${5:-}" extra="${6:-}"
+    printf '{"closed_issues": [%s], "events": {%s}, "timeline": {}, "pulls": {}, "harness_issues": {}, "runs": [%s], "caches": [%s], "compare": {%s}, "open_issues": []%s}' \
+        "$closed_issues" "$events" "$runs" "$caches" "$compare" "$extra"
+}
+
+name="one commit that closed three issues is judged once, naming all three"
+if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z),$(issue 2 2026-12-22T01:00:01Z),$(issue 3 2026-12-22T01:00:02Z)" \
+        "$(closed_by 1 c1),$(closed_by 2 c1),$(closed_by 3 c1)")"; then
+    expect_dispatches "$name" 1 'debar-ref=c1' 'debar-issues=#1, #2, #3' 'debar-attributing=false'
+fi
+
+name="a burst of commits asks for the newest one only"
+if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z),$(issue 2 2026-12-22T02:00:00Z),$(issue 3 2026-12-22T03:00:00Z)" \
+        "$(closed_by 1 c1),$(closed_by 2 c2),$(closed_by 3 c3)")"; then
+    expect_dispatches "$name" 1 'debar-ref=c3' 'debar-issues=#3'
+fi
+
+name="a judgement in flight keeps the cancelled ones from being lost or started again"
+if poll "$name" "$(world "$(issue 163 2026-12-22T01:00:00Z),$(issue 733 2026-12-22T02:00:00Z),$(issue 760 2026-12-22T03:00:00Z)" \
+        "$(closed_by 163 c1),$(closed_by 733 c2),$(closed_by 760 c3)" \
+        "$(run 10 '#760' queued '' 03:51:03Z),$(run 11 '#163' completed cancelled 03:52:13Z),$(run 12 '#733' completed cancelled 03:52:10Z)" \
+        "" '"c1...c3": {"status": "ahead"}, "c2...c3": {"status": "ahead"}')"; then
+    expect_dispatches "$name" 0
+    expect_summary "$name: says what became of the first" 'debar-security/debar@c1, which closed debar-security/debar#163: waits for the judgement in flight of debar-security/debar@c3'
+    expect_summary "$name: says the run was cancelled" 'run 11 (cancelled)'
+fi
+
+name="a cancelled judgement nothing covers is asked for again, once"
+if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z),$(issue 2 2026-12-22T01:00:01Z)" \
+        "$(closed_by 1 c1),$(closed_by 2 c1)" \
+        "$(run 10 '#1' completed cancelled 01:10:00Z),$(run 11 '#2' completed cancelled 01:10:05Z)")"; then
+    expect_dispatches "$name" 1 'debar-ref=c1' 'debar-issues=#1, #2'
+fi
+
+name="a commit that passed is not judged again, and covers the older ones"
+if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z),$(issue 2 2026-12-22T02:00:00Z)" \
+        "$(closed_by 1 c1),$(closed_by 2 c2)" \
+        "$(run 10 '#2, #3' completed success 02:10:00Z)" "" '"c1...c2": {"status": "ahead"}')"; then
+    expect_dispatches "$name" 0
+    expect_summary "$name: says why" 'covered by the passing judgement of debar-security/debar@c2'
+fi
+
+name="when the newest commit failed the waiting commits are judged to attribute it, marked as attributions"
+if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z),$(issue 2 2026-12-22T02:00:00Z),$(issue 3 2026-12-22T03:00:00Z)" \
+        "$(closed_by 1 c1),$(closed_by 2 c2),$(closed_by 3 c3)" \
+        "$(run 10 '#3' completed failure 03:10:00Z)" '"judgement-debar-c3-harness-h1"' \
+        '"c1...c3": {"status": "ahead"}, "c2...c3": {"status": "ahead"}')"; then
+    expect_dispatches "$name" 1 'debar-ref=c2' 'debar-issues=#2' 'debar-attributing=true'
+fi
+
+name="an issue that followed a harness issue which closed is not judged"
+if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z "<!-- comparison-issue: https://github.com/$harness/issues/7 -->")" \
+        "$(closed_by 1 c1)" "" "" "" ', "harness_issues_unused": 1' | jq --compact-output '.harness_issues = {"7": {"state": "closed"}}')"; then
+    expect_dispatches "$name" 0
+fi
+
+name="an issue closed with no commit is judged at the merge of the Debar pull request that references it, never another repository's"
+if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z)" '"1": [{"event": "closed", "commit_id": null}]' \
+        | jq --compact-output '.timeline = {"1": [
+            {"event": "cross-referenced", "source": {"issue": {"number": 9, "repository": {"full_name": "debar-security/elsewhere"}, "pull_request": {"merged_at": "2026-12-22T00:59:00Z"}}}},
+            {"event": "cross-referenced", "source": {"issue": {"number": 55, "repository": {"full_name": "debar-security/debar"}, "pull_request": {"merged_at": "2026-12-22T00:59:00Z"}}}}]}
+          | .pulls = {"55": {"merge_commit_sha": "m55"}}')"; then
+    expect_dispatches "$name" 1 'debar-ref=m55' 'debar-issues=#1'
+fi
+
+name="an issue closed with no commit and no pull request is judged at Debar's main when it closed"
+if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z)" '"1": [{"event": "closed", "commit_id": null}]' "" "" "" ', "main_head_at_close": [{"sha": "h9"}]')"; then
+    expect_dispatches "$name" 1 'debar-ref=h9'
+fi
+
+if [ "$failures" -ne 0 ]; then
+    echo "$failures poll test(s) failed" >&2
+    exit 1
+fi

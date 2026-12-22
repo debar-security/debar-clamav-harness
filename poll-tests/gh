@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "gh $*" >> "$STUB_LOG"
+
+expression=
+arguments=()
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --jq)
+            expression="$2"
+            shift 2
+            ;;
+        --paginate)
+            shift
+            ;;
+        *)
+            arguments+=("$1")
+            shift
+            ;;
+    esac
+done
+
+answer() {
+    if [ -n "$expression" ]; then
+        jq --raw-output "$expression"
+    else
+        cat
+    fi
+}
+
+world() {
+    jq --compact-output "$@" "$STUB_WORLD"
+}
+
+debar=debar-security/debar
+harness="$STUB_HARNESS"
+
+case "${arguments[0]} ${arguments[1]:-}" in
+    "api repos/$debar/issues?state=closed&"*) world '.closed_issues' | answer ;;
+    "api repos/$harness/issues/"*) world --arg path "${arguments[1]}" '.harness_issues[$path | split("/")[-1]]' | answer ;;
+    "api repos/$debar/issues/"*"/events?"*) world --arg path "${arguments[1]}" '.events[$path | split("/")[-2]] // []' | answer ;;
+    "api repos/$debar/issues/"*"/timeline?"*) world --arg path "${arguments[1]}" '.timeline[$path | split("/")[-2]] // []' | answer ;;
+    "api repos/$debar/issues/"*) world --arg path "${arguments[1]}" '.closed_issues[] | select(.number == ($path | split("/")[-1] | tonumber))' | answer ;;
+    "api repos/$debar/pulls/"*) world --arg path "${arguments[1]}" '.pulls[$path | split("/")[-1]]' | answer ;;
+    "api repos/$debar/commits?"*) world '.main_head_at_close' | answer ;;
+    "api repos/$debar/compare/"*)
+        range="${arguments[1]#repos/$debar/compare/}"
+        range="${range%%\?*}"
+        world --arg range "$range" '.compare[$range // ""] // {status: "diverged"}' | answer
+        ;;
+    "run list") world '.runs' | answer ;;
+    "cache list") world '.caches | map({key: .})' | answer ;;
+    "workflow run") ;;
+    "issue list") world '.open_issues' | answer ;;
+    "label create" | "issue comment" | "issue close" | "issue create" | "issue edit") ;;
+    *)
+        echo "stub gh: no answer for: gh ${arguments[*]}" >&2
+        exit 99
+        ;;
+esac
