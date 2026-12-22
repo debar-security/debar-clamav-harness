@@ -46,6 +46,10 @@ reported() {
     printf '{"key": "reported-debar-%s-harness-h1-%s-1", "ref": "%s", "createdAt": "2026-12-22T%s"}' "$commit" "$outcome" "$ref" "$created"
 }
 
+compared() {
+    printf '"%s...%s": {"status": "%s", "ahead_by": %s}' "$1" "$2" "$3" "$4"
+}
+
 remembered_by_a_run_that_did_not_report() {
     local commit="$1" outcome="$2" created="$3" ref="${4:-refs/heads/main}"
     printf '{"key": "judgement-debar-%s-harness-h1-%s-7", "ref": "%s", "createdAt": "2026-12-22T%s"}' "$commit" "$outcome" "$ref" "$created"
@@ -53,8 +57,8 @@ remembered_by_a_run_that_did_not_report() {
 
 world() {
     local closed_issues="$1" events="$2" runs="${3:-}" caches="${4:-}" compare="${5:-}"
-    printf '{"closed_issues": [%s], "events": {%s}, "timeline": {}, "pulls": {}, "harness_issues": {}, "runs": [%s], "caches": [%s], "compare": {%s}, "open_issues": [], "failing": []}' \
-        "$closed_issues" "$events" "$runs" "$caches" "$compare"
+    printf '{"closed_issues": [%s], "events": {%s}, "timeline": {}, "pulls": {}, "harness_issues": {}, "runs": [%s], "caches": [%s], "compare": {%s}, "open_issues": [], "failing": [], "main_head": {"sha": "%s"}}' \
+        "$closed_issues" "$events" "$runs" "$caches" "$compare" "$c3"
 }
 
 with_regression_issue_open() {
@@ -111,6 +115,18 @@ expect_dispatches() {
     echo "ok: $name"
 }
 
+expect_requests() {
+    local name="$1" count="$2" fragment="$3" found
+    found="$(grep -c -- "$fragment" "$scratch/log" || true)"
+    if [ "$found" -eq "$count" ]; then
+        echo "ok: $name"
+    else
+        echo "FAILED: $name: expected $count request(s) with $fragment, found $found"
+        cat "$scratch/log"
+        failures=$((failures + 1))
+    fi
+}
+
 expect_summary() {
     local name="$1" fragment="$2"
     if grep -qF -- "$fragment" "$scratch/summary"; then
@@ -130,15 +146,18 @@ fi
 
 name="a burst of commits asks for the newest one only"
 if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z),$(issue 2 2026-12-22T02:00:00Z),$(issue 3 2026-12-22T03:00:00Z)" \
-        "$(closed_by 1 "$c1"),$(closed_by 2 "$c2"),$(closed_by 3 "$c3")")"; then
+        "$(closed_by 1 "$c1"),$(closed_by 2 "$c2"),$(closed_by 3 "$c3")" \
+        "" "" "$(compared "$c1" "$c3" ahead 2), $(compared "$c2" "$c3" ahead 1), $(compared "$c3" "$c3" identical 0)")"; then
     expect_dispatches "$name" 1 "debar-ref=$c3" 'debar-issues=#3'
+    expect_requests "$name: one request for main's head" 1 "api repos/debar-security/debar/commits/main"
+    expect_requests "$name: one request for the place of each commit" 3 "\.\.\.$c3?per_page=1 --jq" 
 fi
 
 name="a judgement in flight keeps the cancelled ones from being lost or started again"
 if poll "$name" "$(world "$(issue 163 2026-12-22T01:00:00Z),$(issue 733 2026-12-22T02:00:00Z),$(issue 760 2026-12-22T03:00:00Z)" \
         "$(closed_by 163 "$c1"),$(closed_by 733 "$c2"),$(closed_by 760 "$c3")" \
         "$(run 10 '#760' "$c3" queued '' 03:51:03Z),$(run 11 '#163' "$c1" completed cancelled 03:52:13Z),$(run 12 '#733' "$c2" completed cancelled 03:52:10Z)" \
-        "" "\"$c1...$c3\": {\"status\": \"ahead\"}, \"$c2...$c3\": {\"status\": \"ahead\"}")"; then
+        "" "$(compared "$c1" "$c3" ahead 2), $(compared "$c2" "$c3" ahead 1)")"; then
     expect_dispatches "$name" 0
     expect_summary "$name: says what became of the first" "debar-security/debar@$c1, which closed debar-security/debar#163: waits for the judgement in flight of debar-security/debar@$c3"
     expect_summary "$name: says the run was cancelled" 'run 11 (cancelled)'
@@ -177,7 +196,7 @@ name="when the newest commit failed the waiting commits are judged to attribute 
 if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z),$(issue 2 2026-12-22T02:00:00Z),$(issue 3 2026-12-22T03:00:00Z)" \
         "$(closed_by 1 "$c1"),$(closed_by 2 "$c2"),$(closed_by 3 "$c3")" \
         "$(run 10 '#3' "$c3" completed failure 03:10:00Z)" "$(reported "$c3" failed 03:09:00Z)" \
-        "\"$c1...$c3\": {\"status\": \"ahead\"}, \"$c2...$c3\": {\"status\": \"ahead\"}" | with_regression_issue_open)"; then
+        "$(compared "$c1" "$c3" ahead 2), $(compared "$c2" "$c3" ahead 1)" | with_regression_issue_open)"; then
     expect_dispatches "$name" 1 "debar-ref=$c2" 'debar-issues=#2' 'debar-attributing=true'
 fi
 
@@ -185,7 +204,7 @@ name="a failure with no regression issue open is not attributed"
 if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z),$(issue 2 2026-12-22T02:00:00Z),$(issue 3 2026-12-22T03:00:00Z)" \
         "$(closed_by 1 "$c1"),$(closed_by 2 "$c2"),$(closed_by 3 "$c3")" \
         "$(run 10 '#3' "$c3" completed failure 03:10:00Z)" "$(reported "$c3" failed 03:09:00Z)" \
-        "\"$c1...$c3\": {\"status\": \"ahead\"}, \"$c2...$c3\": {\"status\": \"ahead\"}")"; then
+        "$(compared "$c1" "$c3" ahead 2), $(compared "$c2" "$c3" ahead 1)")"; then
     expect_dispatches "$name" 0
     expect_summary "$name: says why" 'no regression issue is open'
 fi
@@ -268,6 +287,27 @@ if [ "$poll_status" -ne 0 ]; then
 else
     echo "FAILED: $name: the poll finished as if nothing had gone wrong"
     failures=$((failures + 1))
+fi
+
+name="the head of main is judged first although an issue of an older commit closed after the issue of the head"
+if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z),$(issue 2 2026-12-22T03:00:00Z)" \
+        "$(closed_by 1 "$c3"),$(closed_by 2 "$c1")" \
+        "" "" "$(compared "$c1" "$c3" ahead 4), $(compared "$c3" "$c3" identical 0)")"; then
+    expect_dispatches "$name" 1 "debar-ref=$c3" 'debar-issues=#1'
+fi
+
+name="a commit that is not in main is judged after the commits that are"
+if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z),$(issue 2 2026-12-22T03:00:00Z)" \
+        "$(closed_by 1 "$c1"),$(closed_by 2 "$c2")" \
+        "" "" "$(compared "$c1" "$c3" ahead 4), $(compared "$c2" "$c3" diverged 2)")"; then
+    expect_dispatches "$name" 1 "debar-ref=$c1"
+    expect_summary "$name: says so" "is not in debar-security/debar's main"
+fi
+
+name="one waiting commit asks for no place in main"
+if poll "$name" "$(world "$(issue 1 2026-12-22T01:00:00Z)" "$(closed_by 1 "$c1")")"; then
+    expect_dispatches "$name" 1 "debar-ref=$c1"
+    expect_requests "$name: no request for main's head" 0 "api repos/debar-security/debar/commits/main"
 fi
 
 if [ "$failures" -ne 0 ]; then

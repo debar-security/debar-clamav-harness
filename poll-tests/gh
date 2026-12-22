@@ -48,6 +48,7 @@ case "${arguments[0]} ${arguments[1]:-}" in
     "api repos/$debar/issues/"*"/timeline?"*) world --arg path "${arguments[1]}" '.timeline[$path | split("/")[-2]] // []' | answer ;;
     "api repos/$debar/issues/"*) world --arg path "${arguments[1]}" '.closed_issues[] | select(.number == ($path | split("/")[-1] | tonumber))' | answer ;;
     "api repos/$debar/pulls/"*) world --arg path "${arguments[1]}" '.pulls[$path | split("/")[-1]]' | answer ;;
+    "api repos/$debar/commits/main") world '.main_head' | answer ;;
     "api repos/$debar/commits?"*) world '.main_head_at_close' | answer ;;
     "api repos/$debar/compare/"*)
         range="${arguments[1]#repos/$debar/compare/}"

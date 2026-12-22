@@ -72,10 +72,10 @@ collect_closed_issues() {
             unresolved=$((unresolved + 1))
             continue
         fi
-        echo "$issue $commit $closed_at" >> "$work/closed"
+        echo "$issue $commit" >> "$work/closed"
     done < "$work/closed-issues"
     jq --raw-input --slurp 'split("\n") | map(select(length > 0) | split(" ")
-        | {issue: (.[0] | tonumber), commit: .[1], closed_at: .[2]})' "$work/closed" > "$work/closed.json"
+        | {issue: (.[0] | tonumber), commit: .[1]})' "$work/closed" > "$work/closed.json"
 }
 
 collect_judgement_runs() {
@@ -105,6 +105,26 @@ relation() {
         '{base: $base, head: $head, status: $status}'
 }
 
+place_waiting_commits_in_main() {
+    local count main_head commit answer status ahead_by
+    echo '{}' > "$work/ages.json"
+    count="$(jq '.waiting | length' "$work/state.json")"
+    if [ "$count" -lt 2 ]; then
+        return
+    fi
+    main_head="$(gh api "repos/$debar/commits/main" --jq .sha)"
+    : > "$work/ages"
+    jq --raw-output '.waiting[].commit' "$work/state.json" > "$work/waiting-commits"
+    while read -r commit; do
+        answer="$(gh api "repos/$debar/compare/$commit...$main_head?per_page=1" --jq '"\(.status) \(.ahead_by)"' < /dev/null)"
+        read -r status ahead_by <<< "$answer"
+        if [ "$status" = ahead ] || [ "$status" = identical ]; then
+            echo "$commit $ahead_by" >> "$work/ages"
+        fi
+    done < "$work/waiting-commits"
+    jq --raw-input --slurp 'split("\n") | map(select(length > 0) | split(" ") | {key: .[0], value: (.[1] | tonumber)}) | from_entries' "$work/ages" > "$work/ages.json"
+}
+
 relate_waiting_commits_to_judged_ones() {
     local base head
     jq --compact-output '.pairs[]' "$work/state.json" > "$work/pairs"
@@ -128,7 +148,8 @@ jq --null-input --slurpfile closed "$work/closed.json" --slurpfile runs "$work/r
     '{closed: $closed[0], runs: $runs[0], cache_entries: $entries[0], regression_open: $regression_open}' > "$work/facts.json"
 jq --arg mode state --from-file "$planner" "$work/facts.json" > "$work/state.json"
 relate_waiting_commits_to_judged_ones
-jq --slurpfile relations "$work/relations.json" '. + {relations: $relations[0]}' "$work/state.json" \
+place_waiting_commits_in_main
+jq --slurpfile relations "$work/relations.json" --slurpfile ages "$work/ages.json" '. + {relations: $relations[0], ages: $ages[0]}' "$work/state.json" \
     | jq --arg mode plan --from-file "$planner" > "$work/plan.json"
 
 jq --raw-output '.notes[]' "$work/plan.json" | while read -r note; do
