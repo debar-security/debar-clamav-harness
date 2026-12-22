@@ -4,7 +4,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repository="$here/.."
 failures=0
-title="Debar's main differs from the reference scanner in ways the harness does not yet know"
+title="$(cat "$here/../regression-issue-title")"
 
 report() {
     local open_issues="$1"
@@ -57,7 +57,7 @@ expect_logged "a failing judgement that attributes a failure comments" 'gh issue
 expect_not_logged "a failing judgement that attributes a failure opens no second issue" 'gh issue create'
 
 report "[]" --attributing failed c1 https://example.test/run/1 '#1'
-expect_logged "a failing judgement that attributes a failure opens the issue when none is open" 'gh issue create'
+expect_not_logged "a failing judgement that attributes a failure opens no issue when none is open" 'gh issue create'
 
 report "[]" --attributing passed c1 https://example.test/run/1 '#1'
 expect_not_logged "a passing judgement that attributes a failure writes nothing when no issue is open" 'gh issue c'

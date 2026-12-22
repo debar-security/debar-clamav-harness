@@ -39,7 +39,7 @@ fi
 label=debar
 case "$judged_on" in
     differences)
-        issue_title="Debar's main differs from the reference scanner in ways the harness does not yet know"
+        issue_title="$(cat "$(dirname "$0")/regression-issue-title")"
         issue_body="**Problem.** The comparison finds differences between Debar's main and the reference scanner that the known differences do not list, detections only Debar makes that are not proved, or objects only Debar reached whose kind the additions do not admit. A signature may observe any of them, and an unproved detection may be a false positive, until the run shows otherwise.
 
 **Evidence.** $judged judged in $run_url. Each failing job prints its new differences and failing additions, named by input and object path, with why each addition is not proved.
@@ -119,6 +119,8 @@ case "$judgement" in
         if [ -n "$open_issue" ]; then
             gh issue comment "$open_issue" --body "$still_failing"
             echo "Commented on #$open_issue"
+        elif [ "$attributing" = true ]; then
+            echo "No regression issue is open, so this judgement of an older commit is not reported"
         else
             gh issue create --label "$label" --title "$issue_title" --body "$issue_body"
         fi

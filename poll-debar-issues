@@ -5,7 +5,9 @@ debar=debar-security/debar
 harness="${GH_REPO:?poll-debar-issues needs GH_REPO, this repository}"
 lookback_days=2
 judgement_title_prefix="Judge the commit that closed $debar"
-planner="$(cd "$(dirname "$0")" && pwd)/plan-judgements.jq"
+here="$(cd "$(dirname "$0")" && pwd)"
+planner="$here/plan-judgements.jq"
+regression_issue_title="$(cat "$here/regression-issue-title")"
 since="${1:-}"
 
 if [ -z "$since" ]; then
@@ -21,31 +23,29 @@ say() {
 }
 
 resolve_closing_commit() {
-    local issue="$1" commit pull_request closed_at
+    local issue="$1" closed_at="$2" commit pull_request
+    [ -n "$closed_at" ] || return 1
     commit="$(gh api --paginate "repos/$debar/issues/$issue/events?per_page=100" \
-        | jq --slurp --raw-output '[add // [] | .[] | select(.event == "closed")] | last | .commit_id // empty')"
+        | jq --slurp --raw-output '[add // [] | .[] | select(.event == "closed")] | last | .commit_id // empty')" || return 1
     if [ -n "$commit" ]; then
         echo "$commit"
         return
     fi
     pull_request="$(gh api --paginate "repos/$debar/issues/$issue/timeline?per_page=100" \
         | jq --slurp --raw-output --arg debar "$debar" '[add // [] | .[] | select(.event == "cross-referenced") | .source.issue
-            | select(.repository.full_name == $debar and .pull_request.merged_at != null)] | last | .number // empty')"
+            | select(.repository.full_name == $debar and .pull_request.merged_at != null)] | last | .number // empty')" || return 1
     if [ -n "$pull_request" ]; then
-        gh api "repos/$debar/pulls/$pull_request" --jq .merge_commit_sha
+        gh api "repos/$debar/pulls/$pull_request" --jq '.merge_commit_sha // empty' || return 1
         return
     fi
-    closed_at="$(gh api "repos/$debar/issues/$issue" --jq .closed_at)"
-    gh api "repos/$debar/commits?sha=main&until=$closed_at&per_page=1" --jq '.[0].sha // empty'
+    gh api "repos/$debar/commits?sha=main&until=$closed_at&per_page=1" --jq '.[0].sha // empty' || return 1
 }
 
 closing_commit() {
-    local issue="$1" remembered="$work/closing-commit-$1" commit
+    local issue="$1" closed_at="$2" remembered="$work/closing-commit-$1" commit
     if [ ! -s "$remembered" ]; then
-        commit="$(resolve_closing_commit "$issue" < /dev/null)"
-        if [ -z "$commit" ]; then
-            return 1
-        fi
+        commit="$(resolve_closing_commit "$issue" "$closed_at" < /dev/null)" || return 1
+        [ -n "$commit" ] || return 1
         echo "$commit" > "$remembered"
     fi
     cat "$remembered"
@@ -67,7 +67,7 @@ collect_closed_issues() {
                 continue
             fi
         fi
-        if ! commit="$(closing_commit "$issue")"; then
+        if ! commit="$(closing_commit "$issue" "$closed_at")"; then
             say "The commit that closed $debar#$issue cannot be found, so it is not judged"
             unresolved=$((unresolved + 1))
             continue
@@ -79,29 +79,21 @@ collect_closed_issues() {
 }
 
 collect_judgement_runs() {
-    local run issue commit
     gh run list --workflow compare-debar.yml --limit 1000 \
-        --json databaseId,displayTitle,status,conclusion,createdAt,headSha \
-        | jq --compact-output --arg since "$since" --arg prefix "$judgement_title_prefix" '.[]
-            | select((.displayTitle | startswith($prefix)) and .createdAt >= $since)
-            | {id: .databaseId, status, conclusion, created_at: .createdAt, head_sha: .headSha,
-               issues: [.displayTitle | ltrimstr($prefix) | scan("#([0-9]+)") | .[0] | tonumber]}' > "$work/runs"
-    : > "$work/runs-with-commits"
-    while read -r run; do
-        issue="$(printf '%s' "$run" | jq '.issues[0] // empty')"
-        [ -n "$issue" ] || continue
-        if ! commit="$(closing_commit "$issue")"; then
-            unresolved=$((unresolved + 1))
-            continue
-        fi
-        printf '%s' "$run" | jq --compact-output --arg commit "$commit" '. + {commit: $commit}' >> "$work/runs-with-commits"
-    done < "$work/runs"
-    jq --slurp . "$work/runs-with-commits" > "$work/runs.json"
+        --json databaseId,displayTitle,status,conclusion,createdAt \
+        | jq --compact-output --arg since "$since" --arg prefix "$judgement_title_prefix" 'map(select((.displayTitle | startswith($prefix)) and .createdAt >= $since)
+            | {id: .databaseId, status, conclusion, created_at: .createdAt,
+               commit: ([.displayTitle | capture(" at (?<commit>[0-9a-f]{40})$") | .commit] | first)})' > "$work/runs.json"
 }
 
-collect_judgement_keys() {
-    gh cache list --key judgement-debar- --limit 1000 --json key --jq '.[].key' \
-        | jq --raw-input --slurp 'split("\n") | map(select(length > 0))' > "$work/cache-keys.json"
+collect_remembered_judgements() {
+    gh cache list --key judgement-debar- --limit 1000 --json key,createdAt \
+        | jq --compact-output 'map({key, created_at: .createdAt})' > "$work/cache-entries.json"
+}
+
+regression_issue_is_open() {
+    gh issue list --state open --label debar --json title --limit 100 \
+        | jq --arg title "$regression_issue_title" 'any(.[]; .title == $title)'
 }
 
 relation() {
@@ -128,10 +120,12 @@ relate_waiting_commits_to_judged_ones() {
 say "Debar issues closed as completed since $since"
 collect_closed_issues
 collect_judgement_runs
-collect_judgement_keys
+collect_remembered_judgements
+regression_open="$(regression_issue_is_open)"
 
-jq --null-input --slurpfile closed "$work/closed.json" --slurpfile runs "$work/runs.json" --slurpfile keys "$work/cache-keys.json" \
-    '{closed: $closed[0], runs: $runs[0], cache_keys: $keys[0]}' > "$work/facts.json"
+jq --null-input --slurpfile closed "$work/closed.json" --slurpfile runs "$work/runs.json" --slurpfile entries "$work/cache-entries.json" \
+    --argjson regression_open "$regression_open" \
+    '{closed: $closed[0], runs: $runs[0], cache_entries: $entries[0], regression_open: $regression_open}' > "$work/facts.json"
 jq --arg mode state --from-file "$planner" "$work/facts.json" > "$work/state.json"
 relate_waiting_commits_to_judged_ones
 jq --slurpfile relations "$work/relations.json" '. + {relations: $relations[0]}' "$work/state.json" \

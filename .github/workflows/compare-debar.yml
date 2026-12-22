@@ -1,5 +1,5 @@
 name: Compare Debar with the reference scanner
-run-name: ${{ inputs.debar-issues != '' && format('Judge the commit that closed debar-security/debar{0}', inputs.debar-issues) || format('Compare Debar {0} with the reference scanner', inputs.debar-ref || 'main') }}
+run-name: ${{ inputs.debar-issues != '' && format('Judge the commit that closed debar-security/debar{0} at {1}', inputs.debar-issues, inputs.debar-ref) || format('Compare Debar {0} with the reference scanner', inputs.debar-ref || 'main') }}
 
 on:
   push:
@@ -72,7 +72,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: judgement
-          key: ${{ steps.commit.outputs.judgement-key }}
+          key: ${{ steps.commit.outputs.judgement-key }}-none
+          restore-keys: ${{ steps.commit.outputs.judgement-key }}-
       - name: Read the earlier judgement
         id: earlier
         run: |
@@ -278,6 +279,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Write the judgement
+        id: judged
         run: |
           if [ "$JUDGE" != true ]; then
               echo "$EARLIER_JUDGEMENT" > judgement
@@ -289,6 +291,7 @@ jobs:
               esac > judgement
           fi
           echo "Debar $DEBAR_SHA, judged by harness $GITHUB_SHA: $(cat judgement)" >> "$GITHUB_STEP_SUMMARY"
+          echo "judgement=$(cat judgement)" >> "$GITHUB_OUTPUT"
         env:
           JUDGE: ${{ needs.choose.outputs.judge }}
           EARLIER_JUDGEMENT: ${{ needs.choose.outputs.earlier-judgement }}
@@ -299,7 +302,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: judgement
-          key: ${{ needs.choose.outputs.judgement-key }}
+          key: ${{ needs.choose.outputs.judgement-key }}-${{ steps.judged.outputs.judgement }}-${{ github.run_id }}
       - name: Keep the regression issue up to date
         if: github.ref == 'refs/heads/main' && (inputs.debar-issues != '' || inputs.debar-ref == '' || inputs.debar-ref == 'main')
         run: ./report-judgement $( [ "$ATTRIBUTING" = true ] && echo --attributing ) "$(cat judgement)" "$DEBAR_SHA" "$RUN_URL" "$DEBAR_ISSUES"

@@ -36,6 +36,11 @@ world() {
 debar=debar-security/debar
 harness="$STUB_HARNESS"
 
+if [ -n "$(world --arg path "${arguments[1]:-}" '(.failing // [])[] | select(. as $part | $path | contains($part))')" ]; then
+    echo "stub gh: failing as the world says: gh ${arguments[*]}" >&2
+    exit 1
+fi
+
 case "${arguments[0]} ${arguments[1]:-}" in
     "api repos/$debar/issues?state=closed&"*) world '.closed_issues' | answer ;;
     "api repos/$harness/issues/"*) world --arg path "${arguments[1]}" '.harness_issues[$path | split("/")[-1]]' | answer ;;
@@ -50,7 +55,7 @@ case "${arguments[0]} ${arguments[1]:-}" in
         world --arg range "$range" '.compare[$range // ""] // {status: "diverged"}' | answer
         ;;
     "run list") world '.runs' | answer ;;
-    "cache list") world '.caches | map({key: .})' | answer ;;
+    "cache list") world '.caches' | answer ;;
     "workflow run") ;;
     "issue list") world '.open_issues' | answer ;;
     "label create" | "issue comment" | "issue close" | "issue create" | "issue edit") ;;
