@@ -5,6 +5,8 @@ HEADER_BYTES = 512
 MINI_SECTOR_BYTES = 64
 MINI_STREAM_CUTOFF = 4096
 LARGE_SECTOR_BYTES = 4096
+ZLIB_HEADER = b"\x78\x9c"
+LONGEST_STORED_BLOCK = 0xFFFF
 FAT_SECTOR, END_OF_CHAIN, FREE = 0xFFFFFFFD, 0xFFFFFFFE, 0xFFFFFFFF
 STORAGE, STREAM, ROOT = 1, 2, 5
 UNUSED_ENTRY = bytes(68) + b"\xff" * 12 + bytes(48)
@@ -117,7 +119,12 @@ def filler(length, seed):
 
 
 def compressed(contents):
-    return struct.pack("<I", len(contents)) + zlib.compress(contents)
+    blocks = b""
+    for at in range(0, max(len(contents), 1), LONGEST_STORED_BLOCK):
+        block = contents[at : at + LONGEST_STORED_BLOCK]
+        is_last = at + LONGEST_STORED_BLOCK >= len(contents)
+        blocks += struct.pack("<BHH", is_last, len(block), len(block) ^ 0xFFFF) + block
+    return struct.pack("<I", len(contents)) + ZLIB_HEADER + blocks + struct.pack(">I", zlib.adler32(contents))
 
 
 def package(label, contents, declared=None):
