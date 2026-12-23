@@ -177,6 +177,14 @@ jobs:
             known-differences: debar-known-differences.jsonl
             fixture-sets: own-types
             databases: fixtures/own-types-databases
+          - name: databases that switch parts of a scan off
+            known-differences: debar-known-differences.jsonl
+            fixture-sets: switches
+            databases: fixtures/switches-off-databases
+          - name: databases that switch how a scan matches
+            known-differences: debar-known-differences.jsonl
+            fixture-sets: switches
+            databases: fixtures/switches-changed-databases
           - name: the CPIO fixtures
             known-differences: debar-known-differences-cpio.jsonl
             fixture-sets: cpio
