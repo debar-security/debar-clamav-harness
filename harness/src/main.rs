@@ -109,7 +109,7 @@ reference on any file, since the table then does not compare like with like.
 --container-label adds KEY=VALUE to every container it starts, beside the harness's own label,
 so a run's containers can be found, removed and checked by it.
 
-An --expectations FILE (repeatable) holds lines that fail the run whatever the known differences and additions say, both naming an input by its SHA-256: extra_content_required (an archive and its files, by their SHA-256) fails unless Debar reports each as an object the reference did not reach, directly under the input for the archive and under the archive for each file, and extra_content_refused fails if Debar reports any object the reference did not reach on that input. An input an expectation names that the run did not compare fails too.
+An --expectations FILE (repeatable) holds lines that fail the run whatever the known differences and additions say, each naming an input by its SHA-256: extra_content_required (an archive and its files, by their SHA-256) fails unless Debar reports each as an object the reference did not reach, directly under the input for the archive and under the archive for each file; extra_object_required (debar_path, the SHA-256 of every object on the path below the input, and detections) fails unless Debar reports the last object of the path, there and unreached by the reference, with each of the detections; and extra_content_refused fails if Debar reports any object the reference did not reach on that input. An input an expectation names that the run did not compare fails too.
 
 Exit status: 0 when every difference is a known one and every addition passes, 1 when a new
 difference or a failing addition (or, on clean inputs, a false positive) was found, 2 when the

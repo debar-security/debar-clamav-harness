@@ -12,7 +12,7 @@ import zipfile
 destination, fixtures = sys.argv[1:]
 sys.dont_write_bytecode = True
 sys.path.insert(0, fixtures)
-from help_files import HelpFile, page
+from help_files import INDEX_CHUNK, LISTING_CHUNK, HelpFile, filled, page
 from lzx_blocks import ALIGNED
 
 GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
@@ -93,6 +93,28 @@ write(
 write(
     "help-parts-file-of-the-format.chm",
     HelpFile().compress(b"/index.htm", first).store(b"::Notes", detected("a file of the format's own")).written(),
+)
+in_the_listing = HelpFile().store(b"/#SYSTEM", page("the settings of a help file", 300))
+for number in range(12):
+    in_the_listing.compress(b"/page-%d.htm" % number, page(f"page {number} of twelve", 200))
+in_the_listing.unused_space = {LISTING_CHUNK: detected("what an earlier listing left behind")}
+write("help-parts-unused-space-of-the-listing.chm", in_the_listing.written())
+in_the_index = HelpFile(chunk_bytes=1024)
+for number in range(60):
+    in_the_index.compress(b"/a/folder/of/pages/page-%02d.htm" % number, page(f"page {number} of sixty", 60))
+in_the_index.unused_space = {INDEX_CHUNK: detected("what an earlier index left behind", 500, 200)}
+write("help-parts-unused-space-of-the-index.chm", in_the_index.written())
+beside_the_listing = HelpFile().compress(b"/index.htm", first)
+beside_the_listing.chunks_beside = [
+    filled(INDEX_CHUNK + bytes(4), [detected("an index that is not as it says")], 4096),
+    filled(b"PMGX", [detected("a chunk of no kind")], 4096),
+]
+write("help-parts-chunks-that-are-no-listing.chm", beside_the_listing.written())
+one_chunk_more = HelpFile().compress(b"/index.htm", first).store(b"/stored.htm", page("a long stored page", 9000))
+one_chunk_more.directory_after_the_content, one_chunk_more.chunks_it_does_not_hold = True, 1
+write(
+    "help-parts-in-a-chunk-the-file-does-not-hold-whole.chm",
+    one_chunk_more.written() + detected("what lies where another chunk should"),
 )
 
 

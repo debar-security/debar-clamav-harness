@@ -7,7 +7,10 @@ SIZE_SECTION_BYTES = 24
 DIRECTORY_HEADER_BYTES = 84
 NOTHING = 0xFFFFFFFF
 LISTING_HEADER_BYTES, INDEX_HEADER_BYTES = 20, 8
+LISTING_CHUNK, INDEX_CHUNK = b"PMGL", b"PMGI"
 ENTRY_COUNT_BYTES = 2
+QUICK_REFERENCE_DENSITY = 2
+ENTRIES_FOR_A_QUICK_REFERENCE = 1 + (1 << QUICK_REFERENCE_DENSITY)
 LONGEST_NUMBER_BYTES = 9
 STORED, COMPRESSED = 0, 1
 FORMAT_IDENTIFIERS = bytes.fromhex("10fd017caa7bd0119e0c00a0c922e6ec11fd017caa7bd0119e0c00a0c922e6ec")
@@ -42,9 +45,21 @@ def listed(name, section, offset, length, encoded_length=encoded):
     return encoded(len(name)) + name + encoded(section) + encoded(offset) + encoded_length(length)
 
 
-def filled(marks, entries, chunk_bytes):
+def quick_references(entries):
+    places = [sum(map(len, entries[:number])) for number in range(0, len(entries), ENTRIES_FOR_A_QUICK_REFERENCE)]
+    return b"".join(struct.pack("<H", place) for place in reversed(places[1:]))
+
+
+def filled(marks, entries, chunk_bytes, unused_space=None):
     body = marks + b"".join(entries)
-    return body.ljust(chunk_bytes - ENTRY_COUNT_BYTES, b"\x00") + struct.pack("<H", len(entries))
+    room = chunk_bytes - ENTRY_COUNT_BYTES - len(body)
+    if unused_space is None:
+        held = bytes(room)
+    else:
+        references = quick_references(entries)
+        held = unused_space.ljust(room - len(references), b"\x00") + references
+        assert len(held) == room
+    return body + held + struct.pack("<H", len(entries))
 
 
 def in_chunks(entries, room):
@@ -58,7 +73,7 @@ def in_chunks(entries, room):
     return chunks
 
 
-def directory(entries, chunk_bytes):
+def directory(entries, chunk_bytes, unused_space, chunks_beside, chunks_it_does_not_hold):
     entries = sorted(entries, key=lambda entry: entry[0].lower())
     listing = in_chunks(
         [(entry[0], listed(*entry)) for entry in entries], chunk_bytes - LISTING_HEADER_BYTES - ENTRY_COUNT_BYTES
@@ -68,8 +83,8 @@ def directory(entries, chunk_bytes):
         held = sum(len(entry) for _, entry in chunk)
         before = number - 1 if number else NOTHING
         after = number + 1 if number + 1 < len(listing) else NOTHING
-        marks = b"PMGL" + struct.pack("<IIII", chunk_bytes - LISTING_HEADER_BYTES - held, 0, before, after)
-        chunks.append(filled(marks, [entry for _, entry in chunk], chunk_bytes))
+        marks = LISTING_CHUNK + struct.pack("<IIII", chunk_bytes - LISTING_HEADER_BYTES - held, 0, before, after)
+        chunks.append(filled(marks, [entry for _, entry in chunk], chunk_bytes, unused_space.get(marks[:4])))
     level = [(chunk[0][0], number) for number, chunk in enumerate(listing)]
     depth = 1
     while len(level) > 1:
@@ -78,13 +93,17 @@ def directory(entries, chunk_bytes):
         for chunk in in_chunks(pointers, chunk_bytes - INDEX_HEADER_BYTES - ENTRY_COUNT_BYTES):
             level.append((chunk[0][0], len(chunks)))
             held = sum(len(entry) for _, entry in chunk)
-            marks = b"PMGI" + struct.pack("<I", chunk_bytes - INDEX_HEADER_BYTES - held)
-            chunks.append(filled(marks, [entry for _, entry in chunk], chunk_bytes))
+            marks = INDEX_CHUNK + struct.pack("<I", chunk_bytes - INDEX_HEADER_BYTES - held)
+            chunks.append(filled(marks, [entry for _, entry in chunk], chunk_bytes, unused_space.get(marks[:4])))
         depth += 1
     root = len(chunks) - 1 if depth > 1 else NOTHING
+    chunks += chunks_beside
+    declared = len(chunks) + chunks_it_does_not_hold
     header = (
         b"ITSP"
-        + struct.pack("<11I", 1, DIRECTORY_HEADER_BYTES, 10, chunk_bytes, 2, depth, root, 0, len(listing) - 1, NOTHING, len(chunks))
+        + struct.pack(
+            "<11I", 1, DIRECTORY_HEADER_BYTES, 10, chunk_bytes, QUICK_REFERENCE_DENSITY, depth, root, 0, len(listing) - 1, NOTHING, declared
+        )
         + struct.pack("<I", 0x409)
         + DIRECTORY_IDENTIFIER
         + struct.pack("<4I", DIRECTORY_HEADER_BYTES, NOTHING, NOTHING, NOTHING)
@@ -105,6 +124,8 @@ class HelpFile:
         self.chunk_bytes, self.frames_an_interval = chunk_bytes, frames_an_interval
         self.window_bits, self.writer = window_bits, LzxWriter(window_bits, **lzx)
         self.past_the_end = b""
+        self.unused_space, self.chunks_beside = {}, []
+        self.directory_after_the_content, self.chunks_it_does_not_hold = False, 0
         self.only_the_first_interval_translates = only_the_first_interval_translates
 
     def store(self, name, content):
@@ -160,14 +181,20 @@ class HelpFile:
                 entries.append((name, STORED, len(body), len(part)))
             body += part
         entries.append((b"/", STORED, 0, 0))
-        listing = directory(entries, self.chunk_bytes)
-        directory_at = HEADER_BYTES + SIZE_SECTION_BYTES
-        content_at = directory_at + len(listing)
-        whole = content_at + len(body)
+        listing = directory(
+            entries, self.chunk_bytes, self.unused_space, self.chunks_beside, self.chunks_it_does_not_hold
+        )
+        parts_at = HEADER_BYTES + SIZE_SECTION_BYTES
+        if self.directory_after_the_content:
+            parts, content_at, directory_at = body + listing, parts_at, parts_at + len(body)
+        else:
+            parts, content_at, directory_at = listing + body, parts_at + len(listing), parts_at
+        whole = parts_at + len(parts)
+        listing_bytes = len(listing) + self.chunks_it_does_not_hold * self.chunk_bytes
         header = (
             b"ITSF"
             + struct.pack("<5I", 3, HEADER_BYTES, 1, 0, 0x409)
             + FORMAT_IDENTIFIERS
-            + struct.pack("<5Q", HEADER_BYTES, SIZE_SECTION_BYTES, directory_at, len(listing), content_at)
+            + struct.pack("<5Q", HEADER_BYTES, SIZE_SECTION_BYTES, directory_at, listing_bytes, content_at)
         )
-        return header + struct.pack("<IIQII", 0x01FE, 0, whole, 0, 0) + listing + body
+        return header + struct.pack("<IIQII", 0x01FE, 0, whole, 0, 0) + parts

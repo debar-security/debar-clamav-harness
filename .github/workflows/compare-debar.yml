@@ -203,9 +203,11 @@ jobs:
           - name: the Windows help files
             known-differences: debar-known-differences-help-files.jsonl
             fixture-sets: help-files
+            expectations: debar-refused-help-files.jsonl
           - name: the Windows help files, without every match
             known-differences: debar-known-differences-help-files.jsonl
             fixture-sets: help-files
+            expectations: debar-refused-help-files.jsonl
             matching: first
           - name: what help files hold beside their pages, with the extra content no comparison has proved yet
             known-differences: debar-known-differences-help-files.jsonl
@@ -219,9 +221,11 @@ jobs:
           - name: the files packed by COMPRESS.EXE
             known-differences: debar-known-differences-szdd.jsonl
             fixture-sets: szdd
+            expectations: debar-refused-szdd.jsonl
           - name: the files packed by COMPRESS.EXE, without every match
             known-differences: debar-known-differences-szdd.jsonl
             fixture-sets: szdd
+            expectations: debar-refused-szdd.jsonl
             matching: first
           - name: the content of files packed by COMPRESS.EXE as their format defines it, with the extra content no comparison has proved yet
             known-differences: debar-known-differences-szdd.jsonl

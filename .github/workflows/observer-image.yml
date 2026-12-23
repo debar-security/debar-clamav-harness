@@ -884,10 +884,11 @@ jobs:
             find "$RUNNER_TEMP/packed-extracted/$1/$2" -type f -exec sha256sum {} + | cut -d ' ' -f 1
           }
           for kind in help-file-parts szdd-content; do
-            jq --raw-output '[.input, .archive] | @tsv' "debar-expected-$kind.jsonl" | while read -r input content; do
+            jq --raw-output 'select(.debar_path | length == 1) | [.input, .debar_path[0]] | @tsv' "debar-expected-$kind.jsonl" | while read -r input content; do
               name="$(cd "$RUNNER_TEMP/packed-input" && sha256sum -- * | awk -v input="$input" '$1 == input { print $2 }')"
               case "$name" in
                 szdd-content-early-method-*) test ! -e "$RUNNER_TEMP/packed-extracted/$name/$kind.opened" ;;
+                help-parts-misleading-table-*) grep --quiet damaged-compression "$RUNNER_TEMP/packed-extracted/$name/$kind.failed" ;;
                 *) found "$name" "$kind" | grep --quiet "^$content$" ;;
               esac
             done

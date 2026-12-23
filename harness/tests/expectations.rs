@@ -35,6 +35,23 @@ fn required(input: u8, archive: u8, files: &[u8]) -> String {
     )
 }
 
+fn object_required(input: u8, path: &[u8], detections: &[&str]) -> String {
+    let path: Vec<String> = path
+        .iter()
+        .map(|object| format!("\"{}\"", hex(*object)))
+        .collect();
+    let detections: Vec<String> = detections
+        .iter()
+        .map(|signature| format!("\"{signature}\""))
+        .collect();
+    format!(
+        r#"{{"kind":"extra_object_required","input":"{}","debar_path":[{}],"detections":[{}]}}"#,
+        hex(input),
+        path.join(","),
+        detections.join(",")
+    )
+}
+
 fn refused(input: u8) -> String {
     format!(
         r#"{{"kind":"extra_content_refused","input":"{}"}}"#,
@@ -43,6 +60,10 @@ fn refused(input: u8) -> String {
 }
 
 fn object_only_in_debar(input: u8, path: &[u8]) -> Difference {
+    detected_object_only_in_debar(input, path, &[])
+}
+
+fn detected_object_only_in_debar(input: u8, path: &[u8], detections: &[&str]) -> Difference {
     let path = ObjectPath(path.iter().map(|object| sha(*object)).collect());
     Difference {
         input: sha(input),
@@ -51,7 +72,7 @@ fn object_only_in_debar(input: u8, path: &[u8]) -> Difference {
             debar_path: path,
             file_type: Some("CL_TYPE_RAR".to_owned()),
             container_type: Some("CL_TYPE_ZIP".to_owned()),
-            detections: vec![],
+            detections: detections.iter().map(ToString::to_string).collect(),
         },
     }
 }
@@ -113,6 +134,86 @@ fn a_report_missing_one_file_of_the_archive_fails_for_that_file_alone() {
             file: sha(9)
         }]
     );
+}
+
+#[test]
+fn an_object_required_with_its_detections_is_met_only_by_a_report_that_makes_each_of_them() {
+    let expected = expectations(&[object_required(1, &[7], &["Win.One-1", "Win.Two-1"])]);
+    let check = |reported: &[Difference]| expected.check(&inputs(&[1]), reported);
+    let not_detected = |signature: &str| Unmet::DetectionNotReported {
+        input: sha(1),
+        debar_path: ObjectPath(vec![sha(7)]),
+        signature: signature.to_owned(),
+    };
+
+    assert_eq!(
+        check(&[detected_object_only_in_debar(
+            1,
+            &[7],
+            &["Win.Two-1", "Win.Three-1", "Win.One-1"]
+        )]),
+        vec![]
+    );
+    assert_eq!(
+        check(&[detected_object_only_in_debar(1, &[7], &["Win.One-1"])]),
+        vec![not_detected("Win.Two-1")]
+    );
+    assert_eq!(
+        check(&[object_only_in_debar(1, &[7])]),
+        vec![not_detected("Win.One-1"), not_detected("Win.Two-1")]
+    );
+    assert_eq!(
+        check(&[]),
+        vec![Unmet::ObjectNotReported {
+            input: sha(1),
+            debar_path: ObjectPath(vec![sha(7)])
+        }]
+    );
+}
+
+#[test]
+fn a_detection_missing_from_one_of_two_equal_objects_at_a_path_does_not_meet_what_is_required() {
+    let expected = expectations(&[object_required(1, &[7], &["Win.One-1"])]);
+    let reported = vec![
+        detected_object_only_in_debar(1, &[7], &["Win.One-1"]),
+        object_only_in_debar(1, &[7]),
+    ];
+
+    assert_eq!(
+        expected.check(&inputs(&[1]), &reported),
+        vec![Unmet::DetectionNotReported {
+            input: sha(1),
+            debar_path: ObjectPath(vec![sha(7)]),
+            signature: "Win.One-1".to_owned()
+        }]
+    );
+}
+
+#[test]
+fn an_object_is_required_at_its_full_path_through_holders_the_reference_reached() {
+    let expected = expectations(&[object_required(1, &[6, 7, 8], &["Win.One-1"])]);
+    let missing = vec![Unmet::ObjectNotReported {
+        input: sha(1),
+        debar_path: ObjectPath(vec![sha(6), sha(7), sha(8)]),
+    }];
+
+    assert_eq!(
+        expected.check(
+            &inputs(&[1]),
+            &[detected_object_only_in_debar(1, &[6, 7, 8], &["Win.One-1"])]
+        ),
+        vec![]
+    );
+    for elsewhere in [&[8_u8][..], &[7, 8], &[7, 6, 8], &[6, 7]] {
+        assert_eq!(
+            expected.check(
+                &inputs(&[1]),
+                &[detected_object_only_in_debar(1, elsewhere, &["Win.One-1"])]
+            ),
+            missing,
+            "{elsewhere:?}"
+        );
+    }
 }
 
 #[test]
@@ -200,11 +301,16 @@ fn lines_are_read_from_several_lists_and_a_line_that_is_not_an_expectation_is_re
     let both = first.and(second);
 
     assert_eq!(both.check(&inputs(&[1, 2]), &[]).len(), 2);
+    let both = both.and(expectations(&[object_required(1, &[6], &[])]));
+    assert_eq!(both.check(&inputs(&[1, 2]), &[]).len(), 3);
+    assert_eq!(both.check(&inputs(&[2]), &[]).len(), 1);
     for line in [
         r#"{"kind":"extra_content_required","input":"nothex","archive":"x","files":[]}"#,
         r#"{"kind":"extra_content_unknown","input":"x"}"#,
         r#"{"input":"x"}"#,
         r"not json",
+        &object_required(1, &[], &["Win.One-1"]),
+        &object_required(1, &[7], &[]).replace(r#","detections":[]"#, ""),
     ] {
         assert!(Expectations::read(line.as_bytes()).is_err(), "{line}");
     }
@@ -237,4 +343,50 @@ fn the_carrier_expectations_hold_every_fixture_with_no_known_difference() {
     assert!(required.refused_inputs().is_empty());
     assert!(refused.required_inputs().is_empty());
     assert_eq!(refused.refused_inputs().len(), 16);
+}
+
+#[test]
+fn every_help_file_and_szdd_fixture_is_held_to_what_debar_must_report_and_must_not_claim() {
+    let read = |lines: &str| Expectations::read(lines.as_bytes()).unwrap();
+    for (required, refused, refused_in_a_normal_scan, holding_extra_content, holding_none) in [
+        (
+            include_str!("../../debar-expected-help-file-parts.jsonl"),
+            include_str!("../../debar-refused-help-file-parts.jsonl"),
+            include_str!("../../debar-refused-help-file-parts-in-a-normal-scan.jsonl"),
+            13,
+            3,
+        ),
+        (
+            include_str!("../../debar-expected-szdd-content.jsonl"),
+            include_str!("../../debar-refused-szdd-content.jsonl"),
+            include_str!("../../debar-refused-szdd-content-in-a-normal-scan.jsonl"),
+            8,
+            3,
+        ),
+    ] {
+        let (required, refused) = (read(required), read(refused));
+        let refused_in_a_normal_scan = read(refused_in_a_normal_scan);
+
+        assert!(required.refused_inputs().is_empty());
+        assert_eq!(required.required_inputs().len(), holding_extra_content);
+        assert_eq!(
+            required.required_inputs(),
+            refused_in_a_normal_scan.refused_inputs()
+        );
+        assert_eq!(refused.refused_inputs().len(), holding_none);
+        assert!(
+            refused
+                .refused_inputs()
+                .is_disjoint(&required.required_inputs())
+        );
+    }
+    for (refused, fixtures) in [
+        (include_str!("../../debar-refused-help-files.jsonl"), 27),
+        (include_str!("../../debar-refused-szdd.jsonl"), 19),
+    ] {
+        let refused = read(refused);
+
+        assert_eq!(refused.refused_inputs().len(), fixtures);
+        assert!(refused.required_inputs().is_empty());
+    }
 }

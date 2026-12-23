@@ -130,8 +130,8 @@ on:
         description: >-
           The expectations Debar is held to besides the known differences and additions, paths in
           the harness repository separated by spaces, as harness run --expectations takes them: an
-          archive and its files Debar must report on an input, and inputs on which it must claim
-          no object the reference did not reach.
+          archive and its files, or an object and its detections, Debar must report on an input, and
+          inputs on which it must claim no object the reference did not reach.
         required: false
         type: string
         default: ""

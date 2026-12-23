@@ -8,7 +8,7 @@ import tempfile
 NOT_A_HELP_FILE = 3
 STOPPED_BY_A_LIMIT = 4
 MOST_PARTS = 100000
-MOST_BYTES_FOR_EACH_BYTE = 8
+MOST_WRITTEN_FOR_THE_LARGEST_FILE = 2
 IDENTIFIERS = bytes.fromhex("10fd017caa7bd0119e0c00a0c922e6ec11fd017caa7bd0119e0c00a0c922e6ec")
 IDENTIFIERS_AT = 24
 SECTIONS_AT, CONTENT_START_AT = 56, 88
@@ -16,7 +16,8 @@ HEADER_BYTES = {2: 88, 3: 96}
 SIZE_SECTION_BYTES, DIRECTORY_HEADER_BYTES = 24, 84
 SMALLEST_CHUNK, LARGEST_CHUNK, MOST_CHUNKS = 22, 8192, 100000
 LISTING_CHUNK, INDEX_CHUNK = b"PMGL", b"PMGI"
-LISTING_ENTRIES_AT, ENTRY_COUNT_BYTES = 20, 2
+LISTING_ENTRIES_AT, INDEX_ENTRIES_AT, ENTRY_COUNT_BYTES = 20, 8, 2
+NUMBERS_IN_A_LISTING_ENTRY, NUMBERS_IN_AN_INDEX_ENTRY = 3, 1
 MOST_GROUPS_IN_A_NUMBER = 9
 STORED, COMPRESSED = 0, 1
 DATA_SPACE = b"::DataSpace/"
@@ -43,6 +44,19 @@ class TooLarge(Exception):
     pass
 
 
+class Room:
+    def __init__(self, largest):
+        self.left = MOST_WRITTEN_FOR_THE_LARGEST_FILE * largest
+
+    def must_hold(self, length):
+        if length > self.left:
+            raise TooLarge
+
+    def take(self, length):
+        self.must_hold(length)
+        self.left -= length
+
+
 class Listing:
     def __init__(self, file):
         self.file = file
@@ -60,21 +74,32 @@ class Listing:
             or not 1 <= chunks <= MOST_CHUNKS
             or directory_bytes != DIRECTORY_HEADER_BYTES + chunk_bytes * chunks
             or self.fields("<Q", size_section + 8)[0] > len(file)
-            or not first <= last < chunks
         ):
             raise NotSureOfTheFile
-        end = directory + directory_bytes
+        chunks_at = directory + DIRECTORY_HEADER_BYTES
+        whole_chunks = min(chunks, (len(file) - chunks_at) // chunk_bytes)
+        if not first <= last < whole_chunks:
+            raise NotSureOfTheFile
         self.directory = directory
-        self.structure = [(0, header_bytes), (size_section, size_section + SIZE_SECTION_BYTES), (directory, end)]
-        self.content_at = self.fields("<Q", CONTENT_START_AT)[0] if version > 2 else end
-        self.entries = []
-        for number in range(chunks):
-            at = directory + DIRECTORY_HEADER_BYTES + number * chunk_bytes
+        self.structure = [(0, header_bytes), (size_section, size_section + SIZE_SECTION_BYTES), (directory, chunks_at + whole_chunks * chunk_bytes)]
+        self.content_at = self.fields("<Q", CONTENT_START_AT)[0] if version > 2 else directory + directory_bytes
+        self.entries, self.unused = [], []
+        for number in range(whole_chunks):
+            at = chunks_at + number * chunk_bytes
             chunk = file[at : at + chunk_bytes]
-            if chunk.startswith(LISTING_CHUNK) and first <= number <= last:
-                self.entries += entries_of(chunk)
-            elif not chunk.startswith(INDEX_CHUNK):
+            is_listed = first <= number <= last
+            if chunk.startswith(LISTING_CHUNK) and is_listed:
+                entries, unused_from = entries_of(chunk, LISTING_ENTRIES_AT, NUMBERS_IN_A_LISTING_ENTRY)
+                self.entries += entries
+            elif chunk.startswith(INDEX_CHUNK):
+                unused_from = where_the_entries_of_an_index_end(chunk)
+            elif is_listed or chunk.startswith(LISTING_CHUNK):
                 raise NotSureOfTheFile
+            else:
+                unused_from = 0
+            unused = (at + unused_from, at + chunk_bytes - ENTRY_COUNT_BYTES)
+            if len(set(file[slice(*unused)])) > 1:
+                self.unused.append(unused)
         self.places = {name: (section, offset, length) for name, section, offset, length in self.entries}
         if len(self.places) != len(self.entries):
             raise NotSureOfTheFile
@@ -104,20 +129,28 @@ def number_at(chunk, at):
     raise NotSureOfTheFile
 
 
-def entries_of(chunk):
+def entries_of(chunk, at, numbers):
     free = struct.unpack_from("<I", chunk, 4)[0]
     listed = chunk[: -ENTRY_COUNT_BYTES]
-    at = LISTING_ENTRIES_AT
+    entries = []
     for _ in range(struct.unpack_from("<H", chunk, len(listed))[0]):
         length, at = number_at(listed, at)
         name = listed[at : at + length]
         place, at = [], at + length
-        for _ in range(3):
+        for _ in range(numbers):
             number, at = number_at(listed, at)
             place.append(number)
-        yield name, *place
+        entries.append((name, *place))
     if at != len(chunk) - free:
         raise NotSureOfTheFile
+    return entries, at
+
+
+def where_the_entries_of_an_index_end(chunk):
+    try:
+        return entries_of(chunk, INDEX_ENTRIES_AT, NUMBERS_IN_AN_INDEX_ENTRY)[1]
+    except NotSureOfTheFile:
+        return INDEX_ENTRIES_AT
 
 
 def refuse_files_that_share_some_bytes(places, error):
@@ -190,9 +223,11 @@ def listing_the_whole_section(listing, length):
     yield stored
 
 
-def decoded_by_seven_zip(listing, length):
+def decoded_by_seven_zip(listing, length, room):
+    relisted_file = b"".join(listing_the_whole_section(listing, length))
+    room.must_hold(len(relisted_file) + length)
     with tempfile.NamedTemporaryFile() as relisted, tempfile.TemporaryFile() as written:
-        relisted.writelines(listing_the_whole_section(listing, length))
+        relisted.write(relisted_file)
         relisted.flush()
         run = subprocess.run(
             ["7z", "e", "-tchm", "-so", "-bd", "--", relisted.name],
@@ -209,7 +244,7 @@ def decoded_by_seven_zip(listing, length):
         return section if len(section) == length else None
 
 
-def compressed_section(listing, largest):
+def compressed_section(listing, largest, room):
     table = listing.stored(TABLE)
     if len(table) < struct.calcsize(TABLE_FIELDS):
         raise NotSureOfTheSection
@@ -222,7 +257,7 @@ def compressed_section(listing, largest):
     if in_its_frames > largest:
         raise TooLarge
     for length in (in_its_frames, declared):
-        section = decoded_by_seven_zip(listing, length)
+        section = decoded_by_seven_zip(listing, length, room)
         if section is not None:
             return section, declared
     raise NotSureOfTheSection
@@ -237,15 +272,17 @@ def stored_parts(listing):
     _, compressed_from, compressed_bytes = listing.places.get(CONTENT, (STORED, 0, 0))
     compressed = (content_at + compressed_from, content_at + compressed_from + compressed_bytes)
     pages = [place for place in places if place != compressed]
+    for start, end in listing.unused:
+        yield file[start:end]
     taken = sorted(places + listing.structure)
     for start, end in parts_of(taken, 0, len(file), joined=pages):
         if (start, end) not in listing.structure and (start, end) != compressed:
             yield file[start:end]
 
 
-def compressed_parts(listing, largest):
+def compressed_parts(listing, largest, room):
     places = listing.in_section(COMPRESSED)
-    section, declared = compressed_section(listing, largest)
+    section, declared = compressed_section(listing, largest, room)
     if any(end > len(section) for _, end in places):
         raise NotSureOfTheSection
     refuse_files_that_share_some_bytes(places, NotSureOfTheSection)
@@ -262,15 +299,14 @@ def main():
     if len(content) > largest:
         return STOPPED_BY_A_LIMIT
     numbers = itertools.count(1)
-    room = MOST_BYTES_FOR_EACH_BYTE * largest
+    room = Room(largest)
 
     def write(kind, parts):
-        nonlocal room
         for part in filter(None, parts):
             number = next(numbers)
-            room -= len(part)
-            if number > MOST_PARTS or room < 0:
+            if number > MOST_PARTS:
                 raise TooLarge
+            room.take(len(part))
             with open(f"{directory}/{number}-{kind}", "xb") as file:
                 file.write(part)
 
@@ -285,7 +321,7 @@ def main():
             not_sure.write("0\tunknown-section\n")
         if CONTENT in listing.places or listing.in_section(COMPRESSED):
             try:
-                write("compressed", compressed_parts(listing, largest))
+                write("compressed", compressed_parts(listing, largest, room))
             except NotSureOfTheSection:
                 not_sure.write("0\tdamaged-compression\n")
     return 0

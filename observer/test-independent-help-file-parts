@@ -9,7 +9,7 @@ import unittest
 EXTRACTOR, FIXTURES = sys.argv[1:]
 sys.dont_write_bytecode = True
 sys.path.insert(0, FIXTURES)
-from help_files import CONTENT, TABLE, HelpFile, name_list, page
+from help_files import CONTENT, INDEX_CHUNK, LISTING_CHUNK, TABLE, HelpFile, filled, name_list, page
 from lzx_blocks import ALIGNED, FRAME_BYTES, UNCOMPRESSED, VERBATIM
 
 LARGEST_PART = 1 << 20
@@ -20,6 +20,16 @@ STOPPED_BY_A_LIMIT = 4
 ONE, TWO, THREE = page("one", 700), page("two", 70000), page("three", 5000)
 HIDDEN = page("a stretch nothing lists", 900)
 STORED_PAGE, OTHER_STORED_PAGE = page("stored", 1500), page("also stored", 600)
+
+
+DAMAGED = ["damaged-compression"]
+WHAT_ENDS_NEAR_A_FRAME = (
+    (FRAME_BYTES - 2, []),
+    (FRAME_BYTES - 1, DAMAGED),
+    (FRAME_BYTES, DAMAGED),
+    (FRAME_BYTES + 1, []),
+    (2 * FRAME_BYTES, DAMAGED),
+)
 
 
 class Extraction:
@@ -99,6 +109,50 @@ class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
             THREE,
             OTHER_STORED_PAGE + THREE,
         )
+
+    def test_the_space_a_chunk_of_the_listing_or_of_its_index_leaves_unused_is_credited(self):
+        for kind, chunk_bytes, pages in ((LISTING_CHUNK, 4096, 20), (INDEX_CHUNK, 512, 120)):
+            with self.subTest(kind=kind):
+                file = HelpFile(chunk_bytes=chunk_bytes)
+                for number in range(pages):
+                    file.compress(b"/a/folder/of/pages/page-%03d.htm" % number, page(f"page {number}", 60))
+                file.unused_space = {kind: b"left behind"}
+                whole = file.written()
+                credited = self.extraction_of(whole)
+                self.assertEqual(whole.count(kind), 1)
+                chunk = whole.index(kind)
+                unused = whole[whole.index(b"left behind", chunk) : chunk + chunk_bytes - 2]
+                self.assertNotEqual(unused.rstrip(b"\x00"), b"left behind", "the quick reference numbers")
+                self.assertIn(unused, credited)
+
+    def test_unused_space_of_one_byte_repeated_is_no_part(self):
+        whole = HelpFile().store(b"/s", STORED_PAGE).written()
+        self.assertEqual(self.extraction_of(whole), {STORED_PAGE})
+
+    def test_a_chunk_outside_the_listing_that_is_no_index_as_it_says_is_credited_up_to_its_count(self):
+        marks = INDEX_CHUNK + struct.pack("<I", 4096 - 8 - 5)
+        entry = b"\x03/ab\x00"
+        for name, chunk, credited in (
+            ("an index of no entry", filled(INDEX_CHUNK + struct.pack("<I", 4088), [], 4096, HIDDEN), slice(8, -2)),
+            ("an index as it says", filled(marks, [entry], 4096, HIDDEN), slice(13, -2)),
+            ("an index with less free space", filled(INDEX_CHUNK + bytes(4), [entry], 4096, HIDDEN), slice(8, -2)),
+            ("an index that ends in an entry", filled(marks, [entry, b"\x7f"], 4096, HIDDEN), slice(8, -2)),
+            ("a chunk of no kind", filled(b"PMGX", [HIDDEN], 4096), slice(0, -2)),
+        ):
+            with self.subTest(name):
+                file = HelpFile().compress(b"/1", ONE).store(b"/s", STORED_PAGE)
+                file.chunks_beside = [chunk]
+                self.assert_holds(self.extraction_of(file.written()), ONE, STORED_PAGE, chunk[credited])
+
+    def test_what_lies_where_a_chunk_the_file_does_not_hold_whole_should_is_credited(self):
+        file = HelpFile().compress(b"/1", ONE).store(b"/s", STORED_PAGE)
+        file.directory_after_the_content = True
+        self.assert_holds(self.extraction_of(file.written() + HIDDEN), ONE, STORED_PAGE, HIDDEN)
+        for chunks in (1, 7):
+            with self.subTest(chunks=chunks):
+                file.chunks_it_does_not_hold = chunks
+                self.assert_holds(self.extraction_of(file.written() + HIDDEN), ONE, STORED_PAGE, HIDDEN)
+        self.assert_refused_whole(file.written()[:-1])
 
     def test_what_follows_the_end_the_section_declares_is_credited_to_the_end_of_its_frames(self):
         file = HelpFile().compress(b"/1", ONE)
@@ -210,6 +264,26 @@ class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
             HelpFile().compress(b"/1", bytes(LARGEST_PART + 1)),
         ):
             self.assertEqual(Extraction(file.written()).status, STOPPED_BY_A_LIMIT)
+
+    def test_all_the_parts_of_a_file_together_are_held_to_twice_the_bound(self):
+        for length, status in ((LARGEST_PART // 4, OPENED), (LARGEST_PART // 3, STOPPED_BY_A_LIMIT)):
+            with self.subTest(length=length):
+                side, middle = page("a side", length), page("the middle", length)
+                file = HelpFile().store(b"/1", side).store(None, middle).store(b"/2", side)
+                self.assertEqual(Extraction(file.written()).status, status)
+
+    def test_the_copies_given_to_seven_zip_count_with_the_parts_already_written(self):
+        for length, status in ((LARGEST_PART // 4, OPENED), (LARGEST_PART * 3 // 4, STOPPED_BY_A_LIMIT)):
+            with self.subTest(length=length):
+                file = HelpFile().store(b"/1", page("a stored page", length)).compress(b"/2", bytes(LARGEST_PART // 2))
+                self.assertEqual(Extraction(file.written()).status, status)
+
+    def test_a_section_that_ends_with_its_last_frame_or_a_byte_before_it_is_not_credited(self):
+        for length, refused in WHAT_ENDS_NEAR_A_FRAME:
+            with self.subTest(length=length):
+                whole = page("a page that fills its frames", length)
+                credited = self.extraction_of(HelpFile().compress(b"/1", whole).written(), refused=refused)
+                self.assertEqual(whole in credited, not refused)
 
 
 unittest.main(argv=sys.argv[:1])
