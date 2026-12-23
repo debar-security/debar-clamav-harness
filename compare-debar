@@ -46,6 +46,17 @@ GIT = [
 ADDITIONS = "debar-additions.jsonl"
 FAILURE_LINES_SHOWN = 40
 RESULT = "result.txt"
+UNFINISHED_RESULT = f"{RESULT}.unfinished"
+COMPARED = "comparisons"
+IMAGES = "debar-images"
+HARNESS_INDEX = "harness-index"
+HARNESS_ARCHIVE = "harness.tar"
+DEBAR_BUILD_LOG = "build-debar.txt"
+HARNESS_BUILD_LOG = "build-harness.txt"
+MADE_BY_A_RUN = {
+    RESULT, UNFINISHED_RESULT, COMPARED, IMAGES, HARNESS_INDEX, f"{HARNESS_INDEX}.lock", HARNESS_ARCHIVE,
+    DEBAR_BUILD_LOG, HARNESS_BUILD_LOG,
+}
 PASSED_STATUS = 0
 DIFFERENT_STATUS = 1
 NOT_COMPARED_STATUS = 2
@@ -80,7 +91,7 @@ class Workspace:
         self.harness_name = None
 
     def comparison(self, comparison):
-        return self.directory / "comparisons" / directory_name(comparison)
+        return self.directory / COMPARED / directory_name(comparison)
 
 
 def fields_given_once(pairs):
@@ -172,14 +183,13 @@ def open_workspace(repository, reference, directory):
         commit = git(fetched, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
         git(fetched, "checkout", "--quiet", "--detach", commit)
         (directory / commit).mkdir(exist_ok=True)
-        lock_path = directory / commit / "comparing.lock"
-        lock = open(lock_path, "w")
+        lock = open(directory / commit / "comparing.lock", "w")
         workspace = Workspace(directory / commit, commit, lock)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise CannotCompare(f"another comparison of {commit} is running in {workspace.directory}") from error
-        keep_only(workspace.directory, lock_path, workspace.debar, workspace.harness)
+        remove(entry for entry in workspace.directory.iterdir() if entry.name in MADE_BY_A_RUN)
         clear_all_but_the_target_directory(workspace.debar)
         for entry in fetched.iterdir():
             entry.rename(workspace.debar / entry.name)
@@ -194,13 +204,13 @@ def clear_all_but_the_target_directory(checkout):
         if directory.is_symlink():
             directory.unlink()
     checkout.mkdir(exist_ok=True)
-    keep_only(checkout, target)
+    remove(entry for entry in checkout.iterdir() if entry != target)
 
 
 def copy_harness(workspace):
     clear_all_but_the_target_directory(workspace.harness)
-    index = str(workspace.directory / "harness-index")
-    archive = workspace.directory / "harness.tar"
+    index = str(workspace.directory / HARNESS_INDEX)
+    archive = workspace.directory / HARNESS_ARCHIVE
     try:
         commit = git(HARNESS, "rev-parse", "HEAD")
         git(HARNESS, "read-tree", commit, GIT_INDEX_FILE=index)
@@ -236,7 +246,7 @@ def prepare(workspace):
     with concurrent.futures.ThreadPoolExecutor() as builds:
         failures = list(builds.map(prepare_checkout, [workspace, workspace], [workspace.debar, workspace.harness],
                                    [DEBAR_BUILD, HARNESS_BUILD],
-                                   [workspace.directory / "build-debar.txt", workspace.directory / "build-harness.txt"]))
+                                   [workspace.directory / DEBAR_BUILD_LOG, workspace.directory / HARNESS_BUILD_LOG]))
     if any(failures):
         raise CannotCompare("\n".join(failure for failure in failures if failure))
 
@@ -253,7 +263,7 @@ def environment_of(comparison, directory, workspace, at_once):
     environment["AT_ONCE"] = str(at_once)
     environment["COMPARISON_DIRECTORY"] = str(directory.relative_to(workspace.directory))
     report = [workspace.harness / "debar-comparison-report", workspace.debar / "target/release",
-              workspace.directory / "debar-images", directory / "debar.image"]
+              workspace.directory / IMAGES, directory / "debar.image"]
     environment["DEBAR_COMMAND"] = " ".join(
         [f'"{path}"' for path in report] + comparison.get(DEBAR_OPTIONS, "").split())
     return environment
@@ -280,7 +290,7 @@ def compare(comparison, workspace, at_once):
     failures = failures_path.read_text(errors="replace").splitlines() if failures_path.exists() else None
     if status == PASSED_STATUS and failures == [] and summary:
         outcome, shown, whole = Outcome.PASSED, [], output_path
-        keep_only(directory, output_path)
+        remove(entry for entry in directory.iterdir() if entry != output_path)
     elif status == DIFFERENT_STATUS and failures and summary:
         outcome, shown, whole = Outcome.DIFFERENT, failures[:FAILURE_LINES_SHOWN], failures_path
     else:
@@ -292,10 +302,8 @@ def compare(comparison, workspace, at_once):
     return Result(comparison["name"], outcome, seconds, summary, shown)
 
 
-def keep_only(directory, *kept):
-    for entry in directory.iterdir():
-        if entry in kept:
-            continue
+def remove(entries):
+    for entry in entries:
         if entry.is_dir() and not entry.is_symlink():
             shutil.rmtree(entry)
         else:
@@ -358,7 +366,7 @@ def write_result(workspace, results, in_all, seconds):
     ]
     text = "\n".join(lines)
     print("\n" + text, flush=True)
-    unfinished = workspace.directory / f"{RESULT}.unfinished"
+    unfinished = workspace.directory / UNFINISHED_RESULT
     unfinished.write_text(text + "\n")
     unfinished.rename(workspace.directory / RESULT)
     return {Outcome.PASSED: PASSED_STATUS, Outcome.DIFFERENT: DIFFERENT_STATUS,

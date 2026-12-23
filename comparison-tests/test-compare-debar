@@ -29,7 +29,7 @@ case "$KNOWN_DIFFERENCES" in
     differs-without-its-count) echo lost > "$COMPARISON_DIRECTORY/failures.txt"; exit 1 ;;
     differs-without-its-failures) : > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 1 new"; exit 1 ;;
     fails-to-end) : > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 0 new"; exit 137 ;;
-    waits) while [ ! -e "$SEEN/go-on" ]; do sleep 0.05; done
+    waits) while [ -d "$SEEN" ] && [ ! -e "$SEEN/go-on" ]; do sleep 0.05; done
         cat "$(dirname "$0")/records" > "$SEEN/records"
         : > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 0 new" ;;
     passes-with-failures) echo "a failure" > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 0 new" ;;
@@ -92,13 +92,16 @@ class CompareDebar(unittest.TestCase):
             self.assertLess(time.monotonic(), waited_until)
             time.sleep(0.05)
 
+    def made_so_far(self):
+        return sorted(str(path) for path in self.workspace().rglob("*") if ".git" not in path.parts)
+
     def workspace(self):
         return self.harness / "target/compare-debar" / git(self.debar, "rev-parse", "HEAD")
 
     def compare(self, *arguments, **environment):
         return subprocess.run([sys.executable, "-I", str(self.harness / "compare-debar"),
                                "--debar-repository", str(self.debar), *arguments],
-                              capture_output=True, text=True, cwd=self.scratch, check=False,
+                              capture_output=True, text=True, cwd=self.scratch, check=False, timeout=60,
                               env={**os.environ, **environment})
 
     def test_a_commit_that_passes_every_comparison_passes_and_each_is_named(self):
@@ -227,6 +230,16 @@ PATH="$PWD:$PATH" "$@"
 
         self.assertEqual(compared.returncode, 0, compared.stderr)
         self.assertEqual([entry.name for entry in elsewhere.iterdir()], ["a-person-s-file"])
+
+    def test_what_a_person_keeps_beside_the_results_outlives_the_next_run(self):
+        self.assertEqual(self.compare().returncode, 0)
+        shutil.copytree(self.workspace() / "comparisons", self.workspace() / "comparisons-of-the-first-run")
+        (self.workspace() / "notes.md").write_text("what differed")
+
+        self.assertEqual(self.compare().returncode, 0)
+
+        self.assertEqual((self.workspace() / "notes.md").read_text(), "what differed")
+        self.assertTrue((self.workspace() / "comparisons-of-the-first-run/the-fixtures/output.txt").exists())
 
     def test_what_a_killed_run_left_does_not_stop_the_next(self):
         self.assertEqual(self.compare().returncode, 0)
@@ -387,7 +400,7 @@ echo lost > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 1 new
         self.assertFalse(ran.exists())
 
     def test_a_commit_is_compared_by_one_run_at_a_time_for_as_long_as_what_it_started_lives(self):
-        waits = '#!/bin/sh\ntouch "$SEEN/started"\nwhile [ ! -e "$SEEN/go-on" ]; do sleep 0.05; done\n'
+        waits = '#!/bin/sh\ntouch "$SEEN/started"\nwhile [ -d "$SEEN" ] && [ ! -e "$SEEN/go-on" ]; do sleep 0.05; done\n'
         for program in ("in-toolchain", "comparison-job"):
             with self.subTest(program):
                 for left in self.seen.iterdir():
@@ -396,7 +409,9 @@ echo lost > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 1 new
                 self.program("harness/comparison-job", STAND_IN_JOB)
                 self.program(f"harness/{program}", waits)
                 running = self.start()
+                made = self.made_so_far()
                 self.assertIn("is running in", self.compare().stderr)
+                self.assertEqual(self.made_so_far(), made)
 
                 running.kill()
                 running.wait()
