@@ -5,10 +5,13 @@ destination="$1"
 mkdir -p "$destination"
 
 python3 -I - "$destination" <<'PYTHON'
+import gzip
 import io
 import random
+import struct
 import sys
 import zipfile
+import zlib
 
 destination = sys.argv[1]
 generator = random.Random("debar-clamav-harness-own-types-1")
@@ -29,7 +32,39 @@ def zip_holding(content):
     return archive_bytes.getvalue()
 
 
-ARCHIVE = zip_holding(b"INSIDE-AN-EMBEDDED-ARCHIVE " * 8)
+def gzip_of(content):
+    return gzip.compress(content, mtime=0)
+
+
+def rar_block(kind, flags, body):
+    fields = struct.pack("<BHH", kind, flags, 7 + len(body)) + body
+    return struct.pack("<H", zlib.crc32(fields) & 0xffff) + fields
+
+
+def rar_holding(content):
+    stored = gzip_of(content)
+    name = b"a.gz"
+    entry = struct.pack("<IIBIIBBHI", len(stored), len(stored), 3, zlib.crc32(stored),
+                        0x5c210000, 20, 0x30, len(name), 0o100644) + name
+    return (b"Rar!\x1a\x07\x00" + rar_block(0x73, 0, bytes(6))
+            + rar_block(0x74, 0x8000, entry) + stored + rar_block(0x7b, 0x4000, b""))
+
+
+def seven_zip_holding(content):
+    stored = gzip_of(content)
+    streams = (b"\x04\x06\x00\x01\x09" + bytes([len(stored)]) + b"\x00"
+               + b"\x07\x0b\x01\x00\x01\x01\x00\x0c" + bytes([len(stored)])
+               + b"\x00\x08\x0a\x01" + struct.pack("<I", zlib.crc32(stored)) + b"\x00\x00")
+    name = "a.gz\0".encode("utf-16-le")
+    files = b"\x05\x01\x11" + bytes([1 + len(name)]) + b"\x00" + name + b"\x00"
+    header = b"\x01" + streams + files + b"\x00"
+    start = struct.pack("<QQI", len(stored), len(header), zlib.crc32(header))
+    return (b"7z\xbc\xaf\x27\x1c\x00\x04" + struct.pack("<I", zlib.crc32(start))
+            + start + stored + header)
+
+
+CONTENT = b"INSIDE-AN-EMBEDDED-ARCHIVE " * 8
+ARCHIVE = zip_holding(CONTENT)
 BACKGROUND = bytes(0 if index % 8 == 0 else generator.randrange(0x80, 0xff) for index in range(LENGTH))
 
 
@@ -56,4 +91,10 @@ for name, mark, at in (
         write(f"own-type-{name}-zip-{place}.bin", [(at, mark), (offset, ARCHIVE)])
 write("own-type-ranged-mark-twice-zip-between.bin",
       [(100, RANGED_MARK), (5000, ARCHIVE), (LAST_START_OF_THE_RANGED_MARK, RANGED_MARK)])
+for kind, archive in (
+    ("zip", ARCHIVE),
+    ("rar", rar_holding(CONTENT)),
+    ("7z", seven_zip_holding(CONTENT)),
+):
+    write(f"own-type-mark-at-the-start-of-a-{kind}.bin", [(5000, archive)])
 PYTHON
