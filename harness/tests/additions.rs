@@ -2076,3 +2076,43 @@ fn a_rule_that_admits_nothing_in_a_run_is_reported_and_one_that_admits_an_object
     );
     assert!(!judgement.fails());
 }
+
+#[test]
+fn an_admitted_object_that_names_an_input_is_admitted_on_that_input_and_no_other() {
+    let object = |input| Difference {
+        input: sha(input),
+        ..only_in_debar_at(&[7], "CL_TYPE_HTML", "CL_TYPE_ZIP")
+    };
+    let line = format!(
+        r#"{},{ZIP64_CAUSE},"verified_cause":"zip64-entry"}}"#,
+        serde_json::to_string(&object(1))
+            .unwrap()
+            .strip_suffix('}')
+            .unwrap()
+    );
+    let additions = additions(&line);
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &additions,
+        &Proofs::default(),
+        &inputs(&[1, 2]),
+        vec![object(2), object(1)],
+    );
+
+    assert_eq!(additions.len(), 1);
+    assert_eq!(
+        judgement.additions.failing,
+        [failing(object(2), AdditionFailure::NotListed)]
+    );
+    assert_eq!(judgement.additions.passing.len(), 1);
+    assert_eq!(judgement.additions.rules_not_used.len(), 0);
+}
+
+#[test]
+fn the_additions_count_their_rules_with_the_lines_that_name_an_input() {
+    let additions = additions(&zip64_admission());
+
+    assert_eq!(additions.len(), 1);
+    assert!(!additions.is_empty());
+}

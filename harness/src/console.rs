@@ -61,7 +61,7 @@ fn print_differences(
     print_section(
         output,
         names,
-        "New differences. Each fails the run: fix Debar, or add its line to the known differences once the difference is accepted.",
+        "New differences. Each fails the run: fix Debar, or add its line to the known differences once the difference is accepted; a verdict that names no detection of its class can only be fixed.",
         &judgement.new,
     )?;
     print_section(output, names, "Known differences.", &judgement.known)?;

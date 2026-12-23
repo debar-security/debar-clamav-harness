@@ -1314,3 +1314,69 @@ fn a_file_the_reference_detected_inside_a_cabinet_debar_left_undecoded_is_still_
         ]
     );
 }
+
+#[test]
+fn a_difference_says_what_differs_where_and_on_which_side() {
+    let at = path(&[2]);
+    let html = Some("CL_TYPE_HTML".to_owned());
+    let hash = "020202020202";
+    let deeper = format!("{hash} > 030303030303");
+    for (kind, text) in [
+        (
+            without_its_detection(Verdict::StrongIndicator),
+            "Debar's verdict names no detection of its class: strong_indicator".to_owned(),
+        ),
+        (
+            DifferenceKind::ObjectOnlyInReference {
+                path: at.clone(),
+                file_type: html.clone(),
+                detections: vec!["Html.Big".to_owned()],
+            },
+            format!(r#"object only in reference at {hash}: CL_TYPE_HTML ["Html.Big"]"#),
+        ),
+        (
+            DifferenceKind::ObjectOnlyInDebar {
+                path: at.clone(),
+                debar_path: at.clone(),
+                file_type: None,
+                container_type: html,
+                detections: Vec::new(),
+            },
+            format!("object only in Debar at {hash}: untyped []"),
+        ),
+        (
+            DifferenceKind::DepthDiffers {
+                path: at.clone(),
+                reference: 1,
+                debar: 2,
+            },
+            format!("depth differs at {hash}: reference 1, Debar 2"),
+        ),
+        (
+            DifferenceKind::SizeDiffers {
+                path: at.clone(),
+                reference: 3,
+                debar: 4,
+            },
+            format!("size differs at {hash}: reference 3, Debar 4"),
+        ),
+        (
+            DifferenceKind::DetectionOnlyInDebar {
+                path: at.clone(),
+                debar_path: at.clone(),
+                signature: "Html.Big".to_owned(),
+            },
+            format!("detection only in Debar at {hash}: Html.Big"),
+        ),
+        (
+            DifferenceKind::DetectionOnlyInDebar {
+                path: at,
+                debar_path: path(&[2, 3]),
+                signature: "Html.Big".to_owned(),
+            },
+            format!("detection only in Debar at {hash} (Debar's object {deeper}): Html.Big"),
+        ),
+    ] {
+        assert_eq!(kind.to_string(), text);
+    }
+}

@@ -265,7 +265,7 @@ fn a_limit_on_the_known_list_is_known_on_its_own_input_and_no_other() {
     let judgement = judge_known(
         &known(&[encrypted(1)]),
         &inputs(&[1, 2]),
-        vec![encrypted(1), encrypted(2), held_bytes.clone()],
+        vec![encrypted(2), encrypted(1), held_bytes.clone()],
     );
 
     assert_eq!(judgement.known, [encrypted(1)]);
