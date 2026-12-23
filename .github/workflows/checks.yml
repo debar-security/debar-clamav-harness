@@ -78,6 +78,21 @@ jobs:
           persist-credentials: false
       - run: python3 -I observer/test-independent-zip-content-before-damage observer/independent-zip-content-before-damage
 
+  pdf-stream-extractor:
+    name: test the independent extractor of PDF streams
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run its tests with the observer image's own Python and qpdf
+        run: |
+          docker run --rm --network none --volume "$PWD/observer:/observer:ro" \
+            --entrypoint /usr/bin/python3 "$(cat observer-image)" \
+            -I /observer/test-independent-pdf-streams /observer/independent-pdf-streams
+
   malware-coverage-scripts:
     name: test the malware coverage scripts against a stand-in API
     runs-on: ubuntu-24.04

@@ -223,6 +223,16 @@ jobs:
             known-differences: debar-known-differences-rar-carriers.jsonl
             fixture-sets: rar-carriers
             expectations: debar-expected-rar-carrier-extra-content.jsonl debar-refused-rar-carrier-claims.jsonl
+          - name: the PDF streams the reference does not read whole, with the extra content no comparison has proved yet
+            known-differences: debar-known-differences-pdf-streams.jsonl
+            fixture-sets: pdf-streams
+            additions: debar-additions-pdf-streams.jsonl
+            debar-options: --unproved-extra-content
+            expectations: debar-expected-pdf-streams.jsonl debar-refused-pdf-streams.jsonl
+          - name: the PDF streams the reference does not read whole, in a normal scan
+            known-differences: debar-known-differences-pdf-streams.jsonl
+            fixture-sets: pdf-streams
+            expectations: debar-refused-pdf-streams-in-a-normal-scan.jsonl debar-refused-pdf-streams.jsonl
           - name: what damaged ZIP members held before their damage, with the extra content no comparison has proved yet
             known-differences: debar-known-differences-zip-damage.jsonl
             fixture-sets: zip-damage

@@ -88,7 +88,8 @@ on:
           before, beside and after the marks of an operator's own file types, to scan with the
           databases fixtures/own-types-databases), mail-links (messages with links for each
           kind of line in the lists of monitored and allowed addresses, and others no line
-          reports, to scan with the databases fixtures/mail-links-databases) and zip-damage (ZIP and
+          reports, to scan with the databases fixtures/mail-links-databases), pdf-streams (PDFs with an
+          attached file the reference does not read whole, and look-alikes it does) and zip-damage (ZIP and
           Office Open XML archives with a member whose compressed data is damaged part way, and
           the look-alikes the reference scans or that hold nothing to scan).
         required: false
@@ -176,7 +177,7 @@ jobs:
           for set in $FIXTURE_SETS; do
             case "$set" in
               basic) harness/fixtures/build fixtures ;;
-              scan-core | containers | cpio | ole2 | ole2-parts | rar | rar-carriers | packed-executables | own-types | mail-links | zip-damage) "harness/fixtures/build-$set" fixtures ;;
+              scan-core | containers | cpio | ole2 | ole2-parts | rar | rar-carriers | packed-executables | own-types | mail-links | pdf-streams | zip-damage) "harness/fixtures/build-$set" fixtures ;;
               *) echo "unknown fixture set $set" >&2; exit 2 ;;
             esac
           done
