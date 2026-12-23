@@ -1,20 +1,20 @@
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use harness::console::{print_outcome, print_unmet_expectations};
+use harness::console::{print_failures, print_outcome, print_unmet_expectations};
 use harness::coverage::{ResultsFile, tabulate};
 use harness::debar_command::DebarCommand;
-use harness::expectations::Expectations;
+use harness::expectations::{Expectations, Unmet};
 use harness::matching::Matching;
 use harness::observer::Observer;
 use harness::proof::Proofs;
 use harness::ratchet::{Additions, KnownDifferences};
 use harness::run::{
-    CoverageSettings, Judging, RunSettings, compare_reports, judge,
+    CoverageSettings, Judging, Outcome, RunSettings, compare_reports, judge,
     lies_where_the_work_directory_setup_deletes, measure_coverage, run,
 };
 use harness::scan_options::ScanOptions;
@@ -27,7 +27,7 @@ const USAGE: &str = "usage:
               [--expectations FILE]...
               [--databases DIRECTORY] [--work-directory DIRECTORY]
               [--manifest FILE] [--matching every|first] [--scan-options OPTIONS]
-              [--judge differences|clean-inputs]
+              [--judge differences|clean-inputs] [--failures FILE]
   harness coverage --input DIRECTORY --debar-command COMMAND [--results FILE]
                    [--observer-image IMAGE] [--work-directory DIRECTORY]
                    [--container-label KEY=VALUE]
@@ -111,6 +111,9 @@ so a run's containers can be found, removed and checked by it.
 
 An --expectations FILE (repeatable) holds lines that fail the run whatever the known differences and additions say, both naming an input by its SHA-256: extra_content_required (an archive and its files, by their SHA-256) fails unless Debar reports each as an object the reference did not reach, directly under the input for the archive and under the archive for each file, and extra_content_refused fails if Debar reports any object the reference did not reach on that input. An input an expectation names that the run did not compare fails too.
 
+--failures FILE also writes what fails the run, and nothing else, to FILE: an empty file when
+the run passes.
+
 Exit status: 0 when every difference is a known one and every addition passes, 1 when a new
 difference or a failing addition (or, on clean inputs, a false positive) was found, 2 when the
 comparison could not be made.";
@@ -141,6 +144,7 @@ enum Task {
         matching: Matching,
         scan_options: ScanOptions,
         judging: Judging,
+        failures: Option<PathBuf>,
     },
     Coverage {
         input: PathBuf,
@@ -217,6 +221,7 @@ fn perform(task: Task) -> Result<bool, String> {
             matching,
             scan_options,
             judging,
+            failures,
         } => {
             let settings = RunSettings {
                 input,
@@ -233,6 +238,10 @@ fn perform(task: Task) -> Result<bool, String> {
             };
             let outcome = run(&settings).map_err(|error| error.to_string())?;
             let unmet = unmet_expectations(&expectations, &outcome)?;
+            if let Some(path) = failures {
+                write_failures(&path, &outcome, &unmet)
+                    .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+            }
             (outcome, unmet)
         }
     };
@@ -241,6 +250,12 @@ fn perform(task: Task) -> Result<bool, String> {
     print_unmet_expectations(&outcome, &unmet, &mut io::stdout().lock())
         .map_err(|error| error.to_string())?;
     Ok(!outcome.fails() && unmet.is_empty())
+}
+
+fn write_failures(path: &Path, outcome: &Outcome, unmet: &[Unmet]) -> io::Result<()> {
+    let mut file = BufWriter::new(File::create(path)?);
+    print_failures(outcome, unmet, &mut file)?;
+    file.flush()
 }
 
 fn observer(image: Option<String>) -> Observer {
@@ -333,6 +348,7 @@ fn parse_task(arguments: Vec<OsString>) -> Result<Task, String> {
                     ));
                 }
             },
+            failures: options.failures.map(PathBuf::from),
         }),
         Some("coverage") => Ok(Task::Coverage {
             input: required("--input", options.input.clone())?.into(),
@@ -375,6 +391,7 @@ struct Options {
     results: Option<OsString>,
     container_label: Option<OsString>,
     judge: Option<OsString>,
+    failures: Option<OsString>,
 }
 
 impl Options {
@@ -400,6 +417,7 @@ impl Options {
             Some("--results") => &mut self.results,
             Some("--container-label") => &mut self.container_label,
             Some("--judge") => &mut self.judge,
+            Some("--failures") => &mut self.failures,
             _ => return Err(format!("unknown option {}\n{USAGE}", flag.display())),
         };
         *slot = Some(value);
@@ -411,10 +429,7 @@ fn required(flag: &str, value: Option<OsString>) -> Result<OsString, String> {
     value.ok_or_else(|| format!("{flag} is required\n{USAGE}"))
 }
 
-fn unmet_expectations(
-    files: &[PathBuf],
-    outcome: &harness::run::Outcome,
-) -> Result<Vec<harness::expectations::Unmet>, String> {
+fn unmet_expectations(files: &[PathBuf], outcome: &Outcome) -> Result<Vec<Unmet>, String> {
     let mut expectations = Expectations::default();
     for path in files {
         let file =

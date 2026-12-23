@@ -1,0 +1,58 @@
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use harness::side_by_side::side_by_side;
+
+fn later_for_earlier(index: usize) {
+    thread::sleep(Duration::from_millis(
+        u64::try_from(8_usize.saturating_sub(index)).unwrap_or(0),
+    ));
+}
+
+#[test]
+fn results_come_in_the_order_of_their_inputs_whatever_order_they_finish_in() {
+    let results: Result<Vec<usize>, ()> = side_by_side(100, |index| {
+        later_for_earlier(index);
+        Ok(index)
+    });
+
+    assert_eq!(results, Ok((0..100).collect()));
+}
+
+#[test]
+fn every_input_is_worked_on_exactly_once() {
+    let seen = Mutex::new(vec![0_usize; 1000]);
+
+    let results: Result<Vec<()>, ()> = side_by_side(1000, |index| {
+        if let Some(times) = seen.lock().map_err(|_| ())?.get_mut(index) {
+            *times = times.saturating_add(1);
+        }
+        Ok(())
+    });
+
+    assert_eq!(results.map(|done| done.len()), Ok(1000));
+    assert_eq!(seen.into_inner().ok(), Some(vec![1; 1000]));
+}
+
+#[test]
+fn the_failure_reported_is_the_first_input_s_that_fails_and_the_work_stops_there() {
+    let started = AtomicUsize::new(0);
+
+    let results: Result<Vec<()>, usize> = side_by_side(100_000, |index| {
+        started.fetch_add(1, Ordering::Relaxed);
+        later_for_earlier(index);
+        if index < 3 { Ok(()) } else { Err(index) }
+    });
+
+    assert_eq!(results, Err(3));
+    assert!(started.load(Ordering::Relaxed) < 100_000);
+}
+
+#[test]
+fn no_input_is_no_work() {
+    let results: Result<Vec<()>, ()> = side_by_side(0, |_| Err(()));
+
+    assert_eq!(results, Ok(Vec::new()));
+}

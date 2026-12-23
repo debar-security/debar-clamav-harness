@@ -1,0 +1,50 @@
+#!/bin/sh
+set -eu
+
+could_not_compare=2
+harness="$(cd "$(dirname "$0")" && pwd)"
+directory="${COMPARISON_DIRECTORY:?names the directory, below the one holding debar/, for the files of this comparison}"
+: "${DEBAR_COMMAND:?is the command that writes the report of one input}"
+: "${KNOWN_DIFFERENCES:?names the known differences to judge by}"
+mkdir -p "$directory" || exit "$could_not_compare"
+
+if [ -n "${BUILT_TARGET:-}" ]; then
+    EXTENDED_SAMPLE="${EXTENDED_SAMPLE:-1000000}" \
+        LOGICAL_SAMPLE="${LOGICAL_SAMPLE:-0}" \
+        BOUNDARY_SAMPLE="${BOUNDARY_SAMPLE:-2000}" \
+        SAMPLE_TARGET="$BUILT_TARGET" \
+        "$harness/builder/build-inputs.sh" "$directory/built" || exit "$could_not_compare"
+    set -- --input "$directory/built/sample/inputs" --manifest "$directory/built/sample/manifest.tsv"
+elif [ -n "${INPUTS_DIRECTORY:-}" ]; then
+    set -- --input "$INPUTS_DIRECTORY"
+else
+    for set in ${FIXTURE_SETS:-basic}; do
+        case "$set" in
+            basic) builder="$harness/fixtures/build" ;;
+            *) builder="$harness/fixtures/build-$set" ;;
+        esac
+        if [ ! -x "$builder" ]; then
+            echo "comparison-job: unknown fixture set $set" >&2
+            exit "$could_not_compare"
+        fi
+        "$builder" "$directory/fixtures" || exit "$could_not_compare"
+    done
+    set -- --input "$directory/fixtures"
+fi
+if [ -n "${ADDITIONS:-}" ]; then
+    set -- "$@" --additions "$harness/$ADDITIONS"
+fi
+if [ -n "${DATABASES:-}" ]; then
+    set -- "$@" --databases "$harness/$DATABASES"
+fi
+for expectations in ${EXPECTATIONS:-}; do
+    set -- "$@" --expectations "$harness/$expectations"
+done
+
+exec "$harness/run-harness" run "$@" \
+    --debar-command "$DEBAR_COMMAND" \
+    --known-differences "$harness/$KNOWN_DIFFERENCES" \
+    --matching "${MATCHING:-every}" \
+    --scan-options "${SCAN_OPTIONS:-}" \
+    --failures "$directory/failures.txt" \
+    --work-directory "$(pwd)/$directory/harness-work"

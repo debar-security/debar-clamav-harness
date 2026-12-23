@@ -7,8 +7,9 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::inputs::Inputs;
 use crate::matching::Matching;
@@ -34,6 +35,7 @@ const TIME_LIMIT_PER_DOCKER_CALL: Duration = Duration::from_secs(20);
 const OBSERVER_ERROR_LOG_SUFFIX: &str = ".observer-errors.log";
 
 static CONTAINERS_STARTED: AtomicUsize = AtomicUsize::new(0);
+static FIRST_CONTAINER_NAMED_AT: LazyLock<SystemTime> = LazyLock::new(SystemTime::now);
 const INDEPENDENT_EXTRACTOR_IN_IMAGE: &str = "/usr/local/bin/independent-extract";
 const EXTRACTED_MOUNT: &str = "/extracted";
 const EXTRACTOR_MAX_FILE_SIZE_VARIABLE: &str = "INDEPENDENT_EXTRACT_REFERENCE_MAX_FILE_SIZE";
@@ -275,10 +277,10 @@ impl Observer {
             .collect();
         let mut interrupted = None;
         run_chunks_until_one_fails(&pairs, INPUTS_PER_CONTAINER, |chunk| {
-            let name = format!(
-                "harness-observer-{}-{}",
+            let name = observer_container_name(
                 std::process::id(),
-                CONTAINERS_STARTED.fetch_add(1, Ordering::Relaxed)
+                *FIRST_CONTAINER_NAMED_AT,
+                CONTAINERS_STARTED.fetch_add(1, Ordering::Relaxed),
             );
             let mut arguments = observer_container_arguments(
                 &self.image,
@@ -583,6 +585,18 @@ fn stalled_status() -> ExitStatus {
 }
 
 const WAIT_STATUS_OF_EXIT_CODE_124: i32 = 0x7c00;
+
+#[must_use]
+pub fn observer_container_name(
+    process: u32,
+    first_named_at: SystemTime,
+    containers_before: usize,
+) -> String {
+    let nanoseconds = first_named_at
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    format!("harness-observer-{process}-{nanoseconds}-{containers_before}")
+}
 
 #[must_use]
 pub fn observer_container_arguments(
