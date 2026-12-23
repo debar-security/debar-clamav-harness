@@ -127,6 +127,25 @@ class FindsWhatAMailReaderFinds(unittest.TestCase):
                 with self.subTest(message):
                     self.assert_found(message, PAGE)
 
+    def test_a_base64_block_that_goes_on_after_its_padding_is_read_as_a_part_is(self):
+        going_on = base64.b64encode(b"first") + b"\n" + PAGE_IN_BASE64 + b"\n====\n"
+        self.assert_found(
+            HEADERS + b"\nbegin-base64 644 a\n" + going_on, b"first", b"first" + PAGE
+        )
+
+    def test_a_block_is_found_behind_a_mark_and_under_an_encoded_name(self):
+        for block in (
+            b"\xef\xbb\xbf" + uuencoded(PAGE),
+            uuencoded(PAGE).replace(b"begin 644 page.html", b"begin-encoded 644 YQ=="),
+            in_base64_block(PAGE).replace(b"begin-base64 ", b"begin-base64-encoded\t"),
+        ):
+            with self.subTest(block):
+                self.assert_found(HEADERS + b"\nwords\n" + block, PAGE)
+
+    def test_a_section_that_states_no_subtype_is_read_as_a_section(self):
+        page = b"Content-Transfer-Encoding: base64\n\n" + PAGE_IN_BASE64
+        self.assert_found(section(page).replace(b"multipart/mixed", b"multipart"), PAGE)
+
     def test_text_that_only_looks_like_a_uuencoded_block_is_found_as_decoders_read_it(self):
         self.assert_found(HEADERS + b"\nbegin 10 items\n#1 first\n#2 second\n", b"D\1\x89H\4\xc5")
 

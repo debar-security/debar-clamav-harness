@@ -40,9 +40,10 @@ MAIL_HEADER = re.compile(
 )
 LINE = re.compile(rb"[^\r\n]*(?:\r\n|\r|\n|\Z)")
 START_OF_A_BLOCK = re.compile(
-    rb"^(?:begin [0-9]{1,6} [^\r\n]+|begin-base64 [0-7]{3,4} [^\r\n]+|=ybegin [^\r\n]+)(?:\r\n|\r|\n)",
-    re.MULTILINE,
+    rb"^(?:\xef\xbb\xbf)?(begin-base64|begin|=ybegin )[^\r\n]*(?:\r\n|\r|\n)",
+    re.MULTILINE | re.IGNORECASE,
 )
+MODE_OF_A_BLOCK = re.compile(rb"(?:-encoded)?[ \t]+[0-9]{1,6}(?:[ \t\r\n]|\Z)")
 UNDECLARED_DELIMITER = re.compile(
     rb"^--([^\r\n]{1,200})(?:\r\n|\r|\n)(?=content-(?:type|transfer-encoding)[ \t]*:)",
     re.IGNORECASE | re.MULTILINE,
@@ -52,7 +53,13 @@ LAST_LINE_END = re.compile(rb"(?:\r\n|\r|\n)\Z")
 ONLY_BASE64 = re.compile(rb"[A-Za-z0-9+/=\s]*")
 
 
-class PartKeptAsWritten(email.message.Message):
+class PartOfAnyMultipart(email.message.Message):
+    def get_content_type(self):
+        stated = str(self.get("content-type", "")).split(";")[0].strip().lower()
+        return "multipart/mixed" if stated == "multipart" else super().get_content_type()
+
+
+class PartKeptAsWritten(PartOfAnyMultipart):
     def get_content_type(self):
         stated = super().get_content_type()
         return "text/plain" if stated.startswith("message/") else stated
@@ -172,7 +179,7 @@ def parts_within(part, encodings_around):
 
 
 def parts_of(message):
-    for factory in (email.message.Message, PartKeptAsWritten):
+    for factory in (PartOfAnyMultipart, PartKeptAsWritten):
         yield from parts_within(email.message_from_bytes(message, _class=factory), frozenset())
 
 
@@ -243,12 +250,10 @@ def uudecoded(lines):
     return b"".join(decoded)
 
 
-def base64_decoded(lines):
-    return base64_in_whole_bytes(
-        b"".join(
-            itertools.takewhile(
-                lambda line: not line.startswith(b"====") and ONLY_BASE64.fullmatch(line), lines
-            )
+def base64_lines(lines):
+    return b"".join(
+        itertools.takewhile(
+            lambda line: not line.startswith(b"====") and ONLY_BASE64.fullmatch(line), lines
         )
     )
 
@@ -278,11 +283,13 @@ def lines_from(text, position):
 
 def blocks_in(text):
     for start in START_OF_A_BLOCK.finditer(text):
-        header, lines = start.group(), lines_from(text, start.end())
-        if header.startswith(b"=ybegin"):
+        kind, lines = start.group(1).lower(), lines_from(text, start.end())
+        if kind == b"=ybegin ":
             yield yenc_decoded(lines)
-        elif header.startswith(b"begin-base64"):
-            yield base64_decoded(lines)
+        elif MODE_OF_A_BLOCK.match(text, start.end(1)) is None:
+            continue
+        elif kind == b"begin-base64":
+            yield from base64_readings_of(base64_lines(lines))
         else:
             yield uudecoded(lines)
 
