@@ -2458,3 +2458,58 @@ fn an_ole2_stream_the_reference_reaches_elsewhere_in_the_input_is_never_one_it_l
         Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
     ));
 }
+
+const DISK_IMAGE: &[u8] = b"a disk image with a file the reference leaves out";
+const FILE_OF_THE_IMAGE: &[u8] = b"a file only the disk image extractor finds";
+
+fn a_reference_that_detects_the_file_of_the_image_alone(whole: Seen) -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .scanning(DISK_IMAGE, whole)
+        .scanning(
+            FILE_OF_THE_IMAGE,
+            sees(
+                Verdict::StrongIndicator,
+                &[(FILE_OF_THE_IMAGE, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(Extractor::DiskImageFiles, DISK_IMAGE, &[FILE_OF_THE_IMAGE])
+}
+
+#[test]
+fn a_file_of_a_disk_image_the_reference_leaves_out_is_proved_by_its_extractor_and_a_scan_alone() {
+    let scratch = Scratch::new("disk-image-file");
+    let request = scratch.request(DISK_IMAGE, &[FILE_OF_THE_IMAGE], "Html.Big");
+    let reference = a_reference_that_detects_the_file_of_the_image_alone(sees(
+        Verdict::NothingFound,
+        &[(DISK_IMAGE, None, &[])],
+    ));
+
+    assert_eq!(
+        proof_of(&scratch, &request, &reference),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(FILE_OF_THE_IMAGE),
+            scanned_in: content_of(FILE_OF_THE_IMAGE),
+            links: vec![link(Extractor::DiskImageFiles, &[FILE_OF_THE_IMAGE])],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+#[test]
+fn a_file_of_a_disk_image_the_reference_reaches_elsewhere_is_never_one_it_leaves_out() {
+    let scratch = Scratch::new("disk-image-file-reached-elsewhere");
+    let request = scratch.request(DISK_IMAGE, &[FILE_OF_THE_IMAGE], "Html.Big");
+    let reference = a_reference_that_detects_the_file_of_the_image_alone(sees(
+        Verdict::StrongIndicator,
+        &[
+            (DISK_IMAGE, None, &[]),
+            (NESTED, Some(0), &[]),
+            (FILE_OF_THE_IMAGE, Some(1), &["Html.Big"]),
+        ],
+    ));
+
+    assert!(matches!(
+        proof_of(&scratch, &request, &reference),
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
+    ));
+}

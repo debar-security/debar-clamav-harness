@@ -200,6 +200,16 @@ jobs:
             known-differences: debar-known-differences-ole2.jsonl
             fixture-sets: ole2-parts
             expectations: debar-refused-ole2-parts-in-a-normal-scan.jsonl debar-refused-ole2-parts.jsonl
+          - name: the files of disk images the reference leaves out, with the extra content no comparison has proved yet
+            known-differences: debar-known-differences-disk-images.jsonl
+            fixture-sets: disk-images
+            additions: debar-additions-disk-images.jsonl
+            debar-options: --unproved-extra-content
+            expectations: debar-expected-disk-images.jsonl debar-refused-disk-images.jsonl
+          - name: the files of disk images the reference leaves out, in a normal scan
+            known-differences: debar-known-differences-disk-images.jsonl
+            fixture-sets: disk-images
+            expectations: debar-refused-disk-images-in-a-normal-scan.jsonl debar-refused-disk-images.jsonl
           - name: the packed Windows executables
             known-differences: debar-known-differences-packed-executables.jsonl
             fixture-sets: packed-executables
@@ -269,7 +279,7 @@ jobs:
       debar-repository: debar-security/debar
       debar-ref: ${{ needs.choose.outputs.debar-sha }}
       known-differences: ${{ matrix.known-differences }}
-      additions: debar-additions.jsonl
+      additions: ${{ matrix.additions || 'debar-additions.jsonl' }}
       built-target: ${{ matrix.built-target || '' }}
       boundary-sample: ${{ matrix.boundary-sample || '2000' }}
       extended-sample: ${{ matrix.extended-sample || '1000000' }}
