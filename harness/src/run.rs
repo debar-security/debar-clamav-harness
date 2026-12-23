@@ -173,14 +173,19 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
     })?;
     let mut compared = Vec::with_capacity(scanned.len());
     let mut requests = Vec::new();
-    for (input, requested) in scanned.into_iter().flatten() {
-        compared.push(input);
-        requests.extend(requested);
+    for input in scanned.into_iter().flatten() {
+        compared.push(input.compared);
+        requests.extend(input.requests);
     }
     let mut outcome = judge_the_run(settings, &work, &requests, compared)?;
     outcome.built_inputs =
         built_for.map(|built_for| summarise_built_inputs(&built_for, &outcome.compared));
     Ok(outcome)
+}
+
+struct ScannedInput {
+    compared: ComparedInput,
+    requests: Vec<ProofRequest>,
 }
 
 fn scan_with_debar(
@@ -190,7 +195,7 @@ fn scan_with_debar(
     index: usize,
     reference_reports: &[PathBuf],
     reference_every_match_reports: Option<&[PathBuf]>,
-) -> Result<Option<(ComparedInput, Vec<ProofRequest>)>, RunError> {
+) -> Result<Option<ScannedInput>, RunError> {
     let (Some(relative), Some(reference_report)) = (
         inputs.relative_paths().get(index),
         reference_reports.get(index),
@@ -218,21 +223,21 @@ fn scan_with_debar(
             &exported_objects,
         )
         .map_err(RunError::DebarCommand)?;
-    let input = compare_reports(
+    let compared = compare_reports(
         relative.display().to_string(),
         reference_report,
         reference_every_match.map(PathBuf::as_path),
         &debar_report,
         &settings.scan_options,
     )?;
-    let requested = match settings.judging {
-        Judging::Differences => proof_requests(&input, &input_file, &exported_objects),
+    let requests = match settings.judging {
+        Judging::Differences => proof_requests(&compared, &input_file, &exported_objects),
         Judging::CleanInputs => Vec::new(),
     };
-    if requested.is_empty() {
+    if requests.is_empty() {
         fs::remove_dir_all(&exported_objects).map_err(unusable)?;
     }
-    Ok(Some((input, requested)))
+    Ok(Some(ScannedInput { compared, requests }))
 }
 
 fn refuse_databases_where_the_setup_deletes(
