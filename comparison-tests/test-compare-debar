@@ -24,6 +24,9 @@ case "$KNOWN_DIFFERENCES" in
     breaks) echo "docker went away"; exit 125 ;;
     exits-as-if-it-differed) echo "never compared"; exit 1 ;;
     exits-as-if-it-passed) echo "never compared"; exit 0 ;;
+    passes-without-its-count) : > "$COMPARISON_DIRECTORY/failures.txt"; exit 0 ;;
+    passes-without-its-failures) echo "2 inputs compared: 0 new"; exit 0 ;;
+    differs-without-its-failures) : > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 1 new"; exit 1 ;;
     fails-to-end) : > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 0 new"; exit 137 ;;
     waits) while [ ! -e "$SEEN/go-on" ]; do sleep 0.05; done
         cat "$(dirname "$0")/records" > "$SEEN/records"
@@ -131,7 +134,8 @@ class CompareDebar(unittest.TestCase):
         self.assertLess(len(compared.stdout.splitlines()), 100)
 
     def test_a_comparison_that_could_not_be_made_never_passes(self):
-        for broken in ("breaks", "exits-as-if-it-differed", "exits-as-if-it-passed", "passes-with-failures", "fails-to-end"):
+        for broken in ("breaks", "exits-as-if-it-differed", "exits-as-if-it-passed", "passes-with-failures", "fails-to-end",
+                       "passes-without-its-count", "passes-without-its-failures", "differs-without-its-failures"):
             with self.subTest(broken):
                 self.comparisons({"name": "the fixtures", "known-differences": "passes"},
                                  {"name": "the archives", "known-differences": broken})
@@ -208,11 +212,14 @@ sleep 1
     def test_a_table_with_a_name_twice_an_unknown_setting_or_no_comparison_is_refused(self):
         fixtures = {"name": "the fixtures", "known-differences": "passes"}
         for rows in ([fixtures, fixtures], [{**fixtures, "scan-option": "--raw-only"}], [{"name": "the fixtures"}], [],
-                     [["the fixtures"]], [{**fixtures, "name": "\u2026"}]):
+                     [["the fixtures"]], [{**fixtures, "name": "\u2026"}],
+                     [{**fixtures, "processors": "some"}], [{**fixtures, "built-target": 7}]):
             with self.subTest(rows):
                 self.comparisons(*rows)
 
-                self.assertEqual(self.compare().returncode, 2)
+                compared = self.compare()
+                self.assertEqual(compared.returncode, 2)
+                self.assertIn("compare-debar: debar-comparisons.jsonl", compared.stderr)
 
     def test_a_table_that_gives_a_setting_twice_is_refused(self):
         (self.harness / "debar-comparisons.jsonl").write_text(
@@ -310,6 +317,37 @@ echo lost > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 1 new
 
         self.assertEqual(compared.returncode, 2)
         self.assertIn("is not a clean checkout", compared.stderr)
+
+    def test_a_debar_checkout_of_another_commit_is_not_compared(self):
+        self.assertEqual(self.compare().returncode, 0)
+        git(self.workspace() / "debar", "commit", "--quiet", "--allow-empty", "--message", "Another")
+
+        compared = self.compare()
+
+        self.assertEqual(compared.returncode, 2)
+        self.assertIn("is not a clean checkout", compared.stderr)
+
+    def test_what_a_comparison_made_is_kept_only_when_it_did_not_pass(self):
+        self.program("harness/comparison-job", """#!/bin/sh
+mkdir "$COMPARISON_DIRECTORY/harness-work"
+[ "$KNOWN_DIFFERENCES" = passes ] || echo lost > "$COMPARISON_DIRECTORY/failures.txt"
+[ -e "$COMPARISON_DIRECTORY/failures.txt" ] || { : > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 0 new"; exit 0; }
+echo "2 inputs compared: 1 new"; exit 1
+""")
+        self.comparisons({"name": "the fixtures", "known-differences": "passes"},
+                         {"name": "the archives", "known-differences": "differs"})
+
+        self.assertEqual(self.compare().returncode, 1)
+
+        kept = {directory.name: sorted(entry.name for entry in directory.iterdir())
+                for directory in (self.workspace() / "comparisons").iterdir()}
+        self.assertEqual(kept, {"the-fixtures": ["output.txt"], "the-archives": ["failures.txt", "harness-work", "output.txt"]})
+
+    def test_the_output_of_a_comparison_is_shown_when_asked_for(self):
+        self.comparisons({"name": "the archives", "known-differences": "breaks"})
+
+        self.assertEqual(self.compare().stdout.count("docker went away"), 1)
+        self.assertEqual(self.compare("--show-output").stdout.count("docker went away"), 2)
 
     def test_the_repository_a_caller_s_git_works_in_is_neither_compared_nor_changed(self):
         compared = self.compare(GIT_DIR=str(self.harness / ".git"), GIT_WORK_TREE=str(self.harness))

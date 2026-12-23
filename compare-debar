@@ -133,7 +133,7 @@ def output_of(command, directory, **environment):
 
 def refuse_what_names_no_commit(reference):
     well_formed = subprocess.run(["git", "check-ref-format", "--allow-onelevel", reference], check=False).returncode == 0
-    if reference.startswith("-") or not well_formed:
+    if not well_formed:
         raise CannotCompare(f"{reference!r} is no branch, tag or commit ID")
 
 
