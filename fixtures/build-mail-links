@@ -11,6 +11,9 @@ import sys
 destination = sys.argv[1]
 ELSEWHERE = "http://elsewhere.test/page"
 MONITORED = "http://www.bank.example.com/"
+PICTURE = ' <img src="a.gif"> '
+LARGEST_TEXT_CHECKED = 100 * 1024
+FILLING_LINE = "a line of words\n"
 HEADER = "From: a@sender.test\r\nTo: b@reader.test\r\nSubject: news\r\nMIME-Version: 1.0\r\n"
 QUOTED = "Content-Transfer-Encoding: quoted-printable\r\n"
 ENCODED = "Content-Transfer-Encoding: base64\r\n"
@@ -59,7 +62,7 @@ for name, leads_to, shows in (
     ("host-line-in-a-mail-address-is-clean", ELSEWHERE, "me@bank.example.com"),
     ("unlisted-host-is-clean", ELSEWHERE, "http://www.unlisted.com/"),
     ("words-is-clean", ELSEWHERE, "read the whole story"),
-    ("mail-address-is-clean", "mailto:a@elsewhere.test", MONITORED),
+    ("mail-address-is-clean", "mailto:a@elsewhere.com", MONITORED),
     ("relative-address-is-clean", "/page", MONITORED),
     ("expression-line", "http://a.lure.net/x", "www.shown.org"),
     ("expression-line-for-the-host", ELSEWHERE, "www.lonely.org"),
@@ -76,6 +79,12 @@ for name, leads_to, shows in (
     ("malware-digest-line-for-a-folder", "http://hostile.test/d/e", "words"),
     ("malware-digest-line-outside-the-folder-is-clean", "http://hostile.test/e", "words"),
     ("allowed-digest-line-is-clean", "http://allowed.test/", "words"),
+    ("digest-blocked-and-then-allowed-is-clean", "http://blocked-allowed.test/", "words"),
+    ("digest-blocked-and-then-phishing", "http://blocked-phishing.test/", "words"),
+    ("digest-phishing-and-then-blocked", "http://phishing-blocked.test/", "words"),
+    ("host-line-behind-many-user-names", "http://" + "@" * 900 + "elsewhere.test/", MONITORED),
+    ("host-line-shown-behind-many-user-names", ELSEWHERE, "http://" + "@" * 900 + "bank.example.com/"),
+    ("many-user-names-before-the-same-domain-is-clean", "http://" + "@" * 900 + "login.example.com/", MONITORED),
 ):
     write(name, message(PAGE, page(link(leads_to, shows))))
 
@@ -92,6 +101,12 @@ for shown, ending in ((MONITORED, ""), ("http://www.unlisted.com/", "-unlisted-i
     ):
         write(name + ending, message(PAGE, page(body)))
 for name, body in (
+    ("form-with-a-picture-after-the-address-is-clean",
+     f'<form action="{ELSEWHERE}">{link(ELSEWHERE, MONITORED + PICTURE)}</form>'),
+    ("form-with-a-picture-before-the-address",
+     f'<form action="{ELSEWHERE}">{link(ELSEWHERE, "lost a card? " + PICTURE + MONITORED)}</form>'),
+    ("picture-after-the-address", link(ELSEWHERE, MONITORED + PICTURE)),
+    ("picture-between-words-and-the-address-is-clean", link(ELSEWHERE, "lost a card? " + PICTURE + MONITORED)),
     ("picture-alone-is-clean", f'<img src="{MONITORED}a.gif">'),
     ("after-the-form-is-clean", f'<form action="{ELSEWHERE}"></form>{link(MONITORED, "words")}'),
 ):
@@ -118,6 +133,12 @@ for name, content in in_each_text(MONITORED):
 for name, content in in_each_text("http://www.unlisted.com/"):
     write(name + "-unlisted-is-clean", content)
 SHOWN = page(link(ELSEWHERE, MONITORED))
+for name, length in (
+    ("in-a-text-just-under-the-largest", LARGEST_TEXT_CHECKED - 200),
+    ("in-a-text-just-over-the-largest-is-clean", LARGEST_TEXT_CHECKED + 200),
+):
+    filling = FILLING_LINE * ((length - len(SHOWN)) // len(FILLING_LINE))
+    write(name, message(PAGE, SHOWN + "\n" + filling))
 for name, content in (
     ("in-an-unencoded-plain-part-is-clean", in_a_part(PLAIN, SHOWN)),
     ("in-an-attachment-is-clean", in_a_part(PAGE + "Content-Disposition: attachment\r\n", SHOWN)),
