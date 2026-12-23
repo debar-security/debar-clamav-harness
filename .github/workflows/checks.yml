@@ -50,6 +50,23 @@ jobs:
           persist-credentials: false
       - run: python3 -I observer/test-independent-mail-parts observer/independent-mail-parts
 
+  ole2-extractor:
+    name: test the independent OLE2 extractor
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned olefile
+        run: |
+          python3 -m venv "$RUNNER_TEMP/olefile"
+          echo 'olefile==0.47 --hash=sha256:543c7da2a7adadf21214938bb79c83ea12b473a4b6ee4ad4bf854e7715e13d1f' > "$RUNNER_TEMP/olefile.txt"
+          "$RUNNER_TEMP/olefile/bin/pip" install --require-hashes --no-deps --only-binary :all: --requirement "$RUNNER_TEMP/olefile.txt"
+      - run: |
+          "$RUNNER_TEMP/olefile/bin/python" -I observer/test-independent-ole2-parts observer/independent-ole2-parts fixtures
+
   malware-coverage-scripts:
     name: test the malware coverage scripts against a stand-in API
     runs-on: ubuntu-24.04

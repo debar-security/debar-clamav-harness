@@ -1,0 +1,235 @@
+#!/usr/bin/python3 -I
+import io
+import struct
+import sys
+import zlib
+
+import olefile
+
+NOT_AN_OLE2_DOCUMENT = 3
+STOPPED_BY_A_LIMIT = 4
+MOST_PARTS = 100000
+SMALLEST_DOCUMENT = 1536
+END_OF_CHAIN = 0xFFFFFFFE
+NO_ENTRY = 0xFFFFFFFF
+DIRECTORY_ENTRY_BYTES = 128
+ENTRY_TYPE_AT = 66
+UNUSED_ENTRY = 0
+STREAM = 2
+ZLIB_AFTER_A_LENGTH = b"\x78\x9c"
+POWERPOINT_STREAM = "PowerPoint Document"
+EMBEDDED_STORAGE = 0x1011
+STORED, COMPRESSED = 0, 1
+OLE1_NATIVE_STREAM = "\x01Ole10Native"
+OLE1_PACKAGE = b"\x02\x00"
+EMBEDDED_FILE = b"\x00\x00\x03\x00"
+
+
+class NotSureOfTheDocument(Exception):
+    pass
+
+
+class NotSureOfThePart(Exception):
+    pass
+
+
+class TooLarge(Exception):
+    pass
+
+
+class Sectors:
+    def __init__(self, table, bytes_each):
+        self.table = table
+        self.bytes_each = bytes_each
+        self.claimed = set()
+
+    def claim(self, first, size=None):
+        sector = first
+        count = 0
+        while sector != END_OF_CHAIN:
+            if sector >= len(self.table) or sector in self.claimed:
+                raise NotSureOfTheDocument
+            self.claimed.add(sector)
+            count += 1
+            sector = self.table[sector]
+        if size is not None and count != -(-size // self.bytes_each):
+            raise NotSureOfTheDocument
+
+
+def opened(content):
+    try:
+        document = olefile.OleFileIO(io.BytesIO(content), raise_defects=olefile.DEFECT_UNSURE)
+        document.loadminifat()
+    except (OSError, ValueError, IndexError, TypeError, AttributeError, struct.error) as error:
+        raise NotSureOfTheDocument from error
+    if document.parsing_issues:
+        raise NotSureOfTheDocument
+    return document
+
+
+def every_used_entry_is_linked(document):
+    directory = document.directory_fp.getvalue()
+    for index in range(len(directory) // DIRECTORY_ENTRY_BYTES):
+        used = directory[index * DIRECTORY_ENTRY_BYTES + ENTRY_TYPE_AT] != UNUSED_ENTRY
+        if used and (index >= len(document.direntries) or document.direntries[index] is None):
+            return False
+    return True
+
+
+def streams_surely_in(document):
+    if not every_used_entry_is_linked(document):
+        raise NotSureOfTheDocument
+    root = document.root
+    sectors = Sectors(document.fat, document.sectorsize)
+    mini_sectors = Sectors(document.minifat, document.minisectorsize)
+    sectors.claim(document.first_dir_sector)
+    if document.num_mini_fat_sectors:
+        sectors.claim(document.first_mini_fat_sector)
+    if root.size:
+        sectors.claim(root.isectStart)
+    streams = [entry for entry in document.direntries if entry is not None and entry.entry_type == STREAM]
+    for stream in streams:
+        if stream.size == 0:
+            continue
+        in_the_mini_stream = stream.size < document.minisectorcutoff
+        (mini_sectors if in_the_mini_stream else sectors).claim(stream.isectStart, stream.size)
+    return [stream for stream in streams if stream.size]
+
+
+def content_of(document, stream):
+    try:
+        content = document._open(stream.isectStart, stream.size).read()
+    except (OSError, ValueError, IndexError) as error:
+        raise NotSureOfTheDocument from error
+    if document.parsing_issues or len(content) != stream.size:
+        raise NotSureOfTheDocument
+    return content
+
+
+def inflated(compressed, largest):
+    inflater = zlib.decompressobj()
+    try:
+        content = inflater.decompress(compressed, largest + 1)
+    except zlib.error as error:
+        raise NotSureOfThePart("damaged-compression") from error
+    if len(content) > largest:
+        raise TooLarge
+    if not inflater.eof or inflater.unused_data:
+        raise NotSureOfThePart("damaged-compression")
+    return content
+
+
+def embedded_storages(stream):
+    storages = []
+    at = 0
+    while at < len(stream):
+        if at + 8 > len(stream):
+            raise NotSureOfThePart("damaged-records")
+        version_and_instance, kind, length = struct.unpack_from("<HHI", stream, at)
+        at += 8
+        if at + length > len(stream):
+            raise NotSureOfThePart("damaged-records")
+        if kind == EMBEDDED_STORAGE:
+            storages.append((version_and_instance >> 4, stream[at : at + length]))
+        at += length
+    return storages
+
+
+def content_of_storage(instance, body, largest):
+    if instance == STORED:
+        return body
+    if instance != COMPRESSED or len(body) < 4:
+        raise NotSureOfThePart("damaged-storage")
+    content = inflated(body[4:], largest)
+    if len(content) != struct.unpack_from("<I", body)[0]:
+        raise NotSureOfThePart("damaged-storage")
+    return content
+
+
+def past_a_name(native, at):
+    end = native.find(b"\x00", at)
+    if end < 0:
+        raise NotSureOfThePart("damaged-package")
+    return end + 1
+
+
+def packaged_file(stream):
+    if len(stream) < 6 or stream[4:6] != OLE1_PACKAGE:
+        return None
+    if struct.unpack_from("<I", stream)[0] != len(stream) - 4:
+        raise NotSureOfThePart("damaged-package")
+    at = past_a_name(stream, past_a_name(stream, 6))
+    if len(stream) < at + 8 or stream[at : at + 4] != EMBEDDED_FILE:
+        raise NotSureOfThePart("damaged-package")
+    path_length = struct.unpack_from("<I", stream, at + 4)[0]
+    at += 8
+    if past_a_name(stream, at) != at + path_length or len(stream) < at + path_length + 4:
+        raise NotSureOfThePart("damaged-package")
+    at += path_length
+    length = struct.unpack_from("<I", stream, at)[0]
+    at += 4
+    if at + length > len(stream):
+        raise NotSureOfThePart("damaged-package")
+    return stream[at : at + length]
+
+
+def what_the_stream_holds(name, content, largest):
+    if content[4:6] == ZLIB_AFTER_A_LENGTH:
+        yield "inflated", lambda: inflated(content[4:], largest)
+    if name == POWERPOINT_STREAM:
+        try:
+            storages = embedded_storages(content)
+        except NotSureOfThePart as reason:
+            yield "storages", lambda reason=reason: refused(reason)
+            storages = []
+        for number, (instance, body) in enumerate(storages, 1):
+            yield f"storage-{number}", lambda instance=instance, body=body: content_of_storage(instance, body, largest)
+    if name == OLE1_NATIVE_STREAM:
+        yield "packaged", lambda: packaged_file(content)
+
+
+def refused(reason):
+    raise reason
+
+
+def main():
+    source, directory, largest_part = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as file:
+        content = file.read(largest_part + 1)
+    if not content.startswith(olefile.MAGIC):
+        return NOT_AN_OLE2_DOCUMENT
+    if len(content) > largest_part:
+        return STOPPED_BY_A_LIMIT
+    with open(directory + ".failed", "w", encoding="ascii") as not_sure:
+        try:
+            if len(content) < SMALLEST_DOCUMENT:
+                raise NotSureOfTheDocument
+            document = opened(content)
+            streams = streams_surely_in(document)
+            contents = [content_of(document, stream) for stream in streams]
+        except NotSureOfTheDocument:
+            not_sure.write("0\tdamaged-structure\n")
+            return 0
+        written = 0
+        for number, (stream, stored) in enumerate(zip(streams, contents), 1):
+            parts = [("stored", lambda stored=stored: stored), *what_the_stream_holds(stream.name, stored, largest_part)]
+            for kind, part in parts:
+                try:
+                    surely_the_part = part()
+                except NotSureOfThePart as reason:
+                    not_sure.write(f"{number}-{kind}\t{reason}\n")
+                    continue
+                if not surely_the_part:
+                    continue
+                written += 1
+                if written > MOST_PARTS:
+                    return STOPPED_BY_A_LIMIT
+                with open(f"{directory}/{number}-{kind}", "xb") as file:
+                    file.write(surely_the_part)
+    return 0
+
+
+try:
+    sys.exit(main())
+except (MemoryError, RecursionError, TooLarge):
+    sys.exit(STOPPED_BY_A_LIMIT)
