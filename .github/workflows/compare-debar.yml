@@ -177,6 +177,10 @@ jobs:
             known-differences: debar-known-differences.jsonl
             fixture-sets: own-types
             databases: fixtures/own-types-databases
+          - name: web pages in UTF-16 and UTF-32
+            known-differences: debar-known-differences-wide-pages.jsonl
+            fixture-sets: wide-pages
+            databases: fixtures/wide-pages-databases
           - name: the CPIO fixtures
             known-differences: debar-known-differences-cpio.jsonl
             fixture-sets: cpio

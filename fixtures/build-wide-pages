@@ -1,0 +1,90 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import base64
+import io
+import sys
+import zipfile
+
+destination = sys.argv[1]
+MARK = "\ufeff"
+BODY = "Alpha <B>Beta</B> caf\u00e9 \u8a91 <script>var a = 'Gam' + 'ma';</script>"
+PAGE = f"<html><BODY>{BODY}</BODY></html>"
+DECLARED = f'<?xml version="1.0"?>{PAGE}'
+WORDS = "some words of a page " * 1000
+
+
+def in_order(places):
+    def written(text):
+        units = (ord(character).to_bytes(4, "big") for character in text)
+        return b"".join(bytes(unit[place] for place in places) for unit in units)
+
+    return written
+
+
+ENCODINGS = {
+    "utf-16-le": lambda text: text.encode("utf-16-le"),
+    "utf-16-be": lambda text: text.encode("utf-16-be"),
+    "utf-32-le": in_order((3, 2, 1, 0)),
+    "utf-32-be": in_order((0, 1, 2, 3)),
+    "utf-32-2143": in_order((1, 0, 3, 2)),
+    "utf-32-3412": in_order((2, 3, 0, 1)),
+}
+PAGES = {
+    "marked": MARK + PAGE,
+    "unmarked": PAGE,
+    "declared": DECLARED,
+    "marked-after-words": f"{MARK}Words before {PAGE}",
+    "unmarked-after-words": f"Words before {PAGE}",
+    "marked-long": f"{MARK}<html>{WORDS}{BODY}</html>",
+    "marked-with-its-tag-past-the-first-bytes": f"{MARK}{WORDS}{PAGE}",
+    "marked-with-a-data-address": f'{MARK}<html><img src="data:text/plain;base64,SU5TSURFLUFOLUFERFJFU1M=">',
+    "marked-text": f"{MARK}only words, Alpha Beta, and no page",
+}
+
+
+def write(name, content):
+    with open(f"{destination}/wide-page-{name}", "wb") as file:
+        file.write(content)
+
+
+def zip_holding(content):
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as members:
+        members.writestr(zipfile.ZipInfo("page.htm", (2026, 1, 1, 0, 0, 0)), content, zipfile.ZIP_DEFLATED)
+    return archive.getvalue()
+
+
+def mail_with(content):
+    return (
+        b"From: a@sender.test\nSubject: news\nMIME-Version: 1.0\n"
+        b'Content-Type: multipart/mixed; boundary="B"\n\n--B\n'
+        b"Content-Type: text/html\nContent-Transfer-Encoding: base64\n"
+        b'Content-Disposition: attachment; filename="page.htm"\n\n' + base64.encodebytes(content) + b"--B--\n"
+    )
+
+
+for encoding, written in ENCODINGS.items():
+    for name, page in PAGES.items():
+        write(f"{encoding}-{name}", written(page))
+    write(f"{encoding}-marked-cut-inside-a-character", written(PAGES["marked"])[:-1])
+    write(f"{encoding}-marked-in-a-zip", zip_holding(written(PAGES["marked"])))
+    write(f"{encoding}-marked-in-mail", mail_with(written(PAGES["marked"])))
+
+broken = MARK.encode("utf-16-be") + "ab".encode("utf-16-be") + b"\xd8\x00\x00a"
+write("utf-16-be-marked-after-a-lone-surrogate", broken + PAGE.encode("utf-16-be"))
+
+for name, argument in (
+    ("other-quote", "href=\"one'two\""),
+    ("other-quote-in-single-quotes", "href='one\"two'"),
+    ("quote-after-a-tag-in-the-value", "href=\"one<b>\"\"two'"),
+    ("quote-after-a-space-in-the-value", "href=\"one two\"three'"),
+    ("quote-in-an-unquoted-value", 'href=one"two'),
+    ("quote-after-a-high-byte", 'href=\u00e9"one two">'),
+):
+    write(f"single-bytes-{name}", f"<html><a {argument}>end</a>".encode("latin-1"))
+PYTHON

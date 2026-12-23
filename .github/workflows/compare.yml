@@ -82,9 +82,11 @@ on:
           rar-carriers (a RAR 1.5-4 or RAR 5 archive ending a ZIP, gzip, tar, old CPIO, Office Open
           XML, Hangul or TNEF object, and the look-alikes that no archive ends) and
           packed-executables (32-bit Windows executables packed by UPX, and the reference's own
-          samples of each packer it unpacks, decoded from its pinned source) and own-types (archives
+          samples of each packer it unpacks, decoded from its pinned source), own-types (archives
           before, beside and after the marks of an operator's own file types, to scan with the
-          databases fixtures/own-types-databases).
+          databases fixtures/own-types-databases) and wide-pages (web pages in each order of
+          UTF-16 and UTF-32, with and without a byte-order mark, to scan with the databases
+          fixtures/wide-pages-databases).
         required: false
         type: string
         default: basic
@@ -170,7 +172,7 @@ jobs:
           for set in $FIXTURE_SETS; do
             case "$set" in
               basic) harness/fixtures/build fixtures ;;
-              scan-core | containers | cpio | rar | rar-carriers | packed-executables | own-types) "harness/fixtures/build-$set" fixtures ;;
+              scan-core | containers | cpio | rar | rar-carriers | packed-executables | own-types | wide-pages) "harness/fixtures/build-$set" fixtures ;;
               *) echo "unknown fixture set $set" >&2; exit 2 ;;
             esac
           done
