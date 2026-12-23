@@ -242,6 +242,7 @@ impl Bound {
             | Limit::RegeneratedReadingMemory
             | Limit::SolidBlocksKept
             | Limit::Picture
+            | Limit::Script
             | Limit::MissingVolume
             | Limit::AlternateDataStream
             | Limit::ServiceData

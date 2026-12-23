@@ -1174,6 +1174,7 @@ fn a_debar_only_bound_debar_names_is_a_difference_and_never_left_to_the_run() {
         Limit::RegeneratedReadingMemory,
         Limit::SolidBlocksKept,
         Limit::Picture,
+        Limit::Script,
         Limit::MissingVolume,
         Limit::AlternateDataStream,
         Limit::ServiceData,

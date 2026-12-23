@@ -84,10 +84,21 @@ on:
           rar-carriers (a RAR 1.5-4 or RAR 5 archive ending a ZIP, gzip, tar, old CPIO, Office Open
           XML, Hangul or TNEF object, and the look-alikes that no archive ends) and
           packed-executables (32-bit Windows executables packed by UPX, and the reference's own
-          samples of each packer it unpacks, decoded from its pinned source).
+          samples of each packer it unpacks, decoded from its pinned source), own-types (archives
+          before, beside and after the marks of an operator's own file types, to scan with the
+          databases fixtures/own-types-databases) and mail-links (messages with links for each
+          kind of line in the lists of monitored and allowed addresses, and others no line
+          reports, to scan with the databases fixtures/mail-links-databases).
         required: false
         type: string
         default: basic
+      databases:
+        description: >-
+          The databases both scanners load in place of the pinned ones, a directory in the harness
+          repository.
+        required: false
+        type: string
+        default: ""
       scan-options:
         description: >-
           The settings both scanners run with, as harness run --scan-options takes them: lowered
@@ -163,7 +174,7 @@ jobs:
           for set in $FIXTURE_SETS; do
             case "$set" in
               basic) harness/fixtures/build fixtures ;;
-              scan-core | containers | cpio | ole2 | ole2-parts | rar | rar-carriers | packed-executables) "harness/fixtures/build-$set" fixtures ;;
+              scan-core | containers | cpio | ole2 | ole2-parts | rar | rar-carriers | packed-executables | own-types | mail-links) "harness/fixtures/build-$set" fixtures ;;
               *) echo "unknown fixture set $set" >&2; exit 2 ;;
             esac
           done
@@ -187,6 +198,9 @@ jobs:
           if [ -n "$ADDITIONS" ]; then
             set -- "$@" --additions "harness/$ADDITIONS"
           fi
+          if [ -n "$DATABASES" ]; then
+            set -- "$@" --databases "harness/$DATABASES"
+          fi
           for expectations in $EXPECTATIONS; do
             set -- "$@" --expectations "harness/$expectations"
           done
@@ -201,6 +215,7 @@ jobs:
           BUILT_TARGET: ${{ inputs.built-target }}
           KNOWN_DIFFERENCES: ${{ inputs.known-differences }}
           ADDITIONS: ${{ inputs.additions }}
+          DATABASES: ${{ inputs.databases }}
           EXPECTATIONS: ${{ inputs.expectations }}
           MATCHING: ${{ inputs.matching }}
           SCAN_OPTIONS: ${{ inputs.scan-options }}
