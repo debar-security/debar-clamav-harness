@@ -183,27 +183,40 @@ def parts_of(message):
         yield from parts_within(email.message_from_bytes(message, _class=factory), frozenset())
 
 
-def undeclared_sections_in(text):
-    delimiters = list(UNDECLARED_DELIMITER.finditer(text))
+def boundaries_declared_in(parts):
+    return {as_bytes(part.get_boundary()) for part, _ in parts if part.get_boundary()}
+
+
+def declared_delimiters(boundaries):
+    if not boundaries:
+        return None
+    longest_first = sorted(boundaries, key=len, reverse=True)
+    names = b"|".join(re.escape(boundary) for boundary in longest_first)
+    return re.compile(b"^--(?:" + names + rb")(?:--)?[ \t]*(?:\r\n|\r|\n|\Z)", re.MULTILINE)
+
+
+def between_declared_delimiters(text, delimiters):
+    start = 0
+    for delimiter in delimiters.finditer(text) if delimiters else ():
+        yield text[start : delimiter.start()]
+        start = delimiter.end()
+    yield text[start:]
+
+
+def undeclared_sections_in(piece):
+    delimiters = list(UNDECLARED_DELIMITER.finditer(piece))
     for delimiter in delimiters:
-        yield text[delimiter.end() :]
+        yield piece[delimiter.end() :]
     for name in dict.fromkeys(delimiter.group(1) for delimiter in delimiters):
         boundary = re.sub(rb'(["\\])', rb"\\\1", name.rstrip(b" \t"))
-        yield b'Content-Type: multipart/mixed; boundary="' + boundary + b'"\n\n' + text
+        yield b'Content-Type: multipart/mixed; boundary="' + boundary + b'"\n\n' + piece
 
 
-def after_the_last_delimiter_of(section, message):
-    delimiter = b"--" + as_bytes(section.get_boundary())
-    lines = re.compile(b"^" + re.escape(delimiter) + rb"[ \t]*(?:\r\n|\r|\n)", re.MULTILINE)
-    ends = [line.end() for line in lines.finditer(message)]
-    return message[ends[-1] :] if ends else b""
-
-
-def texts_read_again(message, declared):
-    for part, _ in declared:
-        if part.get_boundary() and part.defects:
-            yield after_the_last_delimiter_of(part, message)
-    yield from undeclared_sections_in(message)
+def texts_read_again(message, delimiters):
+    first, *after_a_delimiter = between_declared_delimiters(message, delimiters)
+    yield from after_a_delimiter
+    for piece in (first, *after_a_delimiter):
+        yield from undeclared_sections_in(piece)
 
 
 def as_many_as_may_be_read(texts):
@@ -215,12 +228,11 @@ def as_many_as_may_be_read(texts):
         yield text
 
 
-def contents_of(message):
-    declared = list(parts_of(message))
-    read_again = as_many_as_may_be_read(texts_read_again(message, declared))
+def contents_of(message, declared, delimiters):
+    read_again = as_many_as_may_be_read(texts_read_again(message, delimiters))
     for part, encodings in itertools.chain(declared, *map(parts_of, read_again)):
-        yield as_bytes(part.preamble)
-        yield as_bytes(part.epilogue)
+        for around in (as_bytes(part.preamble), as_bytes(part.epilogue)):
+            yield from readings_of(around, encodings)
         yield part.get_payload(decode=True) or b""
         written = written_in(part)
         yield from readings_of(written, encodings)
@@ -281,7 +293,12 @@ def lines_from(text, position):
         position = line.end()
 
 
-def blocks_in(text):
+def blocks_in(text, delimiters):
+    for piece in between_declared_delimiters(text, delimiters):
+        yield from blocks_in_a_piece(piece)
+
+
+def blocks_in_a_piece(text):
     for start in START_OF_A_BLOCK.finditer(text):
         kind, lines = start.group(1).lower(), lines_from(text, start.end())
         if kind == b"=ybegin ":
@@ -304,12 +321,17 @@ def main():
     contents, blocks = Contents(contents_directory), Contents(blocks_directory)
     messages = [message for message in messages_in(content) if starts_with_mail_headers(message)]
     for message in messages:
-        for found in contents_of(message):
+        declared = list(parts_of(message))
+        delimiters = declared_delimiters(boundaries_declared_in(declared))
+        for found in contents_of(message, declared, delimiters):
             contents.add(found)
-            for block in blocks_in(found):
+            for block in blocks_in(found, delimiters):
                 contents.add(block)
-    for block in blocks_in(content):
-        blocks.add(block)
+        for block in blocks_in(message, delimiters):
+            blocks.add(block)
+    if not messages:
+        for block in blocks_in(content, None):
+            blocks.add(block)
     return OPENED if messages else NOT_A_MAIL_MESSAGE
 
 

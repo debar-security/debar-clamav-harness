@@ -7,6 +7,7 @@ pub mod difference;
 pub mod expectations;
 pub mod inputs;
 pub mod matching;
+mod message_body;
 pub mod no_follow;
 pub mod observer;
 mod printable_name;

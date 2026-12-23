@@ -2405,6 +2405,100 @@ fn bytes_the_mail_extractor_did_not_find_in_the_message_are_never_proved() {
     );
 }
 
+fn parts_found_in(name: &str, message: &[u8], parts: &[&'static [u8]]) -> Vec<ObjectPath> {
+    parts_found_by(Extractor::MailParts, "CL_TYPE_MAIL", name, message, parts)
+}
+
+fn parts_found_by(
+    extractor: Extractor,
+    container_type: &str,
+    name: &str,
+    message: &[u8],
+    parts: &[&'static [u8]],
+) -> Vec<ObjectPath> {
+    let scratch = Scratch::new(name);
+    let exported = scratch.request(message, parts, "Html.Big");
+    let requests: Vec<ObjectRequest> = parts
+        .iter()
+        .map(|part| ObjectRequest {
+            input: content_of(message),
+            debar_path: ObjectPath(vec![content_of(part)]),
+            container_type: Some(container_type.to_owned()),
+            input_file: exported.input_file.clone(),
+            exported_objects: exported.exported_objects.clone(),
+        })
+        .collect();
+    let reference = ReferenceStandIn::default().extracting_with(extractor, message, parts);
+    find_objects(&requests, &scratch.0.join("found"), &reference)
+        .unwrap()
+        .into_iter()
+        .map(|object| object.debar_path)
+        .collect()
+}
+
+#[test]
+fn a_text_as_it_is_written_is_never_a_part_of_a_message_at_any_depth() {
+    const TEXT: &[u8] = b"words of a text\n";
+    let attached = "Accept: a\nContent-Type: message/rfc822\n\n";
+    for depth in 0..4 {
+        let message = [
+            attached.repeat(depth).as_bytes(),
+            b"Accept: a\nContent-Type: the type\n\n",
+            TEXT,
+        ]
+        .concat();
+        assert_eq!(
+            parts_found_in("text-as-written", &message, &[TEXT, MAIL_PART]),
+            [ObjectPath(vec![content_of(MAIL_PART)])],
+            "{depth}"
+        );
+    }
+}
+
+#[test]
+fn the_second_mail_reader_shows_text_as_it_is_written_only_in_what_is_typed_as_mail() {
+    const TEXT: &[u8] = b"words of a text\n";
+    let message = [b"From: a@b.test\n\n".as_slice(), TEXT].concat();
+    let (text, part) = (
+        ObjectPath(vec![content_of(TEXT)]),
+        ObjectPath(vec![content_of(MAIL_PART)]),
+    );
+    for (container_type, found) in [
+        ("CL_TYPE_MAIL", BTreeSet::from([&text, &part])),
+        ("CL_TYPE_TEXT_ASCII", BTreeSet::from([&part])),
+    ] {
+        assert_eq!(
+            parts_found_by(
+                Extractor::MailContent,
+                container_type,
+                "text-of-what-is-not-mail",
+                &message,
+                &[TEXT, MAIL_PART],
+            )
+            .iter()
+            .collect::<BTreeSet<_>>(),
+            found,
+            "{container_type}"
+        );
+    }
+}
+
+#[test]
+fn a_boundary_that_is_empty_or_only_dashes_shows_no_part_at_any_depth() {
+    for boundary in ["\"\"", "-", "\"--\""] {
+        for ahead in ["", "Accept: a\nContent-Type: message/rfc822\n\n"] {
+            let message = format!(
+                "{ahead}Accept: a\nContent-Type: multipart/x; boundary={boundary}\n\n--\n\nwords\n----\n\n"
+            );
+            assert_eq!(
+                parts_found_in("boundary-of-dashes", message.as_bytes(), &[MAIL_PART]),
+                [],
+                "{message}"
+            );
+        }
+    }
+}
+
 #[test]
 fn an_object_is_found_only_by_the_extractor_that_took_those_bytes_out_of_its_own_container() {
     let scratch = Scratch::new("objects-found");
@@ -2413,6 +2507,7 @@ fn an_object_is_found_only_by_the_extractor_that_took_those_bytes_out_of_its_own
     let request = |path: &[&[u8]]| ObjectRequest {
         input: content_of(MAIL_MESSAGE),
         debar_path: ObjectPath(path.iter().map(|content| content_of(content)).collect()),
+        container_type: None,
         input_file: exported.input_file.clone(),
         exported_objects: exported.exported_objects.clone(),
     };
@@ -2454,6 +2549,7 @@ fn an_encoded_block_is_looked_up_with_the_text_that_holds_it() {
     let block_in_the_text = ObjectRequest {
         input: content_of(MAIL_MESSAGE),
         debar_path: ObjectPath(vec![content_of(MAIL_PART), content_of(CARVED)]),
+        container_type: None,
         input_file: exported.input_file.clone(),
         exported_objects: exported.exported_objects.clone(),
     };
@@ -2475,4 +2571,58 @@ fn an_encoded_block_is_looked_up_with_the_text_that_holds_it() {
             expected(&[MAIL_PART, CARVED], Extractor::EncodedBlocks),
         ])
     );
+}
+const OLE2_DOCUMENT: &[u8] = b"\xd0\xcf\x11\xe0 a document with a stream the reference leaves out";
+const OLE2_STREAM: &[u8] = b"a stream the reference leaves out";
+
+fn a_reference_that_detects_the_ole2_stream_alone(whole: Seen) -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .scanning(OLE2_DOCUMENT, whole)
+        .scanning(
+            OLE2_STREAM,
+            sees(
+                Verdict::StrongIndicator,
+                &[(OLE2_STREAM, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(Extractor::Ole2Parts, OLE2_DOCUMENT, &[OLE2_STREAM])
+}
+
+#[test]
+fn an_ole2_stream_the_reference_leaves_out_is_proved_by_the_ole2_extractor_and_a_scan_alone() {
+    let scratch = Scratch::new("ole2-stream");
+    let request = scratch.request(OLE2_DOCUMENT, &[OLE2_STREAM], "Html.Big");
+    let reference = a_reference_that_detects_the_ole2_stream_alone(sees(
+        Verdict::NothingFound,
+        &[(OLE2_DOCUMENT, None, &[])],
+    ));
+
+    assert_eq!(
+        proof_of(&scratch, &request, &reference),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(OLE2_STREAM),
+            scanned_in: content_of(OLE2_STREAM),
+            links: vec![link(Extractor::Ole2Parts, &[OLE2_STREAM])],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+#[test]
+fn an_ole2_stream_the_reference_reaches_elsewhere_in_the_input_is_never_one_it_leaves_out() {
+    let scratch = Scratch::new("ole2-stream-reached-elsewhere");
+    let request = scratch.request(OLE2_DOCUMENT, &[OLE2_STREAM], "Html.Big");
+    let reference = a_reference_that_detects_the_ole2_stream_alone(sees(
+        Verdict::StrongIndicator,
+        &[
+            (OLE2_DOCUMENT, None, &[]),
+            (NESTED, Some(0), &[]),
+            (OLE2_STREAM, Some(1), &["Html.Big"]),
+        ],
+    ));
+
+    assert!(matches!(
+        proof_of(&scratch, &request, &reference),
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
+    ));
 }

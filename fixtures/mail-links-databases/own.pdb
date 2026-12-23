@@ -1,0 +1,4 @@
+H:bank.example.com
+H:shop.co.uk
+R:.+\.lure\.net([/?].*)?:.+\.shown\.org
+R:lonely\.org

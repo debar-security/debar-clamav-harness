@@ -190,6 +190,35 @@ class FindsWhatAMailReaderFinds(unittest.TestCase):
         first = SEPARATOR + HEADERS + b"\nfirst\n\n"
         self.assert_found(first + SEPARATOR + HEADERS + b"\n" + uuencoded(PAGE), b"first\n", PAGE)
 
+    def test_no_content_goes_on_through_a_delimiter_the_message_declares(self):
+        halves = [b"words of a first part...", b"words of a second part.."]
+        in_base64 = b"Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\n"
+        message = section(*(in_base64 + base64.b64encode(half) + b"\n" for half in halves))
+        found = Extraction(message).content
+        self.assertTrue(set(halves) <= found)
+        self.assertEqual([part for part in found if b"first" in part and b"second" in part], [])
+        self.assertNotIn(b"".join(halves), found)
+
+    def test_a_block_or_an_undeclared_section_ends_at_a_declared_delimiter(self):
+        begin, data, end = yencoded(PAGE).partition(b"name=page.html\n")
+        across = section(begin + data + end[:20] + b"\n--q\n" + end[20:])
+        undeclared = section(
+            b"\n--other\nContent-Type: text/plain\nContent-Transfer-Encoding: base64\n\n"
+            + PAGE_IN_BASE64[:40]
+            + b"\n--q\n\n"
+            + PAGE_IN_BASE64[40:]
+        )
+        for message in (across, undeclared):
+            with self.subTest(message):
+                self.assert_found(message, absent=[PAGE])
+                self.assertNotIn(PAGE, Extraction(message).blocks)
+
+    def test_the_text_around_the_parts_is_read_in_the_encoding_the_section_states(self):
+        message = section(WORDS, epilogue=b"=61b\n=78y").replace(
+            b"Content-Type: multipart", QUOTED_PRINTABLE + b"Content-Type: multipart"
+        )
+        self.assert_found(message, b"ab\nxy")
+
     def test_nothing_is_found_that_is_not_in_the_message(self):
         invented = b"<html>an invented page</html>"
         self.assert_found(section(WORDS), absent=[invented, PAGE, b"word", b"words\n\n"])
