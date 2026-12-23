@@ -118,6 +118,26 @@ write(
 )
 
 
+def of_free_pascal(**settings):
+    return (
+        HelpFile(by_free_pascal=True, **settings)
+        .compress(b"/index.htm", detected("a page of the compressed section"))
+        .compress(None, detected("a stretch the listing of Free Pascal leaves out"))
+        .compress(b"/plain.htm", page("a page with nothing in it", 1000))
+        .store(b"/#SYSTEM", page("the settings of a help file", 300))
+        .store(b"/stored.htm", detected("a page of the stored section"))
+    )
+
+
+write("help-parts-of-free-pascal.chm", of_free_pascal().written())
+write("help-parts-of-free-pascal-in-a-zip.zip", archive("manual.chm", of_free_pascal(kind=ALIGNED).written()))
+in_several_chunks = of_free_pascal(chunk_bytes=512)
+for number in range(30):
+    in_several_chunks.compress(b"/reference/unit-%02d.htm" % number, page(f"unit {number}", 80))
+in_several_chunks.compress(b"/zz.htm", detected("a page of the last chunk"))
+write("help-parts-of-free-pascal-in-several-chunks.chm", in_several_chunks.written())
+
+
 def with_another_interval_named(content, table):
     return content, [table[0], table[2], table[1], table[3]]
 

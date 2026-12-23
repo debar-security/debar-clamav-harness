@@ -118,6 +118,7 @@ whole = usual().written()
 write("help-cut-in-its-last-page.chm", whole[:-250])
 write("help-cut-in-its-section.chm", whole[: whole.index(b"PMGL") + 4096 + 3000])
 write("help-cut-in-its-listing.chm", whole[: whole.index(b"PMGL") + 2000])
+write("help-of-free-pascal.chm", usual(by_free_pascal=True).written())
 write("help-word.txt", b"ITSF is how a help file starts.\r\n" + page("a text", 600))
 write("help-marks-without-a-listing.chm", whole[:96] + page("no listing", 600))
 PYTHON

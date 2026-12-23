@@ -14,6 +14,7 @@ ENTRIES_FOR_A_QUICK_REFERENCE = 1 + (1 << QUICK_REFERENCE_DENSITY)
 LONGEST_NUMBER_BYTES = 9
 STORED, COMPRESSED = 0, 1
 FORMAT_IDENTIFIERS = bytes.fromhex("10fd017caa7bd0119e0c00a0c922e6ec11fd017caa7bd0119e0c00a0c922e6ec")
+FREE_PASCAL_IDENTIFIERS = FORMAT_IDENTIFIERS[:16] * 2
 DIRECTORY_IDENTIFIER = bytes.fromhex("6a92025d2e21d0119df900a0c922e6ec")
 STORAGE = b"::DataSpace/Storage/MSCompressed/"
 TRANSFORM = b"{7FC28940-9D31-11D0-9B27-00A0C91E9C7C}"
@@ -73,7 +74,7 @@ def in_chunks(entries, room):
     return chunks
 
 
-def directory(entries, chunk_bytes, unused_space, chunks_beside, chunks_it_does_not_hold):
+def directory(entries, chunk_bytes, unused_space, chunks_beside, chunks_it_does_not_hold, by_free_pascal):
     entries = sorted(entries, key=lambda entry: entry[0].lower())
     listing = in_chunks(
         [(entry[0], listed(*entry)) for entry in entries], chunk_bytes - LISTING_HEADER_BYTES - ENTRY_COUNT_BYTES
@@ -99,10 +100,11 @@ def directory(entries, chunk_bytes, unused_space, chunks_beside, chunks_it_does_
     root = len(chunks) - 1 if depth > 1 else NOTHING
     chunks += chunks_beside
     declared = len(chunks) + chunks_it_does_not_hold
+    first = 1 if by_free_pascal and len(listing) > 1 else 0
     header = (
         b"ITSP"
         + struct.pack(
-            "<11I", 1, DIRECTORY_HEADER_BYTES, 10, chunk_bytes, QUICK_REFERENCE_DENSITY, depth, root, 0, len(listing) - 1, NOTHING, declared
+            "<11I", 1, DIRECTORY_HEADER_BYTES, 10, chunk_bytes, QUICK_REFERENCE_DENSITY, depth, root, first, len(listing) - 1, NOTHING, declared
         )
         + struct.pack("<I", 0x409)
         + DIRECTORY_IDENTIFIER
@@ -119,11 +121,12 @@ def name_list():
 
 
 class HelpFile:
-    def __init__(self, chunk_bytes=4096, window_bits=16, frames_an_interval=2, only_the_first_interval_translates=False, **lzx):
+    def __init__(self, chunk_bytes=4096, window_bits=16, frames_an_interval=2, only_the_first_interval_translates=False, by_free_pascal=False, **lzx):
         self.stored, self.compressed, self.section = [], [], b""
         self.chunk_bytes, self.frames_an_interval = chunk_bytes, frames_an_interval
         self.window_bits, self.writer = window_bits, LzxWriter(window_bits, **lzx)
         self.past_the_end = b""
+        self.by_free_pascal = by_free_pascal
         self.unused_space, self.chunks_beside = {}, []
         self.directory_after_the_content, self.chunks_it_does_not_hold = False, 0
         self.only_the_first_interval_translates = only_the_first_interval_translates
@@ -153,6 +156,8 @@ class HelpFile:
 
     def written(self, change_content=None, change_table=None, declared=None):
         content, table = self.intervals()
+        if self.by_free_pascal:
+            table.append(len(content))
         if change_table:
             content, table = change_table(content, table)
         if change_content:
@@ -182,7 +187,7 @@ class HelpFile:
             body += part
         entries.append((b"/", STORED, 0, 0))
         listing = directory(
-            entries, self.chunk_bytes, self.unused_space, self.chunks_beside, self.chunks_it_does_not_hold
+            entries, self.chunk_bytes, self.unused_space, self.chunks_beside, self.chunks_it_does_not_hold, self.by_free_pascal
         )
         parts_at = HEADER_BYTES + SIZE_SECTION_BYTES
         if self.directory_after_the_content:
@@ -194,7 +199,7 @@ class HelpFile:
         header = (
             b"ITSF"
             + struct.pack("<5I", 3, HEADER_BYTES, 1, 0, 0x409)
-            + FORMAT_IDENTIFIERS
+            + (FREE_PASCAL_IDENTIFIERS if self.by_free_pascal else FORMAT_IDENTIFIERS)
             + struct.pack("<5Q", HEADER_BYTES, SIZE_SECTION_BYTES, directory_at, listing_bytes, content_at)
         )
         return header + struct.pack("<IIQII", 0x01FE, 0, whole, 0, 0) + parts

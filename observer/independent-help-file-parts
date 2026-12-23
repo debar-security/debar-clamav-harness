@@ -9,7 +9,9 @@ NOT_A_HELP_FILE = 3
 STOPPED_BY_A_LIMIT = 4
 MOST_PARTS = 100000
 MOST_WRITTEN_FOR_THE_LARGEST_FILE = 2
-IDENTIFIERS = bytes.fromhex("10fd017caa7bd0119e0c00a0c922e6ec11fd017caa7bd0119e0c00a0c922e6ec")
+FIRST_IDENTIFIER = bytes.fromhex("10fd017caa7bd0119e0c00a0c922e6ec")
+SECOND_IDENTIFIER = bytes.fromhex("11fd017caa7bd0119e0c00a0c922e6ec")
+IDENTIFIERS = (FIRST_IDENTIFIER + SECOND_IDENTIFIER, FIRST_IDENTIFIER * 2)
 IDENTIFIERS_AT = 24
 SECTIONS_AT, CONTENT_START_AT = 56, 88
 HEADER_BYTES = {2: 88, 3: 96}
@@ -81,27 +83,30 @@ class Listing:
         if not first <= last < whole_chunks:
             raise NotSureOfTheFile
         self.directory = directory
-        self.structure = [(0, header_bytes), (size_section, size_section + SIZE_SECTION_BYTES), (directory, chunks_at + whole_chunks * chunk_bytes)]
+        self.structure = [(0, header_bytes), (directory, chunks_at + whole_chunks * chunk_bytes)]
+        if size_section == header_bytes:
+            self.structure.append((size_section, size_section + SIZE_SECTION_BYTES))
         self.content_at = self.fields("<Q", CONTENT_START_AT)[0] if version > 2 else directory + directory_bytes
         self.entries, self.unused = [], []
         for number in range(whole_chunks):
             at = chunks_at + number * chunk_bytes
             chunk = file[at : at + chunk_bytes]
-            is_listed = first <= number <= last
-            if chunk.startswith(LISTING_CHUNK) and is_listed:
+            unused_to = chunk_bytes - ENTRY_COUNT_BYTES
+            if chunk.startswith(LISTING_CHUNK):
                 entries, unused_from = entries_of(chunk, LISTING_ENTRIES_AT, NUMBERS_IN_A_LISTING_ENTRY)
                 self.entries += entries
             elif chunk.startswith(INDEX_CHUNK):
                 unused_from = where_the_entries_of_an_index_end(chunk)
-            elif is_listed or chunk.startswith(LISTING_CHUNK):
+            elif first <= number <= last:
                 raise NotSureOfTheFile
             else:
-                unused_from = 0
-            unused = (at + unused_from, at + chunk_bytes - ENTRY_COUNT_BYTES)
+                unused_from, unused_to = 0, chunk_bytes
+            unused = (at + unused_from, at + unused_to)
             if len(set(file[slice(*unused)])) > 1:
                 self.unused.append(unused)
         self.places = {name: (section, offset, length) for name, section, offset, length in self.entries}
-        if len(self.places) != len(self.entries):
+        own_names = [name for name, *_ in self.entries if name.startswith(DATA_SPACE)]
+        if len(set(own_names)) != len(own_names):
             raise NotSureOfTheFile
 
     def fields(self, layout, at):
@@ -256,7 +261,8 @@ def compressed_section(listing, largest, room):
         raise NotSureOfTheSection
     if in_its_frames > largest:
         raise TooLarge
-    for length in (in_its_frames, declared):
+    in_the_frames_it_fills = -(-declared // FRAME_BYTES) * FRAME_BYTES
+    for length in dict.fromkeys((in_its_frames, in_the_frames_it_fills, declared)):
         section = decoded_by_seven_zip(listing, length, room)
         if section is not None:
             return section, declared
@@ -294,7 +300,7 @@ def main():
     source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
     with open(source, "rb") as file:
         content = file.read(largest + 1)
-    if not content.startswith(b"ITSF") or content[IDENTIFIERS_AT:SECTIONS_AT] != IDENTIFIERS:
+    if not content.startswith(b"ITSF") or content[IDENTIFIERS_AT:SECTIONS_AT] not in IDENTIFIERS:
         return NOT_A_HELP_FILE
     if len(content) > largest:
         return STOPPED_BY_A_LIMIT
