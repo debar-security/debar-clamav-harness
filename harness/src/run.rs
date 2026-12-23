@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::{self, BufReader};
+use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 
 use harness_report::{Limit, Report, ReportError, Sha256};
@@ -25,6 +26,7 @@ use crate::proof::{
 use crate::ratchet;
 use crate::ratchet::{Additions, Judgement, KnownDifferences};
 use crate::scan_options::{ScanOptions, SizeLimitsInForce};
+use crate::side_by_side::side_by_side;
 
 pub struct RunSettings {
     pub input: PathBuf,
@@ -38,6 +40,7 @@ pub struct RunSettings {
     pub judging: Judging,
     pub work_directory: PathBuf,
     pub manifest: Option<PathBuf>,
+    pub at_once: NonZeroUsize,
 }
 
 pub struct CoverageSettings {
@@ -160,57 +163,86 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
                 .map_err(RunError::Observer)?,
         ),
     };
-    let mut compared = Vec::new();
-    let mut requests = Vec::new();
-    for ((index, relative), reference_report) in inputs
-        .relative_paths()
-        .iter()
-        .enumerate()
-        .zip(&reference_reports)
-    {
+    let given = inputs.relative_paths();
+    let scanned = side_by_side(settings.at_once, given, |index, relative| {
+        let reference_report = reference_reports.get(index).ok_or_else(|| {
+            RunError::Results(format!(
+                "the reference left no report of {}",
+                relative.display()
+            ))
+        })?;
         let reference_every_match = reference_every_match_reports
             .as_ref()
             .and_then(|reports| reports.get(index));
-        let debar_report = work.debar.join(format!("{index}.jsonl"));
-        let exported_objects = work.debar_objects.join(index.to_string());
-        let input_file = inputs.root().join(relative);
-        fs::create_dir_all(&exported_objects).map_err(|error| RunError::WorkDirectory {
-            path: exported_objects.clone(),
-            error,
-        })?;
-        settings
-            .debar_command
-            .run(
-                &input_file,
-                &work.databases,
-                &debar_report,
-                settings.matching,
-                &settings.scan_options,
-                &exported_objects,
-            )
-            .map_err(RunError::DebarCommand)?;
-        let input = compare_reports(
+        scan_with_debar(
+            settings,
+            &work,
+            index,
+            &inputs.root().join(relative),
             relative.display().to_string(),
             reference_report,
             reference_every_match.map(PathBuf::as_path),
-            &debar_report,
-            &settings.scan_options,
-        )?;
-        let requested = proof_requests(&input, &input_file, &exported_objects);
-        if requested.is_empty() || settings.judging == Judging::CleanInputs {
-            fs::remove_dir_all(&exported_objects).map_err(|error| RunError::WorkDirectory {
-                path: exported_objects.clone(),
-                error,
-            })?;
-        } else {
-            requests.extend(requested);
-        }
-        compared.push(input);
+        )
+    })?;
+    let mut compared = Vec::with_capacity(scanned.len());
+    let mut requests = Vec::new();
+    for input in scanned {
+        compared.push(input.compared);
+        requests.extend(input.requests);
     }
     let mut outcome = judge_the_run(settings, &work, &requests, compared)?;
     outcome.built_inputs =
         built_for.map(|built_for| summarise_built_inputs(&built_for, &outcome.compared));
     Ok(outcome)
+}
+
+struct ScannedInput {
+    compared: ComparedInput,
+    requests: Vec<ProofRequest>,
+}
+
+fn scan_with_debar(
+    settings: &RunSettings,
+    work: &WorkDirectory,
+    index: usize,
+    input_file: &Path,
+    name: String,
+    reference_report: &Path,
+    reference_every_match: Option<&Path>,
+) -> Result<ScannedInput, RunError> {
+    let debar_report = work.debar.join(format!("{index}.jsonl"));
+    let exported_objects = work.debar_objects.join(index.to_string());
+    let unusable = |error| RunError::WorkDirectory {
+        path: exported_objects.clone(),
+        error,
+    };
+    fs::create_dir_all(&exported_objects).map_err(unusable)?;
+    settings
+        .debar_command
+        .run(
+            input_file,
+            &work.databases,
+            &debar_report,
+            settings.matching,
+            &settings.scan_options,
+            &exported_objects,
+        )
+        .map_err(RunError::DebarCommand)?;
+    let compared = compare_reports(
+        name,
+        reference_report,
+        reference_every_match,
+        &debar_report,
+        &settings.scan_options,
+    )?;
+    let requests = match settings.judging {
+        Judging::Differences => proof_requests(&compared, input_file, &exported_objects),
+        Judging::CleanInputs => Vec::new(),
+    };
+    if requests.is_empty() {
+        fs::remove_dir_all(&exported_objects).map_err(unusable)?;
+    }
+    Ok(ScannedInput { compared, requests })
 }
 
 fn refuse_databases_where_the_setup_deletes(

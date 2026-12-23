@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+checkout="$(cd "${1:?usage: fetch-crates CHECKOUT}" && pwd)"
+if [ -n "${CARGO_HTTP_CAINFO:-}" ]; then
+    set -- --volume "$CARGO_HTTP_CAINFO:/certificates.pem:ro" --env CARGO_HTTP_CAINFO=/certificates.pem
+else
+    set --
+fi
+
+exec docker run --rm \
+    --volume "$checkout:/work:ro" --workdir /work \
+    --volume debar-cargo-registry:/usr/local/cargo/registry \
+    --volume debar-cargo-git:/usr/local/cargo/git \
+    "$@" "$(cat "$checkout/toolchain-image")" cargo fetch --locked --quiet

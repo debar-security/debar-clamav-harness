@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+HARNESS = pathlib.Path(__file__).resolve().parent.parent
+
+RECORDER = """#!/usr/bin/env python3
+import json, os, pathlib, sys
+names = ("EXTENDED_SAMPLE", "LOGICAL_SAMPLE", "BOUNDARY_SAMPLE", "SAMPLE_TARGET")
+called = {"program": pathlib.Path(sys.argv[0]).name, "arguments": sys.argv[1:],
+          "environment": {name: os.environ[name] for name in names if name in os.environ}}
+with open(os.environ["CALLED"], "a") as calls:
+    calls.write(json.dumps(called) + "\\n")
+sys.exit(int(os.environ.get(called["program"].upper().replace("-", "_").replace(".", "_") + "_STATUS", "0")))
+"""
+
+
+class ComparisonJob(unittest.TestCase):
+    def setUp(self):
+        self.workspace = pathlib.Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.workspace)
+        self.harness = self.workspace / "harness"
+        for name in ("run-harness", "builder/build-inputs.sh", "fixtures/build", "fixtures/build-rar"):
+            program = self.harness / name
+            program.parent.mkdir(parents=True, exist_ok=True)
+            program.write_text(RECORDER)
+            program.chmod(0o755)
+        shutil.copy(HARNESS / "comparison-job", self.harness)
+
+    def run_job(self, **settings):
+        called = self.workspace / "called"
+        called.write_text("")
+        ended = subprocess.run([str(self.harness / "comparison-job")], cwd=self.workspace, capture_output=True, text=True, check=False,
+                               env={"PATH": os.environ["PATH"], "CALLED": str(called), "COMPARISON_DIRECTORY": "comparisons/one",
+                                    "DEBAR_COMMAND": "debar", "KNOWN_DIFFERENCES": "known.jsonl", **settings})
+        return ended.returncode, [json.loads(line) for line in called.read_text().splitlines()]
+
+    def options_of(self, calls):
+        arguments = calls[-1]["arguments"]
+        self.assertEqual((calls[-1]["program"], arguments[0]), ("run-harness", "run"))
+        return list(zip(arguments[1::2], arguments[2::2]))
+
+    def always(self, **changed):
+        options = {"debar-command": "debar", "known-differences": f"{self.harness}/known.jsonl", "matching": "every",
+                   "scan-options": "", "at-once": "1", "failures": "comparisons/one/failures.txt",
+                   "work-directory": f"{self.workspace}/comparisons/one/harness-work"}
+        return [(f"--{name}", value) for name, value in {**options, **changed}.items()]
+
+    def test_without_settings_the_basic_fixtures_are_compared_with_every_match(self):
+        status, calls = self.run_job()
+
+        self.assertEqual(status, 0)
+        self.assertEqual([(call["program"], call["arguments"]) for call in calls[:-1]], [("build", ["comparisons/one/fixtures"])])
+        self.assertEqual(self.options_of(calls), [("--input", "comparisons/one/fixtures"), *self.always()])
+
+    def test_every_setting_reaches_the_harness(self):
+        status, calls = self.run_job(FIXTURE_SETS="basic rar", ADDITIONS="additions.jsonl", DATABASES="fixtures/own",
+                                     EXPECTATIONS="one.jsonl two.jsonl", MATCHING="first", SCAN_OPTIONS="--raw-only --max-files 3",
+                                     AT_ONCE="4")
+
+        self.assertEqual(status, 0)
+        self.assertEqual([call["program"] for call in calls], ["build", "build-rar", "run-harness"])
+        self.assertEqual(self.options_of(calls), [
+            ("--input", "comparisons/one/fixtures"), ("--additions", f"{self.harness}/additions.jsonl"),
+            ("--databases", f"{self.harness}/fixtures/own"), ("--expectations", f"{self.harness}/one.jsonl"),
+            ("--expectations", f"{self.harness}/two.jsonl"),
+            *self.always(**{"matching": "first", "scan-options": "--raw-only --max-files 3", "at-once": "4"})])
+
+    def test_built_inputs_are_compared_with_their_manifest(self):
+        for given, built in (({}, ("1000000", "0", "2000")),
+                             ({"EXTENDED_SAMPLE": "0", "LOGICAL_SAMPLE": "9", "BOUNDARY_SAMPLE": "3"}, ("0", "9", "3"))):
+            with self.subTest(given):
+                status, calls = self.run_job(BUILT_TARGET="7", **given)
+
+                self.assertEqual(status, 0)
+                self.assertEqual([(call["program"], call["arguments"]) for call in calls[:-1]],
+                                 [("build-inputs.sh", ["comparisons/one/built"])])
+                self.assertEqual(calls[0]["environment"], dict(zip(
+                    ("EXTENDED_SAMPLE", "LOGICAL_SAMPLE", "BOUNDARY_SAMPLE", "SAMPLE_TARGET"), (*built, "7"))))
+                self.assertEqual(self.options_of(calls), [("--input", "comparisons/one/built/sample/inputs"),
+                                                          ("--manifest", "comparisons/one/built/sample/manifest.tsv"), *self.always()])
+
+    def test_a_directory_of_inputs_is_compared_as_it_is(self):
+        status, calls = self.run_job(INPUTS_DIRECTORY="somewhere")
+
+        self.assertEqual((status, len(calls)), (0, 1))
+        self.assertEqual(self.options_of(calls), [("--input", "somewhere"), *self.always()])
+
+    def test_what_cannot_be_built_is_not_compared(self):
+        for settings in ({"FIXTURE_SETS": "basic unknown"}, {"FIXTURE_SETS": "rar", "BUILD_RAR_STATUS": "1"},
+                         {"BUILT_TARGET": "0", "BUILD_INPUTS_SH_STATUS": "1"}):
+            with self.subTest(settings):
+                status, calls = self.run_job(**settings)
+
+                self.assertEqual(status, 2)
+                self.assertNotIn("run-harness", [call["program"] for call in calls])
+
+    def test_the_harness_s_own_status_is_the_job_s(self):
+        for status in (0, 1, 2, 137):
+            self.assertEqual(self.run_job(RUN_HARNESS_STATUS=str(status))[0], status)
+
+
+if __name__ == "__main__":
+    unittest.main()
