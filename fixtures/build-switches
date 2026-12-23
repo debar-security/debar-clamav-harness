@@ -206,6 +206,7 @@ for kind, holding in (
 ):
     write(kind, holding(gzip_of(marked(kind))))
 write("rar-of-text", rar_holding(marked("text-in-rar")))
+write("ole2-of-text", ole2_holding(marked("text-in-ole2")))
 for kind, holding in (("zip", zip_holding), ("7z", seven_zip_holding), ("rar", rar_holding),
                       ("cab", cabinet_holding)):
     write(f"{kind}-after-other-bytes", AHEAD + holding(gzip_of(marked(kind))))
