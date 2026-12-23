@@ -121,18 +121,37 @@ fn a_run_compares_every_input_and_names_what_fails_whether_one_or_several_are_sc
     scratch.input("19-made-up", "made-up");
     scratch.input("23-both", "both");
 
-    for at_once in ["1", "4"] {
-        let (output, failures) = scratch.run(at_once, "/none", &[]);
+    for (at_once, matching, new, lost) in [
+        (
+            "1",
+            "every",
+            2,
+            "detection only in reference at top level: Lost",
+        ),
+        (
+            "4",
+            "every",
+            2,
+            "detection only in reference at top level: Lost",
+        ),
+        (
+            "4",
+            "first",
+            1,
+            "verdict differs: reference strong_indicator, Debar nothing_found",
+        ),
+    ] {
+        let (output, failures) = scratch.run(at_once, "/none", &["--matching", matching]);
 
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(
-            said(&output).contains(
-                "33 inputs compared: 2 new, 0 known, 0 no longer occurring; additions: 2 failing"
-            ),
+            said(&output).contains(&format!(
+                "33 inputs compared: {new} new, 0 known, 0 no longer occurring; additions: 2 failing"
+            )),
             "{output:?}"
         );
         let failures = failures.unwrap();
-        assert!(failures.contains("07-lost: detection only in reference at top level: Lost"));
+        assert!(failures.contains(&format!("07-lost: {lost}")));
         assert!(failures.contains("19-made-up: detection only in Debar at top level: Made.Up"));
         assert!(!failures.contains("23-both"));
     }

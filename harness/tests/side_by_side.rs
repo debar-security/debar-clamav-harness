@@ -89,10 +89,11 @@ fn no_more_run_at_once_than_were_asked_for() {
 
 #[test]
 #[should_panic(expected = "a fault in the work")]
-fn a_panic_in_any_of_the_threads_is_not_taken_for_a_result() {
-    let _: Result<Vec<()>, ()> = side_by_side(at_once(4), &numbers(50), |index, _| {
-        later_for_earlier(index);
-        assert_ne!(index, 7, "a fault in the work");
+fn a_panic_in_a_thread_of_its_own_is_not_taken_for_a_result() {
+    let caller = thread::current().id();
+    let _: Result<Vec<()>, ()> = side_by_side(at_once(4), &numbers(500), |_, _| {
+        assert_eq!(thread::current().id(), caller, "a fault in the work");
+        thread::sleep(Duration::from_millis(1));
         Ok(())
     });
 }
