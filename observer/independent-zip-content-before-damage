@@ -1,0 +1,196 @@
+#!/usr/bin/python3 -I
+import ctypes
+import io
+import struct
+import sys
+import zipfile
+
+NOT_A_ZIP_ARCHIVE = 3
+STOPPED_BY_A_LIMIT = 4
+MOST_MEMBERS = 100000
+LOCAL_HEADER = struct.Struct("<4sHHHHHIIIHH")
+LOCAL_HEADER_MARK = b"PK\x03\x04"
+END_OF_DIRECTORY_MARK = b"PK\x05\x06"
+FIRST_AND_ONLY_VOLUME = bytes(4)
+DEFLATED = 8
+OTHER_COMPRESSION = {6: "imploded", 9: "deflate64", 12: "bzip2"}
+ENCRYPTED = 0x1 | 0x40 | 0x2000
+SIZES_FOLLOW_THE_DATA = 0x8
+NAME_IN_UTF_8 = 0x800
+ZIP64_EXTRA_FIELD = 1
+SIZE_IN_A_ZIP64_FIELD = 0xFFFFFFFF
+RAW_DEFLATE = -15
+OUTPUT_PIECE = 1 << 16
+Z_SYNC_FLUSH = 2
+Z_OK = 0
+Z_STREAM_END = 1
+Z_DATA_ERROR = -3
+Z_BUF_ERROR = -5
+
+
+class NotSureOfTheArchive(Exception):
+    pass
+
+
+class NotSureOfTheMember(Exception):
+    pass
+
+
+class TooLarge(Exception):
+    pass
+
+
+class ZlibStream(ctypes.Structure):
+    _fields_ = [
+        ("next_in", ctypes.c_void_p),
+        ("avail_in", ctypes.c_uint),
+        ("total_in", ctypes.c_ulong),
+        ("next_out", ctypes.c_void_p),
+        ("avail_out", ctypes.c_uint),
+        ("total_out", ctypes.c_ulong),
+        ("msg", ctypes.c_char_p),
+        ("state", ctypes.c_void_p),
+        ("zalloc", ctypes.c_void_p),
+        ("zfree", ctypes.c_void_p),
+        ("opaque", ctypes.c_void_p),
+        ("data_type", ctypes.c_int),
+        ("adler", ctypes.c_ulong),
+        ("reserved", ctypes.c_ulong),
+    ]
+
+
+def zlib_library():
+    library = ctypes.CDLL("libz.so.1")
+    library.zlibVersion.restype = ctypes.c_char_p
+    library.inflateInit2_.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+    library.inflate.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    library.inflateEnd.argtypes = [ctypes.c_void_p]
+    return library
+
+
+def decoded_until_refused(library, data, largest):
+    held = ctypes.create_string_buffer(data, len(data))
+    piece = ctypes.create_string_buffer(OUTPUT_PIECE)
+    stream = ZlibStream(next_in=ctypes.addressof(held), avail_in=len(data))
+    if library.inflateInit2_(ctypes.byref(stream), RAW_DEFLATE, library.zlibVersion(), ctypes.sizeof(stream)) != Z_OK:
+        raise MemoryError
+    decoded = bytearray()
+    try:
+        while True:
+            stream.next_out = ctypes.addressof(piece)
+            stream.avail_out = OUTPUT_PIECE
+            status = library.inflate(ctypes.byref(stream), Z_SYNC_FLUSH)
+            decoded += piece.raw[: OUTPUT_PIECE - stream.avail_out]
+            if len(decoded) > largest:
+                raise TooLarge
+            if status == Z_DATA_ERROR:
+                return bytes(decoded)
+            if status in (Z_STREAM_END, Z_BUF_ERROR):
+                return None
+            if status != Z_OK:
+                raise MemoryError
+    finally:
+        library.inflateEnd(ctypes.byref(stream))
+
+
+def holds_a_zip64_field(extra):
+    at = 0
+    while at + 4 <= len(extra):
+        kind, length = struct.unpack_from("<HH", extra, at)
+        if kind == ZIP64_EXTRA_FIELD:
+            return True
+        at += 4 + length
+    return False
+
+
+def data_starts_at(content, member):
+    at = member.header_offset
+    if at + LOCAL_HEADER.size > len(content):
+        raise NotSureOfTheArchive
+    mark, _, _, _, _, _, _, _, _, name_length, extra_length = LOCAL_HEADER.unpack_from(content, at)
+    if mark != LOCAL_HEADER_MARK:
+        raise NotSureOfTheArchive
+    return at + LOCAL_HEADER.size + name_length + extra_length
+
+
+def members_surely_in(content):
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(content))
+        members = sorted(archive.infolist(), key=lambda member: member.header_offset)
+    except (zipfile.BadZipFile, NotImplementedError, UnicodeDecodeError, ValueError, struct.error) as error:
+        raise NotSureOfTheArchive from error
+    end = content.rfind(END_OF_DIRECTORY_MARK)
+    if not members or members[0].header_offset != 0 or content[end + 4 : end + 8] != FIRST_AND_ONLY_VOLUME:
+        raise NotSureOfTheArchive
+    ends_by = [member.header_offset for member in members[1:]] + [archive.start_dir]
+    placed = []
+    for member, end in zip(members, ends_by):
+        start = data_starts_at(content, member)
+        if start + member.compress_size > end:
+            raise NotSureOfTheArchive
+        placed.append((member, start))
+    return placed
+
+
+def data_surely_of(content, member, start):
+    _, _, flags, method, _, _, _, compressed, size, name_length, extra_length = LOCAL_HEADER.unpack_from(
+        content, member.header_offset
+    )
+    if (flags | member.flag_bits) & ENCRYPTED:
+        raise NotSureOfTheMember("encrypted")
+    if method != member.compress_type:
+        raise NotSureOfTheMember("headers-disagree")
+    if method in OTHER_COMPRESSION:
+        raise NotSureOfTheMember(OTHER_COMPRESSION[method])
+    if method != DEFLATED:
+        return None
+    name_at = member.header_offset + LOCAL_HEADER.size
+    name = content[name_at : name_at + name_length]
+    extra = content[name_at + name_length : name_at + name_length + extra_length]
+    if SIZE_IN_A_ZIP64_FIELD in (compressed, size) or holds_a_zip64_field(extra) or holds_a_zip64_field(member.extra):
+        raise NotSureOfTheMember("zip64-sizes")
+    if name != member.orig_filename.encode("utf-8" if member.flag_bits & NAME_IN_UTF_8 else "cp437"):
+        raise NotSureOfTheMember("headers-disagree")
+    stated = {(member.compress_size, member.file_size)}
+    if flags & SIZES_FOLLOW_THE_DATA:
+        stated.add((0, 0))
+    if (compressed, size) not in stated:
+        raise NotSureOfTheMember("headers-disagree")
+    return content[start : start + member.compress_size]
+
+
+def main():
+    source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as file:
+        content = file.read(largest + 1)
+    if not content.startswith(LOCAL_HEADER_MARK):
+        return NOT_A_ZIP_ARCHIVE
+    if len(content) > largest:
+        return STOPPED_BY_A_LIMIT
+    library = zlib_library()
+    with open(directory + ".failed", "w", encoding="ascii") as not_sure:
+        try:
+            members = members_surely_in(content)
+        except NotSureOfTheArchive:
+            not_sure.write("0\tdamaged-structure\n")
+            return 0
+        if len(members) > MOST_MEMBERS:
+            return STOPPED_BY_A_LIMIT
+        for number, (member, start) in enumerate(members, 1):
+            try:
+                data = data_surely_of(content, member, start)
+            except NotSureOfTheMember as reason:
+                not_sure.write(f"{number}\t{reason}\n")
+                continue
+            before_the_damage = decoded_until_refused(library, data, largest) if data else None
+            if not before_the_damage:
+                continue
+            with open(f"{directory}/{number}", "xb") as file:
+                file.write(before_the_damage)
+    return 0
+
+
+try:
+    sys.exit(main())
+except (MemoryError, RecursionError, TooLarge):
+    sys.exit(STOPPED_BY_A_LIMIT)
