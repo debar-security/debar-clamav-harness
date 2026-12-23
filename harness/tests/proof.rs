@@ -14,8 +14,9 @@ use harness::difference::{Difference, DifferenceKind, ObjectPath};
 use harness::inputs::Inputs;
 use harness::observer::ObserverError;
 use harness::proof::{
-    AddedDetection, Confirmation, ExtractedLink, Extractor, Proof, ProofError, ProofReference,
-    ProofRequest, Proofs, ProvableIn, ReachedElsewhere, Unconfirmed, proof_requests, prove,
+    AddedDetection, Confirmation, ExtractedLink, Extractor, FoundObject, ObjectRequest, Proof,
+    ProofError, ProofReference, ProofRequest, Proofs, ProvableIn, ReachedElsewhere, Unconfirmed,
+    find_objects, proof_requests, prove,
 };
 use harness::ratchet::{Additions, KnownDifferences, judge};
 use harness::run::ComparedInput;
@@ -2401,5 +2402,46 @@ fn bytes_the_mail_extractor_did_not_find_in_the_message_are_never_proved() {
             container: content_of(MAIL_MESSAGE),
             object: content_of(CARVED),
         })
+    );
+}
+
+#[test]
+fn an_object_is_found_only_by_the_extractor_that_took_those_bytes_out_of_its_own_container() {
+    let scratch = Scratch::new("objects-found");
+    let exported = scratch.request(MAIL_MESSAGE, &[MAIL_PART, CARVED], "Html.Big");
+    scratch.export(MAIL_PART);
+    let request = |path: &[&[u8]]| ObjectRequest {
+        input: content_of(MAIL_MESSAGE),
+        debar_path: ObjectPath(path.iter().map(|content| content_of(content)).collect()),
+        input_file: exported.input_file.clone(),
+        exported_objects: exported.exported_objects.clone(),
+    };
+    let reference = ReferenceStandIn::default()
+        .extracting_with(Extractor::MailParts, MAIL_MESSAGE, &[MAIL_PART])
+        .extracting_with(Extractor::Zip, MAIL_PART, &[CARVED]);
+
+    let found = find_objects(
+        &[
+            request(&[MAIL_PART]),
+            request(&[CARVED]),
+            request(&[MAIL_PART, CARVED]),
+            request(&[NESTED, MAIL_PART]),
+        ],
+        &scratch.0.join("found"),
+        &reference,
+    )
+    .unwrap();
+
+    let expected = |path: &[&[u8]], extractor| FoundObject {
+        input: content_of(MAIL_MESSAGE),
+        debar_path: request(path).debar_path,
+        extractor,
+    };
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            expected(&[MAIL_PART], Extractor::MailParts),
+            expected(&[MAIL_PART, CARVED], Extractor::Zip),
+        ])
     );
 }

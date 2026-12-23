@@ -1,0 +1,72 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import base64
+import quopri
+import sys
+
+destination = sys.argv[1]
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+OTHER_FIELDS = "".join(f"X-Field-{number}: some words of a mail program\n" for number in range(60))
+USUAL_FIELDS = "From: a@sender.test\nTo: b@reader.test\nSubject: news\n"
+WORDS = "words of a text\n"
+
+
+def held(name, begins=GENERIC):
+    return begins + (f"what the part of {name} holds\n" * 40).encode()
+
+
+def write(name, content):
+    if isinstance(content, str):
+        content = content.encode()
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def in_base64(content):
+    return "Content-Transfer-Encoding: base64\n\n" + base64.encodebytes(content).decode()
+
+
+def in_quoted_printable(content):
+    return "Content-Transfer-Encoding: quoted-printable\n\n" + quopri.encodestring(content).decode()
+
+
+def in_parts(part, ahead=""):
+    return f"Content-Type: multipart/mixed; boundary=B\n\n{ahead}--B\n{part}--B--\n"
+
+
+for name, begins in (
+    ("signature-field", "DKIM-Signature: v=1\n" + OTHER_FIELDS + USUAL_FIELDS),
+    ("mail-programs-field", "X-Mailer: a program\n"),
+    ("field-in-another-alphabet", "X-Mailer: ein Programm f\u00fcr Gr\u00fc\u00dfe\n"),
+    ("words-in-another-case", "x-mailer: a program\nFROM: a@sender.test\n"),
+):
+    write(f"mail-part-required-{name}.eml", begins + in_parts(in_base64(held(name))))
+write("mail-part-required-no-multipart.eml",
+      "X-Mailer: a program\nMIME-Version: 1.0\n" + in_base64(held("no-multipart")))
+write("mail-part-required-quoted-printable.eml",
+      "X-Mailer: a program\nMIME-Version: 1.0\n" + in_quoted_printable(held("=quoted=printable")))
+write("mail-part-required-carriage-returns.eml",
+      ("X-Mailer: a program\n" + in_parts(in_base64(held("carriage-returns")))).replace("\n", "\r"))
+write("mail-part-required-with-a-page-ahead.eml",
+      "X-Mailer: a program\n" + in_parts(in_base64(held("with-a-page-ahead", begins=b"")),
+                                         "<html><body>a page</body></html>\n"))
+
+RECORDS = "".join(f"Train: {number}\nFrom: Sydney\nTo: Perth\n\n" for number in range(40))
+QUOTED = USUAL_FIELDS + in_parts(in_base64(held("quoted")))
+for name, content in (
+    ("records-with-a-sender", RECORDS),
+    ("table-under-a-sender", "Report: sales\nFrom: June\nTo: July\n\nSTARTMARK of a table\n" + WORDS * 4000),
+    ("settings-with-a-page", "name: x\nfrom: a\nto: b\n\n<html><a href=\"http://a.test/\">b.test</a></html>\n"),
+    ("source-code", '"""From: x\nContent-Type: multipart/x\n"""\nprint(1)\n'),
+    ("server-answer", "HTTP/1.1 200 OK\n" + in_parts(in_base64(held("server-answer")))),
+    ("chunked-answers", "Name: a\nContent-Transfer-Encoding: chunked\n\n" * 16),
+    ("log-of-fields", "INFO: started: 10 workers\n" * 400),
+    ("text-quoting-mail", WORDS * 400 + "\n" + QUOTED),
+):
+    write(f"mail-part-refused-{name}.txt", content)
+PYTHON

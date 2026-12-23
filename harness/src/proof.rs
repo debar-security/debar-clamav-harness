@@ -218,7 +218,25 @@ pub enum Unconfirmed {
 }
 
 #[derive(Debug, Default)]
-pub struct Proofs(BTreeMap<AddedDetection, Proof>);
+pub struct Proofs {
+    detections: BTreeMap<AddedDetection, Proof>,
+    objects_found: BTreeSet<FoundObject>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FoundObject {
+    pub input: Sha256,
+    pub debar_path: ObjectPath,
+    pub extractor: Extractor,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectRequest {
+    pub input: Sha256,
+    pub debar_path: ObjectPath,
+    pub input_file: PathBuf,
+    pub exported_objects: PathBuf,
+}
 
 #[derive(Debug)]
 pub enum ProofError {
@@ -309,6 +327,98 @@ impl ProvableIn {
 }
 
 #[must_use]
+pub fn object_requests(
+    compared: &ComparedInput,
+    input_file: &Path,
+    exported_objects: &Path,
+) -> Vec<ObjectRequest> {
+    compared
+        .differences
+        .iter()
+        .filter_map(|difference| match &difference.kind {
+            DifferenceKind::ObjectOnlyInDebar { debar_path, .. } => Some(ObjectRequest {
+                input: difference.input,
+                debar_path: debar_path.clone(),
+                input_file: input_file.to_owned(),
+                exported_objects: exported_objects.to_owned(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+impl ObjectRequest {
+    fn container(&self) -> Result<Option<(Sha256, PathBuf)>, ProofError> {
+        let Some((_, container_path)) = self.debar_path.0.split_last() else {
+            return Ok(None);
+        };
+        let Some(container) = container_path.last() else {
+            return Ok(Some((self.input, self.input_file.clone())));
+        };
+        Ok(match exported_object(&self.exported_objects, *container)? {
+            Export::Matches(file) => Some((*container, file)),
+            Export::Missing | Export::Differs(_) => None,
+        })
+    }
+}
+
+pub fn find_objects(
+    requests: &[ObjectRequest],
+    work: &Path,
+    reference: &impl ProofReference,
+) -> Result<BTreeSet<FoundObject>, ProofError> {
+    let mut containers = BTreeMap::new();
+    let mut held_in = Vec::new();
+    for request in requests {
+        if let Some((container, file)) = request.container()? {
+            containers.insert(container, file);
+            held_in.push((request, container));
+        }
+    }
+    if containers.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let work = ProofWork::prepare(work)?;
+    let extracted = work.extract(0, &containers, |objects, extracted| {
+        reference.extract_independently(objects, extracted)
+    })?;
+    let mut members = BTreeSet::new();
+    for (container, directory) in extracted {
+        if !extraction_finished(&directory)? {
+            return Err(ProofError::ExtractionUnfinished { directory });
+        }
+        for extractor in Extractor::ALL {
+            let found = contents_under(&directory.join(extractor.name()))?;
+            members.extend(
+                found
+                    .into_keys()
+                    .map(|object| (container, extractor, object)),
+            );
+        }
+    }
+    Ok(held_in
+        .into_iter()
+        .flat_map(|(request, container)| {
+            Extractor::ALL
+                .into_iter()
+                .filter(|extractor| {
+                    request
+                        .debar_path
+                        .0
+                        .last()
+                        .is_some_and(|object| members.contains(&(container, *extractor, *object)))
+                })
+                .map(|extractor| FoundObject {
+                    input: request.input,
+                    debar_path: request.debar_path.clone(),
+                    extractor,
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect())
+}
+
+#[must_use]
 pub fn unprovable(requests: &[ProofRequest], reason: &Unconfirmed) -> Proofs {
     requests
         .iter()
@@ -371,7 +481,7 @@ pub fn prove(
     for unreached in &unreached {
         proofs.insert(unreached.request.detection.clone(), lone.proof(unreached));
     }
-    Ok(Proofs(proofs))
+    Ok(proofs.into_iter().collect())
 }
 
 enum WholeInputRun {
@@ -1221,32 +1331,46 @@ fn read_report(path: &Path) -> Result<Report, ProofError> {
 impl Proofs {
     #[must_use]
     pub fn of(&self, detection: &AddedDetection) -> Proof {
-        self.0
+        self.detections
             .get(detection)
             .cloned()
             .unwrap_or(Proof::NotConfirmed(Unconfirmed::NoProofScan))
     }
 
     #[must_use]
+    pub fn with_objects_found(mut self, found: BTreeSet<FoundObject>) -> Self {
+        self.objects_found = found;
+        self
+    }
+
+    #[must_use]
+    pub fn finds(&self, object: &FoundObject) -> bool {
+        self.objects_found.contains(object)
+    }
+
+    #[must_use]
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.detections.len()
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.detections.is_empty()
     }
 }
 
 impl FromIterator<(AddedDetection, Proof)> for Proofs {
     fn from_iter<Pairs: IntoIterator<Item = (AddedDetection, Proof)>>(pairs: Pairs) -> Self {
-        Self(pairs.into_iter().collect())
+        Self {
+            detections: pairs.into_iter().collect(),
+            objects_found: BTreeSet::new(),
+        }
     }
 }
 
 impl Extend<(AddedDetection, Proof)> for Proofs {
     fn extend<Pairs: IntoIterator<Item = (AddedDetection, Proof)>>(&mut self, pairs: Pairs) {
-        self.0.extend(pairs);
+        self.detections.extend(pairs);
     }
 }
 

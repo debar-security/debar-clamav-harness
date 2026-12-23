@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use harness::comparison::{RunLimits, compare_first_match};
 use harness::difference::{Difference, DifferenceKind, ObjectPath};
 use harness::proof::{
-    AddedDetection, Confirmation, ExtractedLink, Extractor, Proof, Proofs, ReachedElsewhere,
-    Unconfirmed,
+    AddedDetection, Confirmation, ExtractedLink, Extractor, FoundObject, Proof, Proofs,
+    ReachedElsewhere, Unconfirmed,
 };
 use harness::ratchet::{
     AdditionFailure, Additions, Decision, DifferenceListError, FailingAddition, KnownDifferences,
@@ -1690,38 +1690,18 @@ fn a_rar_archive_found_only_by_the_extractor_that_requires_its_end_block_to_end_
     );
 }
 
-#[test]
-fn the_committed_additions_admit_the_parts_of_a_message_typed_as_text_and_as_nothing_else() {
-    let committed =
-        Additions::read(include_str!("../../debar-additions.jsonl").as_bytes()).unwrap();
-    let admitted = [
-        only_in_debar_at(&[7], "CL_TYPE_MSEXE", "CL_TYPE_TEXT_ASCII"),
-        only_in_debar_at(&[8], "CL_TYPE_TEXT_ASCII", "CL_TYPE_TEXT_UTF8"),
-    ];
-    let not_listed = [
-        only_in_debar_at(&[10], "CL_TYPE_MSEXE", "CL_TYPE_BINARY_DATA"),
-        only_in_debar_at(&[11], "CL_TYPE_MSEXE", "CL_TYPE_HTML"),
-    ];
-
-    let judgement = judge(
-        &KnownDifferences::default(),
-        &committed,
-        &Proofs::default(),
-        &inputs(&[1]),
-        admitted.iter().chain(&not_listed).cloned().collect(),
-    );
-
-    assert_eq!(
-        judgement.additions.failing,
-        not_listed.map(|difference| failing(difference, AdditionFailure::NotListed))
-    );
-    assert_eq!(judgement.additions.passing.len(), admitted.len());
-}
-
 const MAIL_TYPE: &str = "CL_TYPE_MAIL";
 
 fn mail_part_admission() -> &'static str {
-    r#"{"kind":"object_only_in_debar","container_type":"CL_TYPE_MAIL","cause":"The reference scans only some of the parts of a mail message","verified_cause":"mail-part"}"#
+    r#"{"kind":"object_only_in_debar","cause":"The reference scans only some of the parts of a mail message","verified_cause":"mail-part"}"#
+}
+
+fn with_the_mail_part_found(proofs: Proofs) -> Proofs {
+    proofs.with_objects_found(BTreeSet::from([FoundObject {
+        input: sha(1),
+        debar_path: ObjectPath(vec![sha(7)]),
+        extractor: Extractor::MailParts,
+    }]))
 }
 
 fn a_mail_part_holding_an_archive_and_its_member() -> Vec<Difference> {
@@ -1738,7 +1718,10 @@ fn an_object_below_an_admitted_mail_part_is_admitted_with_it_and_its_detection_p
     let judgement = judge(
         &KnownDifferences::default(),
         &additions(mail_part_admission()),
-        &proved_through(&[(&[7], Extractor::MailParts), (&[7, 8], Extractor::Zip)]),
+        &with_the_mail_part_found(proved_through(&[
+            (&[7], Extractor::MailParts),
+            (&[7, 8], Extractor::Zip),
+        ])),
         &inputs(&[1]),
         a_mail_part_holding_an_archive_and_its_member(),
     );
@@ -1752,7 +1735,7 @@ fn a_detection_below_a_mail_part_fails_while_nothing_proves_it() {
     let judgement = judge(
         &KnownDifferences::default(),
         &additions(mail_part_admission()),
-        &Proofs::default(),
+        &with_the_mail_part_found(Proofs::default()),
         &inputs(&[1]),
         a_mail_part_holding_an_archive_and_its_member(),
     );
@@ -1767,7 +1750,7 @@ fn a_detection_below_a_mail_part_fails_while_nothing_proves_it() {
 }
 
 #[test]
-fn a_detection_below_an_object_the_mail_extractor_did_not_find_in_the_message_is_not_verified() {
+fn an_object_the_mail_extractor_did_not_find_in_the_message_is_not_admitted_nor_is_what_it_holds() {
     let judgement = judge(
         &KnownDifferences::default(),
         &additions(mail_part_admission()),
@@ -1778,13 +1761,20 @@ fn a_detection_below_an_object_the_mail_extractor_did_not_find_in_the_message_is
 
     assert_eq!(
         judgement.additions.failing,
-        [failing(
-            detected_at(&[7, 8]),
-            AdditionFailure::AdmittedCauseNotVerified {
-                debar_path: ObjectPath(vec![sha(7)]),
-                extractors: BTreeSet::from([Extractor::Zip]),
-            }
-        )]
+        [
+            failing(
+                only_in_debar_at(&[7], "CL_TYPE_ZIP", MAIL_TYPE),
+                AdditionFailure::NotListed
+            ),
+            failing(
+                only_in_debar_at(&[7, 8], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+                AdditionFailure::NotListed
+            ),
+            failing(
+                detected_at(&[7, 8]),
+                AdditionFailure::NotUnderAnAdmittedKind
+            ),
+        ]
     );
 }
 
@@ -1799,7 +1789,7 @@ fn an_object_only_debar_reached_outside_a_mail_part_only_debar_reached_still_fai
     let judgement = judge(
         &KnownDifferences::default(),
         &additions(mail_part_admission()),
-        &Proofs::default(),
+        &with_the_mail_part_found(Proofs::default()),
         &inputs(&[1, 2]),
         vec![
             only_in_debar_at(&[7], "CL_TYPE_ZIP", MAIL_TYPE),
@@ -1849,7 +1839,10 @@ fn a_rar_member_inside_a_mail_part_passes_when_a_rar_rule_covers_it_too() {
             mail_part_admission(),
             rar_member_admission()
         )),
-        &proved_through(&[(&[7], Extractor::MailParts), (&[7, 8], Extractor::Rar)]),
+        &with_the_mail_part_found(proved_through(&[
+            (&[7], Extractor::MailParts),
+            (&[7, 8], Extractor::Rar),
+        ])),
         &inputs(&[1]),
         vec![
             only_in_debar_at(&[7], RAR_TYPE, MAIL_TYPE),
@@ -1872,6 +1865,7 @@ fn an_archive_in_a_zip64_entry_of_an_archive_in_a_mail_part() -> Vec<Difference>
 
 fn refused_under_a_mail_and_a_zip64_rule_in_either_order(
     links: &[Link],
+    mail_part: impl Fn(Proofs) -> Proofs,
 ) -> [Vec<FailingAddition>; 2] {
     let mail = mail_part_admission();
     let zip64 = format!(
@@ -1881,7 +1875,7 @@ fn refused_under_a_mail_and_a_zip64_rule_in_either_order(
         judge(
             &KnownDifferences::default(),
             &additions(&rules),
-            &proved_through(links),
+            &mail_part(proved_through(links)),
             &inputs(&[1]),
             an_archive_in_a_zip64_entry_of_an_archive_in_a_mail_part(),
         )
@@ -1892,31 +1886,43 @@ fn refused_under_a_mail_and_a_zip64_rule_in_either_order(
 
 #[test]
 fn a_member_deep_inside_a_mail_part_passes_when_another_cause_is_verified_on_a_link_above_it_too() {
-    let refused = refused_under_a_mail_and_a_zip64_rule_in_either_order(&[
-        (&[7], Extractor::MailParts),
-        (&[7, 8], Extractor::Zip64Entries),
-        (&[7, 8, 9], Extractor::Zip),
-    ]);
+    let refused = refused_under_a_mail_and_a_zip64_rule_in_either_order(
+        &[
+            (&[7], Extractor::MailParts),
+            (&[7, 8], Extractor::Zip64Entries),
+            (&[7, 8, 9], Extractor::Zip),
+        ],
+        with_the_mail_part_found,
+    );
 
     assert!(refused.iter().all(Vec::is_empty), "{refused:?}");
 }
 
 #[test]
 fn a_member_below_a_link_only_another_cause_verified_is_not_inside_a_mail_part() {
-    let refused = refused_under_a_mail_and_a_zip64_rule_in_either_order(&[
-        (&[7], Extractor::Zip64Entries),
-        (&[7, 8], Extractor::Zip64Entries),
-        (&[7, 8, 9], Extractor::Zip),
-    ]);
+    let refused = refused_under_a_mail_and_a_zip64_rule_in_either_order(
+        &[
+            (&[7], Extractor::Zip64Entries),
+            (&[7, 8], Extractor::Zip64Entries),
+            (&[7, 8, 9], Extractor::Zip),
+        ],
+        |proofs| proofs,
+    );
 
     let not_found_in_the_message = || {
-        vec![failing(
-            detected_at(&[7, 8, 9]),
-            AdditionFailure::AdmittedCauseNotVerified {
-                debar_path: ObjectPath(vec![sha(7)]),
-                extractors: BTreeSet::from([Extractor::Zip64Entries]),
-            },
-        )]
+        vec![
+            failing(
+                only_in_debar_at(&[7], "CL_TYPE_ZIP", MAIL_TYPE),
+                AdditionFailure::NotListed,
+            ),
+            failing(
+                detected_at(&[7, 8, 9]),
+                AdditionFailure::AdmittedCauseNotVerified {
+                    debar_path: ObjectPath(vec![sha(7)]),
+                    extractors: BTreeSet::from([Extractor::Zip64Entries]),
+                },
+            ),
+        ]
     };
     assert_eq!(
         refused,
@@ -1929,10 +1935,53 @@ fn the_committed_additions_admit_the_parts_of_a_mail_message_and_what_they_hold(
     let judgement = judge(
         &KnownDifferences::default(),
         &additions(include_str!("../../debar-additions.jsonl")),
-        &proved_through(&[(&[7], Extractor::MailParts), (&[7, 8], Extractor::Zip)]),
+        &with_the_mail_part_found(proved_through(&[
+            (&[7], Extractor::MailParts),
+            (&[7, 8], Extractor::Zip),
+        ])),
         &inputs(&[1]),
         a_mail_part_holding_an_archive_and_its_member(),
     );
 
     assert!(!judgement.fails(), "{:?}", judgement.additions.failing);
+}
+
+#[test]
+fn a_mail_part_is_admitted_whatever_the_type_of_its_container_and_only_where_the_mail_extractor_finds_it()
+ {
+    let types = [
+        "CL_TYPE_MAIL",
+        "CL_TYPE_TEXT_ASCII",
+        "CL_TYPE_HTML",
+        "CL_TYPE_BINARY_DATA",
+    ];
+    for container_type in types {
+        let part = only_in_debar_at(&[7], "CL_TYPE_ZIP", container_type);
+        let beside_it = only_in_debar_at(&[8], "CL_TYPE_ZIP", container_type);
+        let judgement = judge(
+            &KnownDifferences::default(),
+            &additions(include_str!("../../debar-additions.jsonl")),
+            &with_the_mail_part_found(Proofs::default()),
+            &inputs(&[1]),
+            vec![part, beside_it.clone()],
+        );
+
+        assert_eq!(
+            judgement.additions.failing,
+            [failing(beside_it, AdditionFailure::NotListed)],
+            "{container_type}"
+        );
+        assert_eq!(judgement.additions.passing.len(), 1, "{container_type}");
+    }
+}
+
+#[test]
+fn only_a_mail_part_is_admitted_without_naming_the_type_of_its_container_and_it_never_names_one() {
+    for line in [
+        r#"{"kind":"object_only_in_debar","container_type":"CL_TYPE_MAIL","cause":"A cause","verified_cause":"mail-part"}"#,
+        r#"{"kind":"object_only_in_debar","cause":"A cause","verified_cause":"zip64-entry"}"#,
+        r#"{"kind":"object_only_in_debar","container_type":7,"cause":"A cause","verified_cause":"mail-part"}"#,
+    ] {
+        assert!(Additions::read(line.as_bytes()).is_err(), "{line}");
+    }
 }

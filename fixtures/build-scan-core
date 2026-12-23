@@ -5,7 +5,6 @@ destination="$1"
 mkdir -p "$destination"
 
 python3 -I - "$destination" <<'PYTHON'
-import base64
 import io
 import random
 import sys
@@ -90,23 +89,4 @@ write("udf-image-zip-before-its-mark.img", udf_image_with_a_zip_at(20 * KIB))
 write("udf-image-zip-ending-at-its-mark.img", udf_image_with_a_zip_at(UDF_DESCRIPTORS_AT - len(zip_holding(EICAR))))
 write("udf-image-zip-after-its-mark.img", udf_image_with_a_zip_at(64 * KIB))
 write("embedded-rar-across-chunk.bin", binary(CHUNK - 3) + RAR_MARKER + binary(4 * KIB) + GENERIC)
-
-
-def message(first_fields, content):
-    encoded = base64.encodebytes(content).decode()
-    return (f"{first_fields}From: a@sender.test\nTo: b@reader.test\nSubject: news\n"
-            "Content-Type: multipart/mixed; boundary=B\n\n"
-            "--B\nContent-Type: text/plain\n\nwords\n"
-            "--B\nContent-Type: application/octet-stream; name=a.bin\n"
-            f"Content-Transfer-Encoding: base64\n\n{encoded}--B--\n")
-
-
-OTHER_FIELDS = "".join(f"X-Field-{number}: some words of a mail program\n" for number in range(60))
-HELD = GENERIC + binary(KIB)
-write("mail-with-its-fields-near.eml", message("MIME-Version: 1.0\n", HELD).encode())
-write("mail-with-its-fields-far.eml", message("DKIM-Signature: v=1\n" + OTHER_FIELDS, HELD).encode())
-write("mail-ended-by-carriage-returns.eml",
-      message("X-Mailer: a program\n", HELD).replace("\n", "\r").encode())
-write("text-quoting-mail.txt", b"words before a message\n\n" + message("MIME-Version: 1.0\n", HELD).encode())
-write("log-of-fields.txt", b"INFO: started: 10 workers\n" * 400)
 PYTHON

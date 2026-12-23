@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use crate::comparison::left_to_the_run_on_every_input;
 use crate::difference::{DetectionClass, Difference, DifferenceKind, ObjectPath};
 use crate::proof::{
-    AddedDetection, Confirmation, ExtractedLink, Extractor, Proof, Proofs, Unconfirmed,
+    AddedDetection, Confirmation, ExtractedLink, Extractor, FoundObject, Proof, Proofs, Unconfirmed,
 };
 
 const INPUT_FIELD: &str = "input";
@@ -191,7 +191,12 @@ fn judge_additions(
             _ => verdicts.push(difference),
         }
     }
-    let objects = additions.admitted_kinds.sort(inputs_compared, objects);
+    let objects =
+        additions
+            .admitted_kinds
+            .sort_where(inputs_compared, objects, |admission, difference| {
+                admission.admits(difference, proofs)
+            });
     let mut admitted: Vec<AdmittedObject> = objects
         .covered
         .iter()
@@ -556,6 +561,14 @@ impl Additions {
     }
 
     #[must_use]
+    pub fn admit_only_what_an_extractor_finds(&self) -> bool {
+        self.admitted_kinds
+            .rules
+            .iter()
+            .any(|rule| rule.explanation.verified_cause == AdmittedCause::MailPart)
+    }
+
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.admitted_kinds.is_empty() && self.decided_detections.is_empty()
     }
@@ -571,23 +584,65 @@ fn admitted_cause(
             "an admitted kind names the cause its extractor verifies on each link, as verified_cause, not an extractor",
         ));
     }
-    if !matches!(fields.get(CONTAINER_TYPE_FIELD), Some(Value::String(_))) {
-        return Err(malformed(
-            line,
-            "an admitted kind names the type of the container its objects lie in, as container_type",
-        ));
-    }
-    match fields.remove(VERIFIED_CAUSE_FIELD) {
+    let names_the_container = match fields.get(CONTAINER_TYPE_FIELD) {
+        None => false,
+        Some(Value::String(_)) => true,
+        Some(_) => {
+            return Err(malformed(
+                line,
+                "the type of the container an admitted kind's objects lie in, container_type, is text",
+            ));
+        }
+    };
+    let cause = match fields.remove(VERIFIED_CAUSE_FIELD) {
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
                 "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
             )
-        }),
-        _ => Err(malformed(
+        })?,
+        _ => {
+            return Err(malformed(
+                line,
+                "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
+            ));
+        }
+    };
+    if cause == AdmittedCause::MailPart && names_the_container {
+        return Err(malformed(
             line,
-            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
-        )),
+            "a mail part is admitted in a container of any type, and only when the mail reader finds it there, so its line names no container_type",
+        ));
+    }
+    if cause != AdmittedCause::MailPart && !names_the_container {
+        return Err(malformed(
+            line,
+            "an admitted kind other than mail-part names the type of the container its objects lie in, as container_type",
+        ));
+    }
+    Ok(cause)
+}
+
+impl Admission {
+    fn admits(&self, difference: &Difference, proofs: &Proofs) -> bool {
+        match (self.verified_cause, &difference.kind) {
+            (AdmittedCause::MailPart, DifferenceKind::ObjectOnlyInDebar { debar_path, .. }) => {
+                proofs.finds(&FoundObject {
+                    input: difference.input,
+                    debar_path: debar_path.clone(),
+                    extractor: Extractor::MailParts,
+                })
+            }
+            (AdmittedCause::MailPart, _) => false,
+            (
+                AdmittedCause::Zip64Entry
+                | AdmittedCause::PdfAttachment
+                | AdmittedCause::UpxLzmaImage
+                | AdmittedCause::RarExtraContent
+                | AdmittedCause::RarEndingAnUnsearchedObject,
+                _,
+            ) => true,
+        }
     }
 }
 
@@ -848,6 +903,15 @@ impl<Explanation: Clone> DifferenceList<Explanation> {
         inputs_compared: &BTreeSet<Sha256>,
         differences: Vec<Difference>,
     ) -> Sorted<Explanation> {
+        self.sort_where(inputs_compared, differences, |_, _| true)
+    }
+
+    fn sort_where(
+        &self,
+        inputs_compared: &BTreeSet<Sha256>,
+        differences: Vec<Difference>,
+        holds: impl Fn(&Explanation, &Difference) -> bool,
+    ) -> Sorted<Explanation> {
         let mut unused: Vec<Option<&Listed<Explanation>>> = self
             .entries
             .iter()
@@ -877,7 +941,9 @@ impl<Explanation: Clone> DifferenceList<Explanation> {
                 .rules
                 .iter()
                 .zip(rule_used.iter_mut())
-                .find(|(rule, _)| rule.covers(&difference));
+                .find(|(rule, _)| {
+                    rule.covers(&difference) && holds(&rule.explanation, &difference)
+                });
             match rule {
                 Some((rule, used)) => {
                     *used = true;
