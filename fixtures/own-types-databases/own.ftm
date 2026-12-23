@@ -1,0 +1,7 @@
+1:*:526172211a0700:RAR archives, before a type of an operator with the same first bytes:CL_TYPE_ANY:CL_TYPE_RARSFX
+1:*:377abcaf271c:7z archives, before a type of an operator with the same first bytes:CL_TYPE_ANY:CL_TYPE_7ZSFX
+1:0,40000:4f574e54595045:A type of an operator, looked for over a range:CL_TYPE_ANY:CL_TYPE_UDF
+1:*:4f574e(2d|2d2d2d2d2d)54595045:A type of an operator, of two lengths:CL_TYPE_ANY:CL_TYPE_UDF
+1:0,60000:52617221:A type of an operator, starting where a RAR archive does:CL_TYPE_ANY:CL_TYPE_ZIPSFX
+1:0,60000:377abcaf:A type of an operator, starting where a 7z archive does:CL_TYPE_ANY:CL_TYPE_ZIPSFX
+1:0,60000:4b0304:A type of an operator, starting in a ZIP archive's mark:CL_TYPE_ANY:CL_TYPE_UDF
