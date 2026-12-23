@@ -154,7 +154,8 @@ class CompareDebar(unittest.TestCase):
 
         compared = self.compare(MATCHING="first", DATABASES="elsewhere", INPUTS_DIRECTORY="elsewhere",
                                 SAMPLE_SEED="7", BUILDER_TOOLCHAIN_IMAGE="another",
-                                DEBAR_TOOLCHAIN_IMAGE="another", CARGO_TARGET_DIR="elsewhere", DOCKER_HOST="unix:///its-own")
+                                DEBAR_TOOLCHAIN_IMAGE="another", CARGO_TARGET_DIR="elsewhere", DOCKER_HOST="unix:///its-own",
+                                CARGO_HTTP_CAINFO="certificates", SSH_AUTH_SOCK="agent")
 
         self.assertEqual(compared.returncode, 0, compared.stdout)
         first, second = ((self.seen / name).read_text().splitlines() for name in ("one-with-settings", "without"))
@@ -164,33 +165,38 @@ class CompareDebar(unittest.TestCase):
                      "DEBAR_TOOLCHAIN_IMAGE=", "CARGO_TARGET_DIR="):
             self.assertFalse(any(line.startswith(name) for line in second), name)
         self.assertIn("ADDITIONS=debar-additions.jsonl", second)
-        self.assertIn("DOCKER_HOST=unix:///its-own", second)
+        for passed_on in ("DOCKER_HOST=unix:///its-own", "CARGO_HTTP_CAINFO=certificates", "SSH_AUTH_SOCK=agent"):
+            self.assertIn(passed_on, second)
         self.assertTrue(any(line.startswith(f'DEBAR_COMMAND="{self.workspace()}/harness/debar-comparison-report" ') for line in second))
 
-    def test_a_program_an_earlier_run_built_is_gone_before_the_next_build_whatever_that_leaves(self):
-        for checkout, repository, programs in (("harness", self.harness, ["harness"]), ("debar", self.debar, ["debar", "debar-compiler"])):
+    def test_nothing_an_earlier_run_built_is_there_for_the_next_build(self):
+        for checkout, repository in (("harness", self.harness), ("debar", self.debar)):
             self.program(f"{checkout}/cargo", """#!/bin/sh
+echo "$@" > "$SEEN/arguments-$(basename "$PWD")"
 env > "$SEEN/environment-$(basename "$PWD")"
-[ -e "$SEEN/built" ] || { mkdir -p target/release; touch %s; }
-""" % " ".join(f"target/release/{program}" for program in programs))
+ls -A target >> "$SEEN/found"
+mkdir -p target/release/deps target/.hidden; touch target/release/program target/release/deps/program
+""")
             self.program(f"{checkout}/in-toolchain", '#!/bin/sh\ncd "$(dirname "$0")" && PATH="$PWD:$PATH" "$@"\n')
             (repository / ".gitignore").write_text("target/\n")
             self.commit(repository)
-        self.program("harness/comparison-job", """#!/bin/sh
-ls debar/target/release harness/target/release | grep -E '^(debar|harness)' > "$SEEN/programs"
-: > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 0 new"
-""")
 
-        self.assertEqual(self.compare(CARGO_TARGET_DIR="elsewhere", DEBAR_TOOLCHAIN_IMAGE="another").returncode, 0)
-        self.assertEqual(len((self.seen / "programs").read_text().split()), 5)
-        for checkout in ("harness", "debar"):
+        elsewhere = self.scratch / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "program").touch()
+        for linked in (False, True, False):
+            if linked:
+                shutil.rmtree(self.workspace() / "debar/target")
+                (self.workspace() / "debar/target").symlink_to(elsewhere)
+            self.assertEqual(self.compare(CARGO_TARGET_DIR="elsewhere", DEBAR_TOOLCHAIN_IMAGE="another").returncode, 0)
+
+        self.assertEqual((self.seen / "found").read_text(), "")
+        self.assertTrue((self.workspace() / "harness/target/release/program").exists())
+        for checkout, arguments in (("harness", "--workspace"), ("debar", "--bin debar --bin debar-compiler")):
             environment = (self.seen / f"environment-{checkout}").read_text()
             self.assertNotIn("CARGO_TARGET_DIR", environment)
             self.assertNotIn("DEBAR_TOOLCHAIN_IMAGE", environment)
-
-        (self.seen / "built").touch()
-        self.compare()
-        self.assertEqual((self.seen / "programs").read_text().split(), ["debar/target/release:", "harness/target/release:"])
+            self.assertEqual((self.seen / f"arguments-{checkout}").read_text().strip(), f"build --release --locked {arguments}")
 
     def test_everything_a_run_uses_comes_from_its_copy_of_the_harness(self):
         for name in ("fetch-crates", "check-debar-limit-names", "in-toolchain"):
@@ -360,23 +366,42 @@ echo lost > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 1 new
                 (self.seen / "go-on").touch()
                 self.wait_for(lambda: "is running in" not in self.compare().stderr)
 
-    def test_a_debar_checkout_that_was_changed_is_not_compared(self):
+    def test_the_debar_that_is_compared_is_the_commit_whatever_became_of_the_checkout_an_earlier_run_left(self):
+        self.program("harness/comparison-job", """#!/bin/sh
+git -C debar rev-parse HEAD > "$SEEN/commit"
+git -C debar status --porcelain --ignored --untracked-files=all > "$SEEN/status"
+cat debar/in-toolchain > "$SEEN/in-toolchain"
+: > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 0 new"
+""")
         self.assertEqual(self.compare().returncode, 0)
-        (self.workspace() / "debar/in-toolchain").write_text("#!/bin/sh\necho changed\n")
+        clean = (self.seen / "status").read_text()
+        checkout = self.workspace() / "debar"
+        (checkout / "in-toolchain").write_text("#!/bin/sh\nexit 0\n")
+        (checkout / "left").write_text("behind")
+        git(checkout, "commit", "--quiet", "--all", "--message", "Another")
 
-        compared = self.compare()
-
-        self.assertEqual(compared.returncode, 2)
-        self.assertIn("is not a clean checkout", compared.stderr)
-
-    def test_a_debar_checkout_of_another_commit_is_not_compared(self):
         self.assertEqual(self.compare().returncode, 0)
-        git(self.workspace() / "debar", "commit", "--quiet", "--allow-empty", "--message", "Another")
 
-        compared = self.compare()
+        self.assertEqual((self.seen / "commit").read_text().strip(), git(self.debar, "rev-parse", "HEAD"))
+        self.assertEqual((self.seen / "in-toolchain").read_text(), (self.debar / "in-toolchain").read_text())
+        self.assertEqual((self.seen / "status").read_text(), clean)
 
-        self.assertEqual(compared.returncode, 2)
-        self.assertIn("is not a clean checkout", compared.stderr)
+    def test_the_caller_s_settings_of_git_reach_the_network_and_change_no_file(self):
+        (self.scratch / "attributes").write_text("* filter=change\n")
+        self.program("change", "#!/bin/sh\nsed s/sh/bash/\n")
+        settings = {"core.autocrlf": "true", "core.attributesFile": str(self.scratch / "attributes"),
+                    "filter.change.smudge": str(self.scratch / "change"),
+                    f"url.{self.scratch}/.insteadOf": "https://debar.example/"}
+        given = {"GIT_CONFIG_COUNT": str(len(settings))}
+        for number, (name, value) in enumerate(settings.items()):
+            given |= {f"GIT_CONFIG_KEY_{number}": name, f"GIT_CONFIG_VALUE_{number}": value}
+
+        compared = self.compare("--debar-repository", "https://debar.example/debar", **given)
+
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+        for copy, original in (("debar/in-toolchain", self.debar / "in-toolchain"), ("harness/in-toolchain", self.harness / "in-toolchain")):
+            self.assertEqual((self.workspace() / copy).read_bytes(), original.read_bytes())
+        self.assertNotIn("changes not committed", compared.stdout)
 
     def test_what_a_comparison_made_is_kept_only_when_it_did_not_pass(self):
         self.program("harness/comparison-job", """#!/bin/sh

@@ -38,6 +38,10 @@ GIT_PLACES = {
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX",
 }
+GIT = [
+    "git", "-c", "core.autocrlf=false", "-c", "core.attributesFile=/dev/null", "-c", "core.hooksPath=/dev/null",
+    "-c", "init.templateDir=",
+]
 ADDITIONS = "debar-additions.jsonl"
 FAILURE_LINES_SHOWN = 40
 RESULT = "result.txt"
@@ -124,14 +128,13 @@ def chosen(comparisons, names):
     return [comparison for comparison in comparisons if comparison["name"] in names]
 
 
-def build(programs, choice):
-    return ["./in-toolchain", "sh", "-c", 'rm -f $1 && shift && exec "$@"', "build",
-            " ".join(f"target/release/{program}" for program in programs),
+def build(*choice):
+    return ["./in-toolchain", "sh", "-c", 'find target -mindepth 1 -delete && exec "$@"', "build",
             "cargo", "build", "--release", "--locked", *choice]
 
 
-DEBAR_BUILD = build(["debar", "debar-compiler"], ["--bin", "debar", "--bin", "debar-compiler"])
-HARNESS_BUILD = build(["harness"], ["--workspace"])
+DEBAR_BUILD = build("--bin", "debar", "--bin", "debar-compiler")
+HARNESS_BUILD = build("--workspace")
 
 
 def environment_of_a_program():
@@ -140,7 +143,7 @@ def environment_of_a_program():
 
 def git(directory, *arguments, **environment):
     caller = {name: value for name, value in os.environ.items() if name not in GIT_PLACES}
-    return output_of(["git", *arguments], directory, {**caller, **environment})
+    return output_of([*GIT, *arguments], directory, {**caller, **environment})
 
 
 def output_of(command, directory, environment):
@@ -174,11 +177,9 @@ def open_workspace(repository, reference, directory):
         except BlockingIOError as error:
             raise CannotCompare(f"another comparison of {commit} is running in {workspace.directory}") from error
         clear_what_an_earlier_run_left(workspace)
-        if not workspace.debar.exists():
-            fetched.rename(workspace.debar)
-        elif (git(workspace.debar, "rev-parse", "HEAD") != commit
-              or git(workspace.debar, "status", "--porcelain")):
-            raise CannotCompare(f"{workspace.debar} is not a clean checkout of {commit}; remove {workspace.directory}")
+        clear_all_but_the_target_directory(workspace.debar)
+        for entry in fetched.iterdir():
+            entry.rename(workspace.debar / entry.name)
         return workspace
     finally:
         shutil.rmtree(fetched, ignore_errors=True)
@@ -191,9 +192,16 @@ def clear_what_an_earlier_run_left(workspace):
             shutil.rmtree(workspace.directory / name)
 
 
+def clear_all_but_the_target_directory(checkout):
+    checkout.mkdir(exist_ok=True)
+    target = checkout / "target"
+    if target.is_symlink():
+        target.unlink()
+    keep_only(checkout, target)
+
+
 def copy_harness(workspace):
-    workspace.harness.mkdir(exist_ok=True)
-    keep_only(workspace.harness, workspace.harness / "target")
+    clear_all_but_the_target_directory(workspace.harness)
     index = str(workspace.directory / "harness-index")
     archive = workspace.directory / "harness.tar"
     try:
@@ -201,7 +209,7 @@ def copy_harness(workspace):
         git(HARNESS, "read-tree", commit, GIT_INDEX_FILE=index)
         git(HARNESS, "add", "--all", GIT_INDEX_FILE=index)
         copied = git(HARNESS, "write-tree", GIT_INDEX_FILE=index)
-        git(HARNESS, "-c", "core.autocrlf=false", "archive", "--format=tar", f"--output={archive}", copied)
+        git(HARNESS, "archive", "--format=tar", f"--output={archive}", copied)
         output_of(["tar", "--extract", f"--file={archive}"], workspace.harness, environment_of_a_program())
     finally:
         archive.unlink(missing_ok=True)
