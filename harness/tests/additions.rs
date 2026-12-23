@@ -1690,6 +1690,34 @@ fn a_rar_archive_found_only_by_the_extractor_that_requires_its_end_block_to_end_
     );
 }
 
+#[test]
+fn the_committed_additions_admit_the_parts_of_a_message_typed_as_text_and_as_nothing_else() {
+    let committed =
+        Additions::read(include_str!("../../debar-additions.jsonl").as_bytes()).unwrap();
+    let admitted = [
+        only_in_debar_at(&[7], "CL_TYPE_MSEXE", "CL_TYPE_TEXT_ASCII"),
+        only_in_debar_at(&[8], "CL_TYPE_TEXT_ASCII", "CL_TYPE_TEXT_UTF8"),
+    ];
+    let not_listed = [
+        only_in_debar_at(&[10], "CL_TYPE_MSEXE", "CL_TYPE_BINARY_DATA"),
+        only_in_debar_at(&[11], "CL_TYPE_MSEXE", "CL_TYPE_HTML"),
+    ];
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &committed,
+        &Proofs::default(),
+        &inputs(&[1]),
+        admitted.iter().chain(&not_listed).cloned().collect(),
+    );
+
+    assert_eq!(
+        judgement.additions.failing,
+        not_listed.map(|difference| failing(difference, AdditionFailure::NotListed))
+    );
+    assert_eq!(judgement.additions.passing.len(), admitted.len());
+}
+
 const MAIL_TYPE: &str = "CL_TYPE_MAIL";
 
 fn mail_part_admission() -> &'static str {
