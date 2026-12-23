@@ -19,8 +19,6 @@ import traceback
 HARNESS = pathlib.Path(__file__).resolve().parent
 COMPARISONS = "debar-comparisons.jsonl"
 DEBAR_REPOSITORY = "https://github.com/debar-security/debar.git"
-DEBAR_BUILD = ["./in-toolchain", "cargo", "build", "--release", "--locked", "--bin", "debar", "--bin", "debar-compiler"]
-HARNESS_BUILD = ["./in-toolchain", "cargo", "build", "--release", "--locked", "--workspace"]
 DEBAR_OPTIONS = "debar-options"
 PROCESSORS = "processors"
 EVERY_PROCESSOR = "all"
@@ -30,8 +28,11 @@ SETTINGS_OF_THE_JOB = {
     "known-differences", "built-target", "boundary-sample", "extended-sample", "logical-sample",
     "matching", "fixture-sets", "databases", "expectations", "scan-options",
 }
-SETTINGS_ONLY_THE_CALLER_COULD_GIVE = {
-    "inputs-directory", "additions", "at-once", "sample-seed", "sample-target", "builder-toolchain-image",
+TAKEN_FROM_THE_CALLER = {
+    "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "XDG_RUNTIME_DIR", "SSH_AUTH_SOCK", "CI",
+    "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "DOCKER_API_VERSION",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    "CARGO_HTTP_CAINFO", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE",
 }
 GIT_PLACES = {
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
@@ -123,9 +124,27 @@ def chosen(comparisons, names):
     return [comparison for comparison in comparisons if comparison["name"] in names]
 
 
-def output_of(command, directory, **environment):
+def build(programs, choice):
+    return ["./in-toolchain", "sh", "-c", 'rm -f $1 && shift && exec "$@"', "build",
+            " ".join(f"target/release/{program}" for program in programs),
+            "cargo", "build", "--release", "--locked", *choice]
+
+
+DEBAR_BUILD = build(["debar", "debar-compiler"], ["--bin", "debar", "--bin", "debar-compiler"])
+HARNESS_BUILD = build(["harness"], ["--workspace"])
+
+
+def environment_of_a_program():
+    return {name: value for name, value in os.environ.items() if name in TAKEN_FROM_THE_CALLER}
+
+
+def git(directory, *arguments, **environment):
     caller = {name: value for name, value in os.environ.items() if name not in GIT_PLACES}
-    finished = subprocess.run(command, cwd=directory, env={**caller, **environment}, capture_output=True, text=True, check=False)
+    return output_of(["git", *arguments], directory, {**caller, **environment})
+
+
+def output_of(command, directory, environment):
+    finished = subprocess.run(command, cwd=directory, env=environment, capture_output=True, text=True, check=False)
     if finished.returncode != 0:
         raise CannotCompare(f"{' '.join(map(str, command))} failed with {finished.returncode}:\n{finished.stderr.strip()}")
     return finished.stdout.strip()
@@ -143,10 +162,10 @@ def open_workspace(repository, reference, directory):
     shutil.rmtree(fetched, ignore_errors=True)
     fetched.mkdir(parents=True)
     try:
-        output_of(["git", "init", "--quiet"], fetched)
-        output_of(["git", "fetch", "--quiet", "--depth", "1", "--", repository, reference], fetched)
-        commit = output_of(["git", "rev-parse", "--verify", "FETCH_HEAD^{commit}"], fetched)
-        output_of(["git", "checkout", "--quiet", "--detach", commit], fetched)
+        git(fetched, "init", "--quiet")
+        git(fetched, "fetch", "--quiet", "--depth", "1", "--", repository, reference)
+        commit = git(fetched, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+        git(fetched, "checkout", "--quiet", "--detach", commit)
         (directory / commit).mkdir(exist_ok=True)
         lock = open(directory / commit / "comparing.lock", "w")
         workspace = Workspace(directory / commit, commit, lock)
@@ -157,8 +176,8 @@ def open_workspace(repository, reference, directory):
         clear_what_an_earlier_run_left(workspace)
         if not workspace.debar.exists():
             fetched.rename(workspace.debar)
-        elif (output_of(["git", "rev-parse", "HEAD"], workspace.debar) != commit
-              or output_of(["git", "status", "--porcelain"], workspace.debar)):
+        elif (git(workspace.debar, "rev-parse", "HEAD") != commit
+              or git(workspace.debar, "status", "--porcelain")):
             raise CannotCompare(f"{workspace.debar} is not a clean checkout of {commit}; remove {workspace.directory}")
         return workspace
     finally:
@@ -178,22 +197,23 @@ def copy_harness(workspace):
     index = str(workspace.directory / "harness-index")
     archive = workspace.directory / "harness.tar"
     try:
-        commit = output_of(["git", "rev-parse", "HEAD"], HARNESS)
-        output_of(["git", "read-tree", commit], HARNESS, GIT_INDEX_FILE=index)
-        output_of(["git", "add", "--all"], HARNESS, GIT_INDEX_FILE=index)
-        copied = output_of(["git", "write-tree"], HARNESS, GIT_INDEX_FILE=index)
-        output_of(["git", "archive", "--format=tar", f"--output={archive}", copied], HARNESS)
-        output_of(["tar", "--extract", f"--file={archive}"], workspace.harness)
+        commit = git(HARNESS, "rev-parse", "HEAD")
+        git(HARNESS, "read-tree", commit, GIT_INDEX_FILE=index)
+        git(HARNESS, "add", "--all", GIT_INDEX_FILE=index)
+        copied = git(HARNESS, "write-tree", GIT_INDEX_FILE=index)
+        git(HARNESS, "-c", "core.autocrlf=false", "archive", "--format=tar", f"--output={archive}", copied)
+        output_of(["tar", "--extract", f"--file={archive}"], workspace.harness, environment_of_a_program())
     finally:
         archive.unlink(missing_ok=True)
         pathlib.Path(index).unlink(missing_ok=True)
-    changed = copied != output_of(["git", "rev-parse", f"{commit}^{{tree}}"], HARNESS)
+    changed = copied != git(HARNESS, "rev-parse", f"{commit}^{{tree}}")
     workspace.harness_name = commit + (" with changes not committed" if changed else "")
 
 
 def run_logged(workspace, command, directory, log_path):
     with open(log_path, "ab") as log:
         return subprocess.run(command, cwd=directory, stdin=subprocess.DEVNULL, stdout=log, stderr=log, check=False,
+                              env=environment_of_a_program(),
                               pass_fds=[workspace.lock.fileno()]).returncode
 
 
@@ -207,7 +227,8 @@ def prepare_checkout(workspace, checkout, build, log_path):
 
 
 def prepare(workspace):
-    output_of([str(workspace.harness / "check-debar-limit-names"), str(workspace.debar)], workspace.directory)
+    output_of([str(workspace.harness / "check-debar-limit-names"), str(workspace.debar)], workspace.directory,
+              environment_of_a_program())
     with concurrent.futures.ThreadPoolExecutor() as builds:
         failures = list(builds.map(prepare_checkout, [workspace, workspace], [workspace.debar, workspace.harness],
                                    [DEBAR_BUILD, HARNESS_BUILD],
@@ -221,8 +242,7 @@ def last_lines(path):
 
 
 def environment_of(comparison, directory, workspace, at_once):
-    environment = {name: value for name, value in os.environ.items()
-                   if name.lower().replace("_", "-") not in SETTINGS_OF_THE_JOB | SETTINGS_ONLY_THE_CALLER_COULD_GIVE}
+    environment = environment_of_a_program()
     for setting in SETTINGS_OF_THE_JOB & comparison.keys():
         environment[setting.upper().replace("-", "_")] = comparison[setting]
     environment["ADDITIONS"] = ADDITIONS
@@ -333,10 +353,10 @@ def write_result(workspace, results, in_all, seconds):
         f" {count[Outcome.DIFFERENT]} failed, {count[Outcome.NOT_COMPARED]} not compared.",
     ]
     text = "\n".join(lines)
+    print("\n" + text, flush=True)
     unfinished = workspace.directory / f"{RESULT}.unfinished"
     unfinished.write_text(text + "\n")
     unfinished.rename(workspace.directory / RESULT)
-    print("\n" + text, flush=True)
     return {Outcome.PASSED: PASSED_STATUS, Outcome.DIFFERENT: DIFFERENT_STATUS,
             Outcome.NOT_COMPARED: NOT_COMPARED_STATUS}[verdict]
 
