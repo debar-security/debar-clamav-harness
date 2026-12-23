@@ -78,6 +78,13 @@ for encoding, written in ENCODINGS.items():
 broken = MARK.encode("utf-16-be") + "ab".encode("utf-16-be") + b"\xd8\x00\x00a"
 write("utf-16-be-marked-after-a-lone-surrogate", broken + PAGE.encode("utf-16-be"))
 
+TRUSTED = "<html><BODY>Alpha <B>Beta</B> of a trusted product</BODY></html>"
+for encoding, written in ENCODINGS.items():
+    write(f"{encoding}-trusted-in-one-byte-form", written(TRUSTED))
+    write(f"{encoding}-trusted-in-one-byte-form-in-a-zip", zip_holding(written(TRUSTED)))
+write("single-bytes-trusted", TRUSTED.encode())
+write("single-bytes-with-a-trusted-view", TRUSTED.replace("product", "view").encode())
+
 for name, argument in (
     ("other-quote", "href=\"one'two\""),
     ("other-quote-in-single-quotes", "href='one\"two'"),
