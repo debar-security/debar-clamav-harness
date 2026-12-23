@@ -177,7 +177,10 @@ env > "$SEEN/environment-$(basename "$PWD")"
 ls -A target >> "$SEEN/found"
 mkdir -p target/release/deps target/.hidden; touch target/release/program target/release/deps/program
 """)
-            self.program(f"{checkout}/in-toolchain", '#!/bin/sh\ncd "$(dirname "$0")" && PATH="$PWD:$PATH" "$@"\n')
+            self.program(f"{checkout}/in-toolchain", """#!/bin/sh
+cd "$(dirname "$0")" && ls -A target > "$SEEN/left-to-the-container-in-$(basename "$PWD")"
+PATH="$PWD:$PATH" "$@"
+""")
             (repository / ".gitignore").write_text("target/\n")
             self.commit(repository)
 
@@ -188,15 +191,51 @@ mkdir -p target/release/deps target/.hidden; touch target/release/program target
             if linked:
                 shutil.rmtree(self.workspace() / "debar/target")
                 (self.workspace() / "debar/target").symlink_to(elsewhere)
-            self.assertEqual(self.compare(CARGO_TARGET_DIR="elsewhere", DEBAR_TOOLCHAIN_IMAGE="another").returncode, 0)
+            self.assertEqual(self.compare(CARGO_TARGET_DIR="elsewhere", DEBAR_TOOLCHAIN_IMAGE="another", CI="").returncode, 0)
 
         self.assertEqual((self.seen / "found").read_text(), "")
         self.assertTrue((self.workspace() / "harness/target/release/program").exists())
+        self.assertEqual((self.seen / "left-to-the-container-in-harness").read_text(), ".hidden\nrelease\n")
+        self.assertTrue((elsewhere / "program").exists())
         for checkout, arguments in (("harness", "--workspace"), ("debar", "--bin debar --bin debar-compiler")):
             environment = (self.seen / f"environment-{checkout}").read_text()
             self.assertNotIn("CARGO_TARGET_DIR", environment)
             self.assertNotIn("DEBAR_TOOLCHAIN_IMAGE", environment)
+            self.assertIn("CI=true", environment.splitlines())
             self.assertEqual((self.seen / f"arguments-{checkout}").read_text().strip(), f"build --release --locked {arguments}")
+
+    def test_a_build_directory_that_cannot_be_emptied_is_not_built_in(self):
+        self.program("harness/find", "#!/bin/sh\nexit 1\n")
+        self.program("harness/cargo", '#!/bin/sh\ntouch "$SEEN/built"\n')
+        self.program("harness/in-toolchain", '#!/bin/sh\ncd "$(dirname "$0")" && PATH="$PWD:$PATH" "$@"\n')
+
+        self.assertEqual(self.compare().returncode, 2)
+        self.assertEqual(list(self.seen.iterdir()), [])
+
+    def test_a_link_in_the_place_of_what_a_run_makes_is_replaced_and_what_it_names_is_kept(self):
+        self.assertEqual(self.compare().returncode, 0)
+        elsewhere = self.scratch / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "a-person-s-file").touch()
+        for name in ("debar", "harness", "comparisons", "debar-images"):
+            place = self.workspace() / name
+            if place.exists():
+                shutil.rmtree(place)
+            place.symlink_to(elsewhere)
+
+        compared = self.compare()
+
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+        self.assertEqual([entry.name for entry in elsewhere.iterdir()], ["a-person-s-file"])
+
+    def test_what_a_killed_run_left_does_not_stop_the_next(self):
+        self.assertEqual(self.compare().returncode, 0)
+        for name in ("harness-index", "harness-index.lock", "harness.tar", "result.txt.unfinished"):
+            (self.workspace() / name).write_text("half")
+
+        compared = self.compare()
+
+        self.assertEqual(compared.returncode, 0, compared.stderr)
 
     def test_everything_a_run_uses_comes_from_its_copy_of_the_harness(self):
         for name in ("fetch-crates", "check-debar-limit-names", "in-toolchain"):
@@ -389,7 +428,12 @@ cat debar/in-toolchain > "$SEEN/in-toolchain"
     def test_the_caller_s_settings_of_git_reach_the_network_and_change_no_file(self):
         (self.scratch / "attributes").write_text("* filter=change\n")
         self.program("change", "#!/bin/sh\nsed s/sh/bash/\n")
-        settings = {"core.autocrlf": "true", "core.attributesFile": str(self.scratch / "attributes"),
+        (self.scratch / "template/info").mkdir(parents=True)
+        (self.scratch / "template/info/attributes").write_text("* filter=change\n")
+        (self.scratch / "hooks").mkdir()
+        self.program("hooks/post-checkout", "#!/bin/sh\nrm in-toolchain\n")
+        settings = {"core.autocrlf": "true", "core.hooksPath": str(self.scratch / "hooks"),
+                    "init.templateDir": str(self.scratch / "template"), "core.attributesFile": str(self.scratch / "attributes"),
                     "filter.change.smudge": str(self.scratch / "change"),
                     f"url.{self.scratch}/.insteadOf": "https://debar.example/"}
         given = {"GIT_CONFIG_COUNT": str(len(settings))}

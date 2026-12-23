@@ -29,11 +29,12 @@ SETTINGS_OF_THE_JOB = {
     "matching", "fixture-sets", "databases", "expectations", "scan-options",
 }
 TAKEN_FROM_THE_CALLER = {
-    "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "XDG_RUNTIME_DIR", "SSH_AUTH_SOCK", "CI",
+    "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "XDG_RUNTIME_DIR", "SSH_AUTH_SOCK",
     "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "DOCKER_API_VERSION",
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
     "CARGO_HTTP_CAINFO", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE",
 }
+BUILDS_WITHOUT_A_COMPILER_CACHE = {"CI": "true"}
 GIT_PLACES = {
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX",
@@ -138,7 +139,8 @@ HARNESS_BUILD = build("--workspace")
 
 
 def environment_of_a_program():
-    return {name: value for name, value in os.environ.items() if name in TAKEN_FROM_THE_CALLER}
+    taken = {name: value for name, value in os.environ.items() if name in TAKEN_FROM_THE_CALLER}
+    return taken | BUILDS_WITHOUT_A_COMPILER_CACHE
 
 
 def git(directory, *arguments, **environment):
@@ -170,13 +172,14 @@ def open_workspace(repository, reference, directory):
         commit = git(fetched, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
         git(fetched, "checkout", "--quiet", "--detach", commit)
         (directory / commit).mkdir(exist_ok=True)
-        lock = open(directory / commit / "comparing.lock", "w")
+        lock_path = directory / commit / "comparing.lock"
+        lock = open(lock_path, "w")
         workspace = Workspace(directory / commit, commit, lock)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise CannotCompare(f"another comparison of {commit} is running in {workspace.directory}") from error
-        clear_what_an_earlier_run_left(workspace)
+        keep_only(workspace.directory, lock_path, workspace.debar, workspace.harness)
         clear_all_but_the_target_directory(workspace.debar)
         for entry in fetched.iterdir():
             entry.rename(workspace.debar / entry.name)
@@ -185,18 +188,12 @@ def open_workspace(repository, reference, directory):
         shutil.rmtree(fetched, ignore_errors=True)
 
 
-def clear_what_an_earlier_run_left(workspace):
-    (workspace.directory / RESULT).unlink(missing_ok=True)
-    for name in ("comparisons", "debar-images"):
-        if (workspace.directory / name).exists():
-            shutil.rmtree(workspace.directory / name)
-
-
 def clear_all_but_the_target_directory(checkout):
-    checkout.mkdir(exist_ok=True)
     target = checkout / "target"
-    if target.is_symlink():
-        target.unlink()
+    for directory in (checkout, target):
+        if directory.is_symlink():
+            directory.unlink()
+    checkout.mkdir(exist_ok=True)
     keep_only(checkout, target)
 
 
@@ -226,7 +223,6 @@ def run_logged(workspace, command, directory, log_path):
 
 
 def prepare_checkout(workspace, checkout, build, log_path):
-    log_path.unlink(missing_ok=True)
     (checkout / "target").mkdir(exist_ok=True)
     for command in ([str(workspace.harness / "fetch-crates"), str(checkout)], build):
         if run_logged(workspace, command, checkout, log_path) != 0:
@@ -296,9 +292,9 @@ def compare(comparison, workspace, at_once):
     return Result(comparison["name"], outcome, seconds, summary, shown)
 
 
-def keep_only(directory, kept):
+def keep_only(directory, *kept):
     for entry in directory.iterdir():
-        if entry == kept:
+        if entry in kept:
             continue
         if entry.is_dir() and not entry.is_symlink():
             shutil.rmtree(entry)
