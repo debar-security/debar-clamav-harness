@@ -82,13 +82,15 @@ on:
           parts the reference leaves out, and two that hold none), rar (stored RAR 1.5-4 and RAR 5
           archives: names, comments, encryption, compression, damage and a lone first volume),
           rar-carriers (a RAR 1.5-4 or RAR 5 archive ending a ZIP, gzip, tar, old CPIO, Office Open
-          XML, Hangul or TNEF object, and the look-alikes that no archive ends) and
+          XML, Hangul or TNEF object, and the look-alikes that no archive ends),
           packed-executables (32-bit Windows executables packed by UPX, and the reference's own
           samples of each packer it unpacks, decoded from its pinned source), own-types (archives
           before, beside and after the marks of an operator's own file types, to scan with the
-          databases fixtures/own-types-databases) and mail-links (messages with links for each
+          databases fixtures/own-types-databases), mail-links (messages with links for each
           kind of line in the lists of monitored and allowed addresses, and others no line
-          reports, to scan with the databases fixtures/mail-links-databases).
+          reports, to scan with the databases fixtures/mail-links-databases) and zip-damage (ZIP and
+          Office Open XML archives with a member whose compressed data is damaged part way, and
+          the look-alikes the reference scans or that hold nothing to scan).
         required: false
         type: string
         default: basic
@@ -174,7 +176,7 @@ jobs:
           for set in $FIXTURE_SETS; do
             case "$set" in
               basic) harness/fixtures/build fixtures ;;
-              scan-core | containers | cpio | ole2 | ole2-parts | rar | rar-carriers | packed-executables | own-types | mail-links) "harness/fixtures/build-$set" fixtures ;;
+              scan-core | containers | cpio | ole2 | ole2-parts | rar | rar-carriers | packed-executables | own-types | mail-links | zip-damage) "harness/fixtures/build-$set" fixtures ;;
               *) echo "unknown fixture set $set" >&2; exit 2 ;;
             esac
           done
