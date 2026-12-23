@@ -61,7 +61,7 @@ fn print_differences(
     print_section(
         output,
         names,
-        "New differences. Each fails the run: fix Debar, or add its line to the known differences once the difference is accepted.",
+        "New differences. Each fails the run: fix Debar, or add its line to the known differences once the difference is accepted; a verdict that names no detection of its class can only be fixed.",
         &judgement.new,
     )?;
     print_section(output, names, "Known differences.", &judgement.known)?;
@@ -71,16 +71,6 @@ fn print_differences(
         "Known differences that no longer occur. Remove their lines from the known differences.",
         &judgement.no_longer_occurring,
     )?;
-    if !judgement.rules_not_used.is_empty() {
-        writeln!(
-            output,
-            "Known-difference rules that covered nothing in this run. Remove them once no input needs them."
-        )?;
-        for rule in &judgement.rules_not_used {
-            writeln!(output, "    {rule}")?;
-        }
-        writeln!(output)?;
-    }
     print_limits_not_judged(outcome, output)?;
     print_additions(output, names, &judgement.additions)?;
     if let Some(built) = &outcome.built_inputs {
