@@ -3,9 +3,11 @@ import json
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HARNESS = pathlib.Path(__file__).resolve().parent.parent
@@ -141,6 +143,23 @@ class CompareDebar(unittest.TestCase):
 
         self.assertEqual(self.compare("--processors", "1").returncode, 0)
         self.assertEqual([self.scans_at_once(name) for name in ("large", "small")], ["AT_ONCE=1", "AT_ONCE=1"])
+
+    def test_an_interrupted_command_starts_no_further_comparison(self):
+        self.program("harness/comparison-job", """#!/bin/sh
+touch "$SEEN/$(basename "$COMPARISON_DIRECTORY")"
+sleep 1
+""")
+        self.comparisons(*({"name": f"comparison {number}", "known-differences": "passes"} for number in range(20)))
+        running = subprocess.Popen([sys.executable, "-I", str(self.harness / "compare-debar"), "--processors", "2",
+                                    "--debar-repository", str(self.debar)], env={**os.environ, "SEEN": str(self.seen)},
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        while not list(self.seen.iterdir()):
+            time.sleep(0.05)
+
+        running.send_signal(signal.SIGINT)
+
+        self.assertNotEqual(running.wait(timeout=10), 0)
+        self.assertLess(len(list(self.seen.iterdir())), 6)
 
     def test_only_the_comparisons_asked_for_run_and_the_result_says_how_many_there_are(self):
         self.comparisons({"name": "the fixtures", "known-differences": "passes"},

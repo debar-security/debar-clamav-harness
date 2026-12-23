@@ -232,11 +232,16 @@ def compare_all(comparisons, workspace, processors, show_output):
                 print(f"[{len(results)}/{len(comparisons)}] {result.outcome.value} in {result.seconds:.0f} s: {result.name}", flush=True)
 
     with concurrent.futures.ThreadPoolExecutor(processors) as workers:
-        beside = [workers.submit(compare_each, others, 1)] if processors > 1 and len(comparisons) > 1 else []
-        compare_each(large, left_by_the_others)
-        alone = processors if len(others) == len(comparisons) == 1 else 1
-        for finished in beside + [workers.submit(compare_each, others, alone) for _ in range(processors - len(beside))]:
-            finished.result()
+        try:
+            beside = [workers.submit(compare_each, others, 1)] if processors > 1 and len(comparisons) > 1 else []
+            compare_each(large, left_by_the_others)
+            alone = processors if len(others) == len(comparisons) == 1 else 1
+            for finished in beside + [workers.submit(compare_each, others, alone) for _ in range(processors - len(beside))]:
+                finished.result()
+        except BaseException:
+            large.clear()
+            others.clear()
+            raise
     return [results[comparison["name"]] for comparison in comparisons]
 
 
