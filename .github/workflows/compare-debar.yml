@@ -236,6 +236,24 @@ jobs:
             known-differences: debar-known-differences-szdd.jsonl
             fixture-sets: szdd-content
             expectations: debar-refused-szdd-content-in-a-normal-scan.jsonl debar-refused-szdd-content.jsonl
+          - name: the OneNote sections
+            known-differences: debar-known-differences-onenote.jsonl
+            fixture-sets: onenote
+            expectations: debar-refused-onenote.jsonl
+          - name: the OneNote sections, without every match
+            known-differences: debar-known-differences-onenote.jsonl
+            fixture-sets: onenote
+            expectations: debar-refused-onenote.jsonl
+            matching: first
+          - name: what OneNote sections hold beside the files the reference scans, with the extra content no comparison has proved yet
+            known-differences: debar-known-differences-onenote.jsonl
+            fixture-sets: onenote-content
+            debar-options: --unproved-extra-content
+            expectations: debar-expected-onenote-content.jsonl debar-refused-onenote-content.jsonl
+          - name: what OneNote sections hold beside the files the reference scans, in a normal scan
+            known-differences: debar-known-differences-onenote.jsonl
+            fixture-sets: onenote-content
+            expectations: debar-refused-onenote-content-in-a-normal-scan.jsonl debar-refused-onenote-content.jsonl
           - name: the packed Windows executables
             known-differences: debar-known-differences-packed-executables.jsonl
             fixture-sets: packed-executables

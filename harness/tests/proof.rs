@@ -2408,13 +2408,16 @@ const HELP_FILE: &[u8] = b"ITSF a help file with a stretch no listed page covers
 const HELP_FILE_STRETCH: &[u8] = b"a stretch no listed page covers";
 const SZDD_FILE: &[u8] = b"SZDD a file that keeps a letter of its name";
 const SZDD_CONTENT: &[u8] = b"what the file that keeps a letter holds";
-const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 2] = [
+const ONENOTE_SECTION: &[u8] = b"\xe4\x52\x5c\x7b a section with a picture";
+const ONENOTE_PICTURE: &[u8] = b"the picture of the section";
+const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 3] = [
     (Extractor::HelpFileParts, HELP_FILE, HELP_FILE_STRETCH),
     (Extractor::SzddContent, SZDD_FILE, SZDD_CONTENT),
+    (Extractor::OneNoteContent, ONENOTE_SECTION, ONENOTE_PICTURE),
 ];
 
 #[test]
-fn what_only_debar_reads_of_a_help_file_or_an_szdd_file_is_proved_by_its_extractor_and_a_scan_alone()
+fn what_only_debar_reads_of_a_help_file_an_szdd_file_or_a_onenote_section_is_proved_by_its_extractor_and_a_scan_alone()
  {
     for (extractor, file, content) in CONTENT_ONLY_DEBAR_READS {
         let scratch = Scratch::new(&format!("{}-proved", extractor.name()));
@@ -2441,7 +2444,7 @@ fn what_only_debar_reads_of_a_help_file_or_an_szdd_file_is_proved_by_its_extract
 }
 
 #[test]
-fn a_detection_debar_invents_in_a_help_file_or_an_szdd_file_is_never_proved() {
+fn a_detection_debar_invents_in_a_help_file_an_szdd_file_or_a_onenote_section_is_never_proved() {
     for (extractor, file, content) in CONTENT_ONLY_DEBAR_READS {
         let reference = || {
             ReferenceStandIn::default()
@@ -2480,8 +2483,8 @@ fn a_detection_debar_invents_in_a_help_file_or_an_szdd_file_is_never_proved() {
 }
 
 #[test]
-fn what_the_reference_reaches_elsewhere_is_never_what_it_leaves_out_of_a_help_file_or_an_szdd_file()
-{
+fn what_the_reference_reaches_elsewhere_is_never_what_it_leaves_out_of_a_help_file_an_szdd_file_or_a_onenote_section()
+ {
     for (extractor, file, content) in CONTENT_ONLY_DEBAR_READS {
         let scratch = Scratch::new(&format!("{}-reached-elsewhere", extractor.name()));
         let request = scratch.request(file, &[content], "Html.Big");

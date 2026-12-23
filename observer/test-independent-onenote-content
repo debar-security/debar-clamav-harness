@@ -1,0 +1,178 @@
+#!/usr/bin/python3 -I
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+EXTRACTOR, FIXTURES = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, FIXTURES)
+from onenote_files import (
+    EXPECTED_LENGTH_AT,
+    FILE_DATA_FIELDS_BYTES,
+    HEADER_BYTES,
+    SECTION_FILE_TYPE,
+    FileData,
+    Identity,
+    attached_file,
+    blob_element,
+    closing,
+    element,
+    file_data_object,
+    notes,
+    page,
+    page_with,
+    paragraph,
+    picture,
+    section_on_a_disk,
+    section_saved_online,
+    simple,
+)
+
+LARGEST_CONTENT = 1 << 20
+OPENED = 0
+NOT_A_ONENOTE_SECTION = 3
+STOPPED_BY_A_LIMIT = 4
+FIRST, SECOND, THIRD = notes(1203, "a first file"), notes(900, "a second file"), notes(77, "a third file")
+FILE_BLOB, REVISION_MANIFEST, BLOB_CONTENT = 10, 4, 0x02
+
+
+class Extraction:
+    def __init__(self, file):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "file")
+            source.write_bytes(file)
+            found = pathlib.Path(scratch, "found")
+            found.mkdir()
+            run = subprocess.run(
+                [sys.executable, "-I", EXTRACTOR, source, found, str(LARGEST_CONTENT)],
+                stderr=subprocess.PIPE,
+                timeout=60,
+            )
+            self.status = run.returncode
+            self.errors = run.stderr.decode()
+            self.credited = sorted(content.read_bytes() for content in found.iterdir())
+            failed = pathlib.Path(scratch, "found.failed")
+            lines = failed.read_text().splitlines() if failed.exists() else []
+            self.refused = [line.split("\t")[1] for line in lines]
+
+
+class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
+    def assert_credited(self, file, contents, refused=()):
+        extraction = Extraction(file)
+        self.assertEqual(extraction.status, OPENED, extraction.errors)
+        self.assertEqual(extraction.credited, sorted(contents))
+        self.assertEqual(extraction.refused, list(refused))
+
+    def test_each_file_of_a_section_on_a_disk_is_credited_whether_or_not_a_list_names_it(self):
+        self.assert_credited(section_on_a_disk([FIRST, SECOND], unnamed=[THIRD]), [FIRST, SECOND, THIRD])
+
+    def test_a_file_that_does_not_fit_is_refused_and_the_files_after_it_are_credited(self):
+        for declared in (len(FIRST) + 1 << 32, 1 << 40, (1 << 64) - 1, len(FIRST) + 8, len(FIRST) - 8):
+            with self.subTest(declared=declared):
+                misleading = FileData(file_data_object(FIRST, declared))
+                self.assert_credited(section_on_a_disk([misleading, SECOND]), [SECOND], ["damaged-file-data"])
+
+    def test_a_file_without_its_end_mark_is_refused(self):
+        for footer in (bytes(16), b""):
+            with self.subTest(footer=footer):
+                unmarked = FileData(file_data_object(FIRST, footer=footer))
+                self.assert_credited(section_on_a_disk([unmarked, SECOND]), [SECOND], ["damaged-file-data"])
+
+    def test_a_file_in_a_file_belongs_to_the_file_that_holds_it(self):
+        inner = section_on_a_disk([FIRST])
+        self.assert_credited(section_on_a_disk([inner, SECOND]), [inner, SECOND])
+
+    def test_what_follows_a_section_on_a_disk_is_credited_and_zeros_are_not(self):
+        self.assert_credited(section_on_a_disk([FIRST], after=SECOND), [FIRST, SECOND])
+        self.assert_credited(section_on_a_disk([FIRST], after=bytes(3000)), [FIRST])
+
+    def test_what_follows_is_unknown_where_the_expected_length_cannot_be(self):
+        whole = section_on_a_disk([FIRST], after=SECOND)
+        for length in (0, HEADER_BYTES - 1, len(whole) + 1, (1 << 64) - 1):
+            with self.subTest(length=length):
+                misleading = bytearray(whole)
+                misleading[EXPECTED_LENGTH_AT : EXPECTED_LENGTH_AT + 8] = length.to_bytes(8, "little")
+                self.assert_credited(bytes(misleading), [FIRST], ["damaged-structure"])
+
+    def test_a_section_on_a_disk_cut_short_keeps_the_files_before_the_cut(self):
+        whole = section_on_a_disk([FIRST, SECOND])
+        cut_in_the_second = whole.index(SECOND) + 100
+        self.assert_credited(whole[:cut_in_the_second], [FIRST], ["damaged-file-data", "damaged-structure"])
+        self.assert_credited(whole[: whole.index(FIRST) - FILE_DATA_FIELDS_BYTES + 20], [], ["damaged-file-data", "damaged-structure"])
+        self.assert_credited(whole[: HEADER_BYTES - 1], [], ["damaged-structure"])
+
+    def test_every_file_of_a_package_is_credited_wherever_a_page_puts_it(self):
+        shown, below, image = attached_file("shown", FIRST), attached_file("below", SECOND), picture("image", THIRD)
+        nested = paragraph("nested", below[:1])
+        on_a_page = page("one", [paragraph("above", shown[:1], [nested])], [nested, *shown, *below, *image], image[:1])
+        self.assert_credited(section_saved_online([on_a_page]), [FIRST, SECOND, THIRD])
+        lone = blob_element(Identity("a lone file"), 77, SECOND)
+        earlier = page_with("earlier", [THIRD])
+        self.assert_credited(
+            section_saved_online([page_with("one", [FIRST])], more_elements=[lone], earlier=[earlier]),
+            [FIRST, SECOND, THIRD],
+        )
+
+    def test_a_package_is_read_with_and_without_the_change_frequencies_of_its_objects(self):
+        for present in (False, True):
+            with self.subTest(present=present):
+                section = section_saved_online([page_with("one", [FIRST])], with_change_frequencies=present)
+                self.assert_credited(section, [FIRST])
+
+    def test_a_file_is_read_whatever_the_width_of_its_length(self):
+        for length in (1, 100, 125, 126, 127, 128, 16383, 16384, 32763, 32764, 32765, 40000, 300000):
+            with self.subTest(length=length):
+                file = notes(length, "a length")
+                self.assert_credited(section_saved_online([page_with("one", [file])]), [file])
+
+    def test_what_follows_a_package_is_credited_and_zeros_are_not(self):
+        pages = [page_with("one", [FIRST])]
+        self.assert_credited(section_saved_online(pages, after=SECOND), [FIRST, SECOND])
+        self.assert_credited(section_saved_online(pages, after=bytes(3000)), [FIRST])
+
+    def test_a_package_cut_short_keeps_the_files_read_before_the_cut(self):
+        whole = section_saved_online([page_with("one", [FIRST, SECOND])])
+        self.assert_credited(whole[:-1], [FIRST, SECOND], ["damaged-structure"])
+        self.assert_credited(whole[: whole.index(SECOND) + 100], [FIRST], ["damaged-structure"])
+        self.assert_credited(whole[: whole.index(FIRST) + 100], [], ["damaged-structure"])
+        self.assert_credited(whole[:70], [], ["damaged-structure"])
+
+    def test_nothing_after_a_damaged_element_is_credited(self):
+        bad_end = element(Identity("a bad element"), 5, REVISION_MANIFEST)[:-1] + closing(0x1E)
+        lone = blob_element(Identity("a lone file"), 77, SECOND)
+        section = section_saved_online([page_with("one", [FIRST])], more_elements=[bad_end, lone], after=THIRD)
+        self.assert_credited(section, [FIRST], ["damaged-structure"])
+
+    def test_a_file_whose_length_is_not_that_of_its_element_is_not_credited(self):
+        for body in (b"\x03" + SECOND, b"\x80" + (1 << 63).to_bytes(8, "little") + SECOND, b"", bytes(3)):
+            with self.subTest(body=body[:9]):
+                bad = element(Identity("a bad file"), 5, FILE_BLOB, simple(BLOB_CONTENT, body))
+                section = section_saved_online([page_with("one", [FIRST])], more_elements=[bad])
+                self.assert_credited(section, [FIRST], ["damaged-structure"])
+
+    def test_the_marks_of_one_form_mean_nothing_in_the_other(self):
+        stored = file_data_object(SECOND)
+        self.assert_credited(section_saved_online([page_with("one", [stored])]), [stored])
+        self.assert_credited(section_saved_online([page_with("one", [FIRST])])[:-1] + stored, [FIRST], ["damaged-structure"])
+
+    def test_a_mark_with_no_section_after_it_credits_nothing(self):
+        self.assert_credited(SECTION_FILE_TYPE, [], ["damaged-structure"])
+        self.assert_credited(SECTION_FILE_TYPE + notes(1500, "no section") + file_data_object(FIRST), [], ["damaged-structure"])
+
+    def test_a_file_without_the_mark_of_a_section_is_not_opened(self):
+        whole = section_on_a_disk([FIRST])
+        for file in (b"", notes(1500, "a text") + file_data_object(FIRST), whole[1:], SECTION_FILE_TYPE[:15], b"MZ" + whole):
+            with self.subTest(file=file[:16]):
+                extraction = Extraction(file)
+                self.assertEqual(extraction.status, NOT_A_ONENOTE_SECTION, extraction.errors)
+                self.assertEqual(extraction.credited, [])
+
+    def test_a_section_larger_than_the_bound_stops_the_extractor(self):
+        extraction = Extraction(section_on_a_disk([FIRST], after=bytes(LARGEST_CONTENT)))
+        self.assertEqual(extraction.status, STOPPED_BY_A_LIMIT)
+        self.assertEqual(extraction.credited, [])
+
+
+unittest.main(argv=sys.argv[:1])

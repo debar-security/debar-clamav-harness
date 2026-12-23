@@ -106,6 +106,8 @@ jobs:
             --expectations harness/debar-refused-help-files.jsonl
           FIXTURE_SETS=szdd judge szdd debar-known-differences-szdd.jsonl \
             --expectations harness/debar-refused-szdd.jsonl
+          FIXTURE_SETS=onenote judge onenote debar-known-differences-onenote.jsonl \
+            --expectations harness/debar-refused-onenote.jsonl
           FIXTURE_SETS=rar judge rar debar-known-differences-rar.jsonl
           FIXTURE_SETS="basic scan-core containers" judge raw-only debar-known-differences-scan-core.jsonl \
             --scan-options --raw-only

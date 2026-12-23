@@ -1,0 +1,138 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import base64
+import io
+import sys
+import zipfile
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from onenote_files import (
+    SECTION_FILE_TYPE,
+    FileData,
+    Identity,
+    attached_file,
+    blob_element,
+    file_data_object,
+    notes,
+    page,
+    page_with,
+    paragraph,
+    picture,
+    section_on_a_disk,
+    section_saved_online,
+)
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+MORE_THAN_THE_FILE_HOLDS = 1 << 30
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def detected(about, before=2500, after=1500):
+    return notes(before, about) + GENERIC + notes(after, f"what follows {about}")
+
+
+def archive(name, content):
+    written = io.BytesIO()
+    with zipfile.ZipFile(written, "w") as members:
+        members.writestr(zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0)), content)
+    return written.getvalue()
+
+
+
+def message(attached):
+    return b"\r\n".join(
+        [
+            b"From: a writer <writer@example.com>",
+            b"To: a reader <reader@example.com>",
+            b"Subject: a message kept in a notebook",
+            b"MIME-Version: 1.0",
+            b'Content-Type: multipart/mixed; boundary="between-the-parts"',
+            b"",
+            b"--between-the-parts",
+            b"Content-Type: text/plain",
+            b"",
+            b"The file is attached.",
+            b"--between-the-parts",
+            b'Content-Type: application/octet-stream; name="attached.bin"',
+            b"Content-Transfer-Encoding: base64",
+            b'Content-Disposition: attachment; filename="attached.bin"',
+            b"",
+            base64.encodebytes(attached).replace(b"\n", b"\r\n") + b"--between-the-parts--",
+            b"",
+        ]
+    )
+
+
+does_not_fit = FileData(file_data_object(notes(600, "a file that does not fit"), MORE_THAN_THE_FILE_HOLDS))
+write(
+    "onenote-content-disk-files-after-one-that-does-not-fit.one",
+    section_on_a_disk([does_not_fit, detected("a later file")], unnamed=[detected("a deleted file")]),
+)
+after_a_disk = section_on_a_disk([notes(900, "a file")], after=detected("what follows a section"))
+write("onenote-content-disk-followed-by-other-bytes.one", after_a_disk)
+write(
+    "onenote-content-disk-followed-by-a-zip.one",
+    section_on_a_disk([notes(900, "a file")], after=archive("member.txt", notes(2000, "a member after a section"))),
+)
+write("onenote-content-disk-in-a-zip.zip", archive("notebook/section.one", after_a_disk))
+
+on_a_page = picture("on a page", detected("a picture on a page"))
+in_a_paragraph = picture("in a paragraph", detected("a picture in a paragraph"))
+with_pictures = section_saved_online(
+    [page("pictures", [paragraph("one", in_a_paragraph[:1])], in_a_paragraph + on_a_page, on_a_page[:1])]
+)
+write("onenote-content-online-pictures.one", with_pictures)
+write("onenote-content-online-in-a-zip.zip", archive("notebook/section.one", with_pictures))
+shown, below = attached_file("shown", notes(800, "a shown file")), attached_file("below", detected("a nested file"))
+nested = paragraph("below another", below[:1])
+write(
+    "onenote-content-online-file-below-a-paragraph.one",
+    section_saved_online([page("nested", [paragraph("above", shown[:1], [nested])], [nested, *shown, *below])]),
+)
+write(
+    "onenote-content-online-file-on-an-earlier-page.one",
+    section_saved_online(
+        [page_with("current", [notes(800, "a current file")])], earlier=[page_with("earlier", [detected("an earlier file")])]
+    ),
+)
+on_no_page = [
+    blob_element(Identity("a file on no page"), 900, detected("a file on no page")),
+    blob_element(Identity("a message on no page"), 901, message(detected("a file attached to a message"))),
+    blob_element(Identity("a long file on no page"), 902, detected("a long file", 40000, 3000)),
+]
+write(
+    "onenote-content-online-files-on-no-page.one",
+    section_saved_online([page_with("one", [notes(800, "a file")])], more_elements=on_no_page),
+)
+write(
+    "onenote-content-online-followed-by-other-bytes.one",
+    section_saved_online([page_with("one", [notes(800, "a file")])], after=detected("what follows a package")),
+)
+whole = section_saved_online([page_with("one", [detected("a file before the cut")])])
+write("onenote-content-online-cut-after-a-file.one", whole[:-900])
+
+write("onenote-content-none-in-a-section-on-a-disk.one", section_on_a_disk([detected("one reading"), notes(77, "another")]))
+write(
+    "onenote-content-none-in-a-section-saved-online.one",
+    section_saved_online([page_with("one", [detected("one reading"), notes(77, "another")])]),
+)
+write("onenote-content-none-in-zeros-after-a-section-on-a-disk.one", section_on_a_disk([detected("a file")], after=bytes(3000)))
+write(
+    "onenote-content-none-in-zeros-after-a-section-saved-online.one",
+    section_saved_online([page_with("one", [detected("a file")])], after=bytes(3000)),
+)
+write("onenote-content-none-in-a-section-with-text-only.one", section_saved_online([page_with("one", [])]))
+write("onenote-content-none-in-a-mark-and-text.one", SECTION_FILE_TYPE + notes(1500, "no section"))
+write("onenote-content-none-in-a-text.txt", notes(1500, "a text") + file_data_object(detected("a file in a text")))
+PYTHON
