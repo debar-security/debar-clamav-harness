@@ -2,10 +2,10 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::io::BufRead;
 
-use harness_report::{Limit, Sha256, Verdict};
+use harness_report::{Sha256, Verdict};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::comparison::left_to_the_run_on_every_input;
 use crate::difference::{DetectionClass, Difference, DifferenceKind, ObjectPath};
 use crate::proof::{
     AddedDetection, Confirmation, ExtractedLink, Extractor, FoundObject, Proof, Proofs, Unconfirmed,
@@ -32,12 +32,12 @@ const DETECTIONS_ONLY_IN_DEBAR: [&str; 3] = [
 ];
 
 #[derive(Debug, Default)]
-pub struct KnownDifferences(DifferenceList<Option<String>>);
+pub struct KnownDifferences(PinnedDifferences<Option<String>>);
 
 #[derive(Debug, Default)]
 pub struct Additions {
-    admitted_kinds: DifferenceList<Admission>,
-    decided_detections: DifferenceList<Decision>,
+    admitted_kinds: AdmittedKinds,
+    decided_detections: PinnedDifferences<Decision>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,9 +75,12 @@ pub struct Decision {
 }
 
 #[derive(Debug)]
-struct DifferenceList<Explanation> {
-    entries: Vec<Listed<Explanation>>,
-    rules: Vec<Rule<Explanation>>,
+struct PinnedDifferences<Explanation>(Vec<Listed<Explanation>>);
+
+#[derive(Debug, Default)]
+struct AdmittedKinds {
+    pinned: PinnedDifferences<Admission>,
+    rules: Vec<Rule>,
 }
 
 #[derive(Debug)]
@@ -87,9 +90,9 @@ struct Listed<Explanation> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Rule<Explanation> {
+pub struct Rule {
     fields: Map<String, Value>,
-    explanation: Explanation,
+    admission: Admission,
 }
 
 #[derive(Debug, Default)]
@@ -97,7 +100,6 @@ pub struct Judgement {
     pub new: Vec<Difference>,
     pub known: Vec<Difference>,
     pub no_longer_occurring: Vec<Difference>,
-    pub rules_not_used: Vec<Rule<Option<String>>>,
     pub additions: AdditionsJudgement,
 }
 
@@ -106,7 +108,7 @@ pub struct AdditionsJudgement {
     pub failing: Vec<FailingAddition>,
     pub passing: Vec<PassingAddition>,
     pub no_longer_occurring: Vec<Difference>,
-    pub rules_not_used: Vec<Rule<Admission>>,
+    pub rules_not_used: Vec<Rule>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -170,7 +172,6 @@ pub fn judge(
             .map(|(difference, _)| difference)
             .collect(),
         no_longer_occurring: others.no_longer_occurring,
-        rules_not_used: others.rules_not_used,
         additions: judge_additions(additions, proofs, inputs_compared, added),
     }
 }
@@ -192,12 +193,9 @@ fn judge_additions(
             _ => verdicts.push(difference),
         }
     }
-    let objects =
-        additions
-            .admitted_kinds
-            .sort_where(inputs_compared, objects, |admission, difference| {
-                admission.admits(difference, proofs)
-            });
+    let objects = additions
+        .admitted_kinds
+        .sort(inputs_compared, objects, proofs);
     let admitted = admitted_with_what_their_parts_hold(
         &additions.admitted_kinds,
         proofs,
@@ -249,15 +247,17 @@ fn judge_additions(
     }
     judgement.no_longer_occurring = objects.no_longer_occurring;
     judgement.no_longer_occurring.extend(decided);
-    judgement.rules_not_used = objects
-        .rules_not_used
-        .into_iter()
+    judgement.rules_not_used = additions
+        .admitted_kinds
+        .rules
+        .iter()
         .filter(|rule| {
-            !judgement
-                .passing
-                .iter()
-                .any(|passing| rule.covers(&passing.difference))
+            !judgement.passing.iter().any(|passing| {
+                rule.covers(&passing.difference)
+                    && rule.admission.admits(&passing.difference, proofs)
+            })
         })
+        .cloned()
         .collect();
     judgement
 }
@@ -291,7 +291,7 @@ impl AdmittedObject {
 }
 
 fn admitted_with_what_their_parts_hold(
-    kinds: &DifferenceList<Admission>,
+    kinds: &AdmittedKinds,
     proofs: &Proofs,
     covered: &[(Difference, Admission)],
     uncovered: &[Difference],
@@ -492,7 +492,7 @@ impl Judgement {
 
 impl KnownDifferences {
     pub fn read(input: impl BufRead) -> Result<Self, DifferenceListError> {
-        let mut list = DifferenceList::default();
+        let mut list = PinnedDifferences::default();
         for (line, mut fields) in read_lines(input)? {
             if fields
                 .get(KIND_FIELD)
@@ -515,8 +515,17 @@ impl KnownDifferences {
                     ));
                 }
             };
-            refuse_a_limit_rule_naming_no_known_limit(line, &fields)?;
-            list.add(line, fields, gap)?;
+            let difference = pinned(line, fields)?;
+            if matches!(
+                difference.kind,
+                DifferenceKind::VerdictWithoutItsDetection { .. }
+            ) {
+                return Err(malformed(
+                    line,
+                    "a report whose verdict names no detection contradicts itself, which no gap of the scanner under test explains",
+                ));
+            }
+            list.add(difference, gap);
         }
         Ok(Self(list))
     }
@@ -557,7 +566,9 @@ impl Additions {
                 }
                 Some(kind) if DETECTIONS_ONLY_IN_DEBAR.contains(&kind) => {
                     let decision = decision(line, &mut fields)?;
-                    additions.decided_detections.add(line, fields, decision)?;
+                    additions
+                        .decided_detections
+                        .add(pinned(line, fields)?, decision);
                 }
                 _ => {
                     return Err(malformed(
@@ -582,7 +593,7 @@ impl Additions {
         self.admitted_kinds
             .rules
             .iter()
-            .any(|rule| rule.explanation.verified_cause == AdmittedCause::MailPart)
+            .any(|rule| rule.admission.verified_cause == AdmittedCause::MailPart)
     }
 
     #[must_use]
@@ -825,34 +836,27 @@ fn names_a_stronger_verdict_from_debar(fields: &LineFields) -> bool {
     }
 }
 
-const LIMIT_ONLY_IN_DEBAR_KIND: &str = "limit_only_in_debar";
-const LIMIT_FIELD: &str = "limit";
-
-fn refuse_a_limit_rule_naming_no_known_limit(
-    line: usize,
-    fields: &LineFields,
-) -> Result<(), DifferenceListError> {
-    let is_limit_rule = fields.get(KIND_FIELD).and_then(Value::as_str)
-        == Some(LIMIT_ONLY_IN_DEBAR_KIND)
-        && !fields.contains_key(INPUT_FIELD);
-    if !is_limit_rule {
-        return Ok(());
-    }
-    match fields
-        .get(LIMIT_FIELD)
-        .and_then(Value::as_str)
-        .and_then(Limit::named)
-    {
-        Some(limit) if left_to_the_run_on_every_input(limit) => Ok(()),
-        Some(_) => Err(malformed(
+fn pinned(line: usize, fields: LineFields) -> Result<Difference, DifferenceListError> {
+    if !matches!(fields.get(INPUT_FIELD), Some(Value::String(_))) {
+        return Err(malformed(
             line,
-            "a limit_only_in_debar line names the one input it covers by its SHA-256 in its input field: without one it would admit the limit on every input, and only a limit left to the run on every input (damaged-structure) may be named without one",
-        )),
-        None => Err(malformed(
-            line,
-            "a limit_only_in_debar rule names the one known limit it covers in its limit field",
-        )),
+            "a line names the one input it covers, by its SHA-256, in its input field: without one it would excuse the difference on every input",
+        ));
     }
+    let fields = Value::Object(fields);
+    let difference =
+        Difference::deserialize(&fields).map_err(|error| malformed(line, &error.to_string()))?;
+    let whole =
+        serde_json::to_value(&difference).map_err(|error| malformed(line, &error.to_string()))?;
+    if whole != fields {
+        return Err(malformed(
+            line,
+            &format!(
+                "a line names every field of the one difference it covers and no other: {whole}"
+            ),
+        ));
+    }
+    Ok(difference)
 }
 
 fn malformed(line: usize, reason: &str) -> DifferenceListError {
@@ -882,59 +886,28 @@ struct Sorted<Explanation> {
     covered: Vec<(Difference, Explanation)>,
     uncovered: Vec<Difference>,
     no_longer_occurring: Vec<Difference>,
-    rules_not_used: Vec<Rule<Explanation>>,
 }
 
-impl<Explanation> Default for DifferenceList<Explanation> {
+impl<Explanation> Default for PinnedDifferences<Explanation> {
     fn default() -> Self {
-        Self {
-            entries: Vec::new(),
-            rules: Vec::new(),
-        }
+        Self(Vec::new())
     }
 }
 
-impl<Explanation: Clone> DifferenceList<Explanation> {
-    fn add(
-        &mut self,
-        line: usize,
-        fields: Map<String, Value>,
-        explanation: Explanation,
-    ) -> Result<(), DifferenceListError> {
-        if fields.contains_key(INPUT_FIELD) {
-            let difference = serde_json::from_value(Value::Object(fields))
-                .map_err(|error| malformed(line, &error.to_string()))?;
-            self.entries.push(Listed {
-                difference,
-                explanation,
-            });
-        } else if fields.contains_key(KIND_FIELD) {
-            self.rules.push(Rule {
-                fields,
-                explanation,
-            });
-        } else {
-            return Err(malformed(
-                line,
-                "a line without an input is a rule, and names at least the kind",
-            ));
-        }
-        Ok(())
-    }
-
-    fn rules_covering(&self, difference: &Difference) -> impl Iterator<Item = &Explanation> {
-        self.rules
-            .iter()
-            .filter(|rule| rule.covers(difference))
-            .map(|rule| &rule.explanation)
+impl<Explanation: Clone> PinnedDifferences<Explanation> {
+    fn add(&mut self, difference: Difference, explanation: Explanation) {
+        self.0.push(Listed {
+            difference,
+            explanation,
+        });
     }
 
     fn len(&self) -> usize {
-        self.entries.len().saturating_add(self.rules.len())
+        self.0.len()
     }
 
     fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.rules.is_empty()
+        self.0.is_empty()
     }
 
     fn sort(
@@ -942,72 +915,88 @@ impl<Explanation: Clone> DifferenceList<Explanation> {
         inputs_compared: &BTreeSet<Sha256>,
         differences: Vec<Difference>,
     ) -> Sorted<Explanation> {
-        self.sort_where(inputs_compared, differences, |_, _| true)
-    }
-
-    fn sort_where(
-        &self,
-        inputs_compared: &BTreeSet<Sha256>,
-        differences: Vec<Difference>,
-        holds: impl Fn(&Explanation, &Difference) -> bool,
-    ) -> Sorted<Explanation> {
         let mut unused: Vec<Option<&Listed<Explanation>>> = self
-            .entries
+            .0
             .iter()
             .filter(|entry| inputs_compared.contains(&entry.difference.input))
             .map(Some)
             .collect();
-        let mut rule_used = vec![false; self.rules.len()];
-        let mut sorted = Sorted {
-            covered: Vec::new(),
-            uncovered: Vec::new(),
-            no_longer_occurring: Vec::new(),
-            rules_not_used: Vec::new(),
-        };
+        let mut covered = Vec::new();
+        let mut uncovered = Vec::new();
         for difference in differences {
-            let entry = unused
+            let listed = unused
                 .iter_mut()
-                .find(|entry| entry.is_some_and(|listed| listed.difference == difference));
-            if let Some(slot) = entry {
-                if let Some(listed) = slot.take() {
-                    sorted
-                        .covered
-                        .push((difference, listed.explanation.clone()));
-                }
-                continue;
+                .find(|entry| entry.is_some_and(|listed| listed.difference == difference))
+                .and_then(Option::take);
+            match listed {
+                Some(listed) => covered.push((difference, listed.explanation.clone())),
+                None => uncovered.push(difference),
             }
-            let rule = self
-                .rules
-                .iter()
-                .zip(rule_used.iter_mut())
-                .find(|(rule, _)| {
-                    rule.covers(&difference) && holds(&rule.explanation, &difference)
-                });
-            match rule {
-                Some((rule, used)) => {
-                    *used = true;
-                    sorted.covered.push((difference, rule.explanation.clone()));
-                }
+        }
+        Sorted {
+            covered,
+            uncovered,
+            no_longer_occurring: unused
+                .into_iter()
+                .flatten()
+                .map(|listed| listed.difference.clone())
+                .collect(),
+        }
+    }
+}
+
+impl AdmittedKinds {
+    fn add(
+        &mut self,
+        line: usize,
+        fields: LineFields,
+        admission: Admission,
+    ) -> Result<(), DifferenceListError> {
+        if fields.contains_key(INPUT_FIELD) {
+            self.pinned.add(pinned(line, fields)?, admission);
+        } else {
+            self.rules.push(Rule { fields, admission });
+        }
+        Ok(())
+    }
+
+    fn len(&self) -> usize {
+        self.pinned.len().saturating_add(self.rules.len())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.pinned.is_empty() && self.rules.is_empty()
+    }
+
+    fn rules_covering(&self, difference: &Difference) -> impl Iterator<Item = &Admission> {
+        self.rules
+            .iter()
+            .filter(|rule| rule.covers(difference))
+            .map(|rule| &rule.admission)
+    }
+
+    fn sort(
+        &self,
+        inputs_compared: &BTreeSet<Sha256>,
+        differences: Vec<Difference>,
+        proofs: &Proofs,
+    ) -> Sorted<Admission> {
+        let mut sorted = self.pinned.sort(inputs_compared, differences);
+        for difference in std::mem::take(&mut sorted.uncovered) {
+            let admission = self
+                .rules_covering(&difference)
+                .find(|admission| admission.admits(&difference, proofs))
+                .cloned();
+            match admission {
+                Some(admission) => sorted.covered.push((difference, admission)),
                 None => sorted.uncovered.push(difference),
             }
         }
-        sorted.no_longer_occurring = unused
-            .into_iter()
-            .flatten()
-            .map(|listed| listed.difference.clone())
-            .collect();
-        sorted.rules_not_used = self
-            .rules
-            .iter()
-            .zip(rule_used)
-            .filter(|(_, used)| !used)
-            .map(|(rule, _)| rule.clone())
-            .collect();
         sorted
     }
 }
 
-impl<Explanation> Rule<Explanation> {
+impl Rule {
     fn covers(&self, difference: &Difference) -> bool {
         let Ok(Value::Object(fields)) = serde_json::to_value(difference) else {
             return false;
@@ -1018,7 +1007,7 @@ impl<Explanation> Rule<Explanation> {
     }
 }
 
-impl<Explanation> fmt::Display for Rule<Explanation> {
+impl fmt::Display for Rule {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}", Value::Object(self.fields.clone()))
     }
