@@ -219,8 +219,7 @@ impl Observer {
     ) -> Result<Vec<PathBuf>, ObserverError> {
         let every_input: Vec<usize> = (0..inputs.relative_paths().len()).collect();
         let batches: Vec<&[usize]> = every_input.chunks(INPUTS_PER_CONTAINER).collect();
-        side_by_side(self.containers_at_once, batches.len(), |number| {
-            let batch = batches.get(number).copied().unwrap_or_default();
+        side_by_side(self.containers_at_once, &batches, |_, batch| {
             match self.observe_batch(inputs, scan, batch)? {
                 BatchOutcome::EveryInputObserved => Ok(()),
                 BatchOutcome::SomeInputsNotObserved(output) => Err(ObserverError::DockerFailed {

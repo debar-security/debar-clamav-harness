@@ -14,12 +14,13 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 
 HARNESS = pathlib.Path(__file__).resolve().parent
-COMPARISONS = HARNESS / "debar-comparisons.jsonl"
+COMPARISONS = "debar-comparisons.jsonl"
 DEBAR_REPOSITORY = "https://github.com/debar-security/debar.git"
 DEBAR_BUILD = ["./in-toolchain", "cargo", "build", "--release", "--locked", "--bin", "debar", "--bin", "debar-compiler"]
-HARNESS_BUILD = [str(HARNESS / "in-toolchain"), "cargo", "build", "--release", "--locked", "--workspace"]
+HARNESS_BUILD = ["./in-toolchain", "cargo", "build", "--release", "--locked", "--workspace"]
 DEBAR_OPTIONS = "debar-options"
 PROCESSORS = "processors"
 EVERY_PROCESSOR = "all"
@@ -29,8 +30,16 @@ SETTINGS_OF_THE_JOB = {
     "known-differences", "built-target", "boundary-sample", "extended-sample", "logical-sample",
     "matching", "fixture-sets", "databases", "expectations", "scan-options",
 }
+SETTINGS_ONLY_THE_CALLER_COULD_GIVE = {
+    "inputs-directory", "additions", "at-once", "sample-seed", "sample-target", "builder-toolchain-image",
+}
+GIT_PLACES = {
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX",
+}
 ADDITIONS = "debar-additions.jsonl"
 FAILURE_LINES_SHOWN = 40
+RESULT = "result.txt"
 PASSED_STATUS = 0
 DIFFERENT_STATUS = 1
 NOT_COMPARED_STATUS = 2
@@ -55,29 +64,53 @@ class Result:
         self.differences = differences
 
 
-def read_comparisons():
+class Workspace:
+    def __init__(self, directory, commit, lock):
+        self.directory = directory
+        self.commit = commit
+        self.lock = lock
+        self.debar = directory / "debar"
+        self.harness = directory / "harness"
+        self.harness_name = None
+
+    def comparison(self, comparison):
+        return self.directory / "comparisons" / directory_name(comparison)
+
+
+def fields_given_once(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("a setting is given twice")
+    return fields
+
+
+def read_comparisons(harness):
     comparisons = []
-    for number, line in enumerate(COMPARISONS.read_text().splitlines(), 1):
+    for number, line in enumerate((harness / COMPARISONS).read_text().splitlines(), 1):
         try:
-            comparison = json.loads(line)
-        except json.JSONDecodeError as error:
-            raise CannotCompare(f"{COMPARISONS.name}:{number}: {error}") from error
+            comparison = json.loads(line, object_pairs_hook=fields_given_once)
+        except ValueError as error:
+            raise CannotCompare(f"{COMPARISONS}:{number}: {error}") from error
+        if not isinstance(comparison, dict):
+            raise CannotCompare(f"{COMPARISONS}:{number}: a comparison is an object")
         missing = REQUIRED - comparison.keys()
         unknown = comparison.keys() - REQUIRED - SETTINGS_OF_THE_JOB - SETTINGS_OF_THE_COMMAND
         if missing or unknown or not all(isinstance(value, str) for value in comparison.values()):
             raise CannotCompare(
-                f"{COMPARISONS.name}:{number}: a comparison has a name and known-differences, each setting is a string,"
+                f"{COMPARISONS}:{number}: a comparison has a name and known-differences, each setting is a string,"
                 f" and the settings are {', '.join(sorted(SETTINGS_OF_THE_JOB | SETTINGS_OF_THE_COMMAND))};"
                 f" missing: {sorted(missing)}, unknown: {sorted(unknown)}")
         if comparison.get(PROCESSORS, EVERY_PROCESSOR) != EVERY_PROCESSOR:
-            raise CannotCompare(f"{COMPARISONS.name}:{number}: {PROCESSORS} is {EVERY_PROCESSOR} or not given")
+            raise CannotCompare(f"{COMPARISONS}:{number}: {PROCESSORS} is {EVERY_PROCESSOR} or not given")
+        if not directory_name(comparison):
+            raise CannotCompare(f"{COMPARISONS}:{number}: a name holds a letter from a to z or a digit")
         comparisons.append(comparison)
     if not comparisons:
-        raise CannotCompare(f"{COMPARISONS.name} holds no comparison")
+        raise CannotCompare(f"{COMPARISONS} holds no comparison")
     directories = [directory_name(comparison) for comparison in comparisons]
     alike = [comparison["name"] for comparison in comparisons if directories.count(directory_name(comparison)) > 1]
     if alike:
-        raise CannotCompare(f"{COMPARISONS.name}: these names need to differ in more than case and punctuation: {alike}")
+        raise CannotCompare(f"{COMPARISONS}: these names need to differ in more than case and punctuation: {alike}")
     return comparisons
 
 
@@ -86,64 +119,99 @@ def chosen(comparisons, names):
         return comparisons
     unknown = set(names) - {comparison["name"] for comparison in comparisons}
     if unknown:
-        raise CannotCompare(f"{COMPARISONS.name} holds no comparison named {sorted(unknown)}")
+        raise CannotCompare(f"{COMPARISONS} holds no comparison named {sorted(unknown)}")
     return [comparison for comparison in comparisons if comparison["name"] in names]
 
 
-def output_of(command, directory):
-    finished = subprocess.run(command, cwd=directory, capture_output=True, text=True, check=False)
+def output_of(command, directory, **environment):
+    caller = {name: value for name, value in os.environ.items() if name not in GIT_PLACES}
+    finished = subprocess.run(command, cwd=directory, env={**caller, **environment}, capture_output=True, text=True, check=False)
     if finished.returncode != 0:
         raise CannotCompare(f"{' '.join(map(str, command))} failed with {finished.returncode}:\n{finished.stderr.strip()}")
     return finished.stdout.strip()
 
 
-def fetch_debar(repository, reference, directory):
+def refuse_what_names_no_commit(reference):
+    well_formed = subprocess.run(["git", "check-ref-format", "--allow-onelevel", reference], check=False).returncode == 0
+    if reference.startswith("-") or not well_formed:
+        raise CannotCompare(f"{reference!r} is no branch, tag or commit ID")
+
+
+def open_workspace(repository, reference, directory):
+    refuse_what_names_no_commit(reference)
     fetched = directory / f"fetching-{os.getpid()}"
     shutil.rmtree(fetched, ignore_errors=True)
     fetched.mkdir(parents=True)
     try:
         output_of(["git", "init", "--quiet"], fetched)
-        output_of(["git", "fetch", "--quiet", "--depth", "1", repository, reference], fetched)
+        output_of(["git", "fetch", "--quiet", "--depth", "1", "--", repository, reference], fetched)
         commit = output_of(["git", "rev-parse", "--verify", "FETCH_HEAD^{commit}"], fetched)
         output_of(["git", "checkout", "--quiet", "--detach", commit], fetched)
-        workspace = directory / commit
-        workspace.mkdir(exist_ok=True)
-        lock = open(workspace / "comparing.lock", "w")
+        (directory / commit).mkdir(exist_ok=True)
+        lock = open(directory / commit / "comparing.lock", "w")
+        workspace = Workspace(directory / commit, commit, lock)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise CannotCompare(f"another comparison of {commit} is running in {workspace}") from error
-        checkout = workspace / "debar"
-        if not checkout.exists():
-            fetched.rename(checkout)
-        elif (output_of(["git", "rev-parse", "HEAD"], checkout) != commit
-              or output_of(["git", "status", "--porcelain"], checkout)):
-            raise CannotCompare(f"{checkout} is not a clean checkout of {commit}; remove {workspace}")
-        return commit, workspace, lock
+            raise CannotCompare(f"another comparison of {commit} is running in {workspace.directory}") from error
+        clear_what_an_earlier_run_left(workspace)
+        if not workspace.debar.exists():
+            fetched.rename(workspace.debar)
+        elif (output_of(["git", "rev-parse", "HEAD"], workspace.debar) != commit
+              or output_of(["git", "status", "--porcelain"], workspace.debar)):
+            raise CannotCompare(f"{workspace.debar} is not a clean checkout of {commit}; remove {workspace.directory}")
+        return workspace
     finally:
         shutil.rmtree(fetched, ignore_errors=True)
 
 
-def run_logged(command, directory, log_path):
+def clear_what_an_earlier_run_left(workspace):
+    (workspace.directory / RESULT).unlink(missing_ok=True)
+    for name in ("comparisons", "debar-images"):
+        if (workspace.directory / name).exists():
+            shutil.rmtree(workspace.directory / name)
+
+
+def copy_harness(workspace):
+    workspace.harness.mkdir(exist_ok=True)
+    keep_only(workspace.harness, workspace.harness / "target")
+    index = str(workspace.directory / "harness-index")
+    archive = workspace.directory / "harness.tar"
+    try:
+        commit = output_of(["git", "rev-parse", "HEAD"], HARNESS)
+        output_of(["git", "read-tree", commit], HARNESS, GIT_INDEX_FILE=index)
+        output_of(["git", "add", "--all"], HARNESS, GIT_INDEX_FILE=index)
+        copied = output_of(["git", "write-tree"], HARNESS, GIT_INDEX_FILE=index)
+        output_of(["git", "archive", "--format=tar", f"--output={archive}", copied], HARNESS)
+        output_of(["tar", "--extract", f"--file={archive}"], workspace.harness)
+    finally:
+        archive.unlink(missing_ok=True)
+        pathlib.Path(index).unlink(missing_ok=True)
+    changed = copied != output_of(["git", "rev-parse", f"{commit}^{{tree}}"], HARNESS)
+    workspace.harness_name = commit + (" with changes not committed" if changed else "")
+
+
+def run_logged(workspace, command, directory, log_path):
     with open(log_path, "ab") as log:
-        return subprocess.run(command, cwd=directory, stdin=subprocess.DEVNULL, stdout=log, stderr=log, check=False).returncode
+        return subprocess.run(command, cwd=directory, stdin=subprocess.DEVNULL, stdout=log, stderr=log, check=False,
+                              pass_fds=[workspace.lock.fileno()]).returncode
 
 
-def prepare_checkout(checkout, build, log_path):
+def prepare_checkout(workspace, checkout, build, log_path):
     log_path.unlink(missing_ok=True)
     (checkout / "target").mkdir(exist_ok=True)
-    for command in ([str(HARNESS / "fetch-crates"), str(checkout)], build):
-        if run_logged(command, checkout, log_path) != 0:
+    for command in ([str(workspace.harness / "fetch-crates"), str(checkout)], build):
+        if run_logged(workspace, command, checkout, log_path) != 0:
             return f"{' '.join(command)} failed in {checkout}; the end of {log_path}:\n{last_lines(log_path)}"
     return None
 
 
 def prepare(workspace):
-    checkout = workspace / "debar"
-    output_of([str(HARNESS / "check-debar-limit-names"), str(checkout)], workspace)
+    output_of([str(workspace.harness / "check-debar-limit-names"), str(workspace.debar)], workspace.directory)
     with concurrent.futures.ThreadPoolExecutor() as builds:
-        failures = list(builds.map(prepare_checkout, [checkout, HARNESS], [DEBAR_BUILD, HARNESS_BUILD],
-                                   [workspace / "build-debar.txt", workspace / "build-harness.txt"]))
+        failures = list(builds.map(prepare_checkout, [workspace, workspace], [workspace.debar, workspace.harness],
+                                   [DEBAR_BUILD, HARNESS_BUILD],
+                                   [workspace.directory / "build-debar.txt", workspace.directory / "build-harness.txt"]))
     if any(failures):
         raise CannotCompare("\n".join(failure for failure in failures if failure))
 
@@ -154,14 +222,14 @@ def last_lines(path):
 
 def environment_of(comparison, directory, workspace, at_once):
     environment = {name: value for name, value in os.environ.items()
-                   if name.lower().replace("_", "-") not in SETTINGS_OF_THE_JOB | {"inputs-directory", "additions", "at-once"}}
+                   if name.lower().replace("_", "-") not in SETTINGS_OF_THE_JOB | SETTINGS_ONLY_THE_CALLER_COULD_GIVE}
     for setting in SETTINGS_OF_THE_JOB & comparison.keys():
         environment[setting.upper().replace("-", "_")] = comparison[setting]
     environment["ADDITIONS"] = ADDITIONS
     environment["AT_ONCE"] = str(at_once)
-    environment["COMPARISON_DIRECTORY"] = str(directory.relative_to(workspace))
-    report = [HARNESS / "debar-comparison-report", workspace / "debar/target/release", workspace / "debar-images",
-              directory / "debar.image"]
+    environment["COMPARISON_DIRECTORY"] = str(directory.relative_to(workspace.directory))
+    report = [workspace.harness / "debar-comparison-report", workspace.debar / "target/release",
+              workspace.directory / "debar-images", directory / "debar.image"]
     environment["DEBAR_COMMAND"] = " ".join(
         [f'"{path}"' for path in report] + comparison.get(DEBAR_OPTIONS, "").split())
     return environment
@@ -172,15 +240,14 @@ def directory_name(comparison):
 
 
 def compare(comparison, workspace, at_once):
-    directory = workspace / "comparisons" / directory_name(comparison)
-    if directory.exists():
-        shutil.rmtree(directory)
+    directory = workspace.comparison(comparison)
     directory.mkdir(parents=True)
     started = time.monotonic()
     output_path = directory / "output.txt"
     with open(output_path, "wb") as output:
-        status = subprocess.run([str(HARNESS / "comparison-job")], cwd=workspace, stdin=subprocess.DEVNULL,
+        status = subprocess.run([str(workspace.harness / "comparison-job")], cwd=workspace.directory, stdin=subprocess.DEVNULL,
                                 stdout=output, stderr=subprocess.STDOUT, check=False,
+                                pass_fds=[workspace.lock.fileno()],
                                 env=environment_of(comparison, directory, workspace, at_once)).returncode
     seconds = time.monotonic() - started
     lines = output_path.read_text(errors="replace").splitlines()
@@ -228,7 +295,7 @@ def compare_all(comparisons, workspace, processors, show_output):
             with reporting:
                 results[result.name] = result
                 if show_output:
-                    output = workspace / "comparisons" / directory_name(comparison) / "output.txt"
+                    output = workspace.comparison(comparison) / "output.txt"
                     print(output.read_text(errors="replace"), flush=True)
                 print(f"[{len(results)}/{len(comparisons)}] {result.outcome.value} in {result.seconds:.0f} s: {result.name}", flush=True)
 
@@ -246,14 +313,7 @@ def compare_all(comparisons, workspace, processors, show_output):
     return [results[comparison["name"]] for comparison in comparisons]
 
 
-def harness_commit():
-    if not (HARNESS / ".git").exists():
-        return "of no known commit"
-    changed = output_of(["git", "status", "--porcelain"], HARNESS)
-    return output_of(["git", "rev-parse", "HEAD"], HARNESS) + (" with changes not committed" if changed else "")
-
-
-def write_result(commit, results, in_all, seconds, path):
+def write_result(workspace, results, in_all, seconds):
     count = {outcome: sum(result.outcome is outcome for result in results) for outcome in Outcome}
     lines = []
     for result in results:
@@ -268,12 +328,14 @@ def write_result(commit, results, in_all, seconds, path):
         verdict = Outcome.NOT_COMPARED
     lines += [
         "",
-        f"Debar {commit}, compared by harness {harness_commit()} on {platform.machine()} in {seconds / 60:.1f} minutes.",
+        f"Debar {workspace.commit}, compared by harness {workspace.harness_name} on {platform.machine()} in {seconds / 60:.1f} minutes.",
         f"{verdict.value}: {len(results)} of {in_all} comparisons run, {count[Outcome.PASSED]} passed,"
         f" {count[Outcome.DIFFERENT]} failed, {count[Outcome.NOT_COMPARED]} not compared.",
     ]
     text = "\n".join(lines)
-    path.write_text(text + "\n")
+    unfinished = workspace.directory / f"{RESULT}.unfinished"
+    unfinished.write_text(text + "\n")
+    unfinished.rename(workspace.directory / RESULT)
     print("\n" + text, flush=True)
     return {Outcome.PASSED: PASSED_STATUS, Outcome.DIFFERENT: DIFFERENT_STATUS,
             Outcome.NOT_COMPARED: NOT_COMPARED_STATUS}[verdict]
@@ -290,7 +352,7 @@ def arguments():
     parser = argparse.ArgumentParser(
         prog="compare-debar",
         description="Compares one Debar commit with the reference scanner on this machine, by every comparison in"
-                    f" {COMPARISONS.name}, and ends with one result: each comparison, whether it passed, and what differs.",
+                    f" {COMPARISONS}, and ends with one result: each comparison, whether it passed, and what differs.",
         epilog="Exit status: 0 when every comparison passed, 1 when one failed, 2 when none failed and one could not be made.")
     parser.add_argument("--debar", metavar="REF", default="main",
                         help="the Debar branch, tag or whole commit ID to compare (main)")
@@ -309,22 +371,22 @@ def arguments():
 
 def main():
     asked = arguments()
-    comparisons = read_comparisons()
     if asked.list:
-        print(json.dumps([comparison["name"] for comparison in comparisons], ensure_ascii=False))
+        print(json.dumps([comparison["name"] for comparison in read_comparisons(HARNESS)], ensure_ascii=False))
         return PASSED_STATUS
     started = time.monotonic()
-    to_run = chosen(comparisons, asked.only)
     repository = asked.debar_repository
     if pathlib.Path(repository).is_dir():
         repository = str(pathlib.Path(repository).resolve())
-    directory = asked.directory.resolve()
-    commit, workspace, _lock = fetch_debar(repository, asked.debar, directory)
-    print(f"Debar {commit}: building it and the harness", flush=True)
+    workspace = open_workspace(repository, asked.debar, asked.directory.resolve())
+    copy_harness(workspace)
+    comparisons = read_comparisons(workspace.harness)
+    to_run = chosen(comparisons, asked.only)
+    print(f"Debar {workspace.commit}: building it and harness {workspace.harness_name}", flush=True)
     prepare(workspace)
     print(f"Built in {time.monotonic() - started:.0f} s; running {len(to_run)} comparisons on {asked.processors} processors", flush=True)
     results = compare_all(to_run, workspace, asked.processors, asked.show_output)
-    return write_result(commit, results, len(comparisons), time.monotonic() - started, workspace / "result.txt")
+    return write_result(workspace, results, len(comparisons), time.monotonic() - started)
 
 
 if __name__ == "__main__":
@@ -332,4 +394,6 @@ if __name__ == "__main__":
         sys.exit(main())
     except CannotCompare as reason:
         print(f"compare-debar: {reason}", file=sys.stderr)
-        sys.exit(NOT_COMPARED_STATUS)
+    except Exception:
+        traceback.print_exc()
+    sys.exit(NOT_COMPARED_STATUS)

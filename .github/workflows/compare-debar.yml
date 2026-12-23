@@ -10,6 +10,10 @@ on:
       - comparison-job
       - debar-comparison-report
       - debar-comparisons.jsonl
+      - check-debar-limit-names
+      - fetch-crates
+      - in-toolchain
+      - toolchain-image
       - "*known-differences*.jsonl"
       - "debar-expected-*.jsonl"
       - "debar-refused-*.jsonl"

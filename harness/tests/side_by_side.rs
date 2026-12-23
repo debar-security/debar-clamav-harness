@@ -10,6 +10,10 @@ fn at_once(count: usize) -> NonZeroUsize {
     NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN)
 }
 
+fn numbers(count: usize) -> Vec<usize> {
+    (0..count).collect()
+}
+
 fn later_for_earlier(index: usize) {
     thread::sleep(Duration::from_millis(
         u64::try_from(8_usize.saturating_sub(index)).unwrap_or(0),
@@ -18,7 +22,8 @@ fn later_for_earlier(index: usize) {
 
 #[test]
 fn results_come_in_the_order_of_their_inputs_whatever_order_they_finish_in() {
-    let results: Result<Vec<usize>, ()> = side_by_side(at_once(4), 100, |index| {
+    let results: Result<Vec<usize>, ()> = side_by_side(at_once(4), &numbers(100), |index, item| {
+        assert_eq!(index, *item);
         later_for_earlier(index);
         Ok(index)
     });
@@ -30,7 +35,7 @@ fn results_come_in_the_order_of_their_inputs_whatever_order_they_finish_in() {
 fn every_input_is_worked_on_exactly_once() {
     let seen = Mutex::new(vec![0_usize; 1000]);
 
-    let results: Result<Vec<()>, ()> = side_by_side(at_once(4), 1000, |index| {
+    let results: Result<Vec<()>, ()> = side_by_side(at_once(4), &numbers(1000), |index, _| {
         if let Some(times) = seen.lock().map_err(|_| ())?.get_mut(index) {
             *times = times.saturating_add(1);
         }
@@ -45,11 +50,12 @@ fn every_input_is_worked_on_exactly_once() {
 fn the_failure_reported_is_the_first_input_s_that_fails_and_the_work_stops_there() {
     let started = AtomicUsize::new(0);
 
-    let results: Result<Vec<()>, usize> = side_by_side(at_once(4), 100_000, |index| {
-        started.fetch_add(1, Ordering::Relaxed);
-        later_for_earlier(index);
-        if index < 3 { Ok(()) } else { Err(index) }
-    });
+    let results: Result<Vec<()>, usize> =
+        side_by_side(at_once(4), &numbers(100_000), |index, _| {
+            started.fetch_add(1, Ordering::Relaxed);
+            later_for_earlier(index);
+            if index < 3 { Ok(()) } else { Err(index) }
+        });
 
     assert_eq!(results, Err(3));
     assert!(started.load(Ordering::Relaxed) < 100_000);
@@ -57,7 +63,7 @@ fn the_failure_reported_is_the_first_input_s_that_fails_and_the_work_stops_there
 
 #[test]
 fn no_input_is_no_work() {
-    let results: Result<Vec<()>, ()> = side_by_side(at_once(4), 0, |_| Err(()));
+    let results: Result<Vec<()>, ()> = side_by_side(at_once(4), &numbers(0), |_, _| Err(()));
 
     assert_eq!(results, Ok(Vec::new()));
 }
@@ -68,7 +74,7 @@ fn no_more_run_at_once_than_were_asked_for() {
         let running = AtomicUsize::new(0);
         let most = AtomicUsize::new(0);
 
-        let results: Result<Vec<()>, ()> = side_by_side(at_once(asked), 50, |_| {
+        let results: Result<Vec<()>, ()> = side_by_side(at_once(asked), &numbers(50), |_, _| {
             let now = running.fetch_add(1, Ordering::SeqCst).saturating_add(1);
             most.fetch_max(now, Ordering::SeqCst);
             thread::sleep(Duration::from_millis(2));
@@ -79,4 +85,14 @@ fn no_more_run_at_once_than_were_asked_for() {
         assert!(results.is_ok());
         assert!((1..=asked).contains(&most.load(Ordering::SeqCst)));
     }
+}
+
+#[test]
+#[should_panic(expected = "a fault in the work")]
+fn a_panic_in_any_of_the_threads_is_not_taken_for_a_result() {
+    let _: Result<Vec<()>, ()> = side_by_side(at_once(4), &numbers(50), |index, _| {
+        later_for_earlier(index);
+        assert_ne!(index, 7, "a fault in the work");
+        Ok(())
+    });
 }

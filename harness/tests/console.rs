@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use harness::clean::judge_clean;
 use harness::console::{print_failures, print_outcome};
-use harness::difference::{Difference, DifferenceKind};
+use harness::difference::{Difference, DifferenceKind, ObjectPath};
 use harness::expectations::Expectations;
 use harness::proof::Proofs;
 use harness::ratchet::{Additions, KnownDifferences};
@@ -202,4 +202,27 @@ fn the_failures_name_an_expectation_that_is_not_met() {
     let text = failures(&judged("", vec![input(1, true, &[])]), &expectation);
 
     assert!(text.contains("Expectations not met."), "{text}");
+}
+
+#[test]
+fn the_failures_name_an_addition_that_fails_and_a_false_positive_on_a_clean_file() {
+    let mut added = input(1, true, &[]);
+    added.differences = vec![Difference {
+        input: added.input,
+        kind: DifferenceKind::DetectionOnlyInDebar {
+            path: ObjectPath::default(),
+            debar_path: ObjectPath::default(),
+            signature: "Made.Up".to_owned(),
+        },
+    }];
+    added.debar_detections = BTreeSet::from(["Made.Up".to_owned()]);
+    let judgement = judge_clean(std::slice::from_ref(&added));
+    let clean = Outcome {
+        judged: Judged::CleanInputs(judgement),
+        compared: vec![],
+        built_inputs: None,
+    };
+
+    assert!(failures(&clean, "").contains("Made.Up"));
+    assert!(failures(&judged("", vec![added]), "").contains("Made.Up"));
 }

@@ -47,7 +47,7 @@ The comparison harness for [Debar](https://github.com/debar-security/debar) and 
 | `comparison-job` | The steps of one comparison: builds its fixtures or inputs, then runs the harness on them. `compare-debar` and `compare.yml` both call it |
 | `debar-comparison-report` | The Debar command of every comparison: writes Debar's report of one input, compiling the databases first when no comparison has compiled the same ones |
 | `fetch-crates` | Downloads a checkout's crates into the volume the toolchain image builds from, trusting the certificates `CARGO_HTTP_CAINFO` names when it is set |
-| `comparison-tests/` | The tests of `compare-debar`, against stand-in comparisons, and of `debar-comparison-report` |
+| `comparison-tests/` | The tests of `compare-debar`, against stand-in comparisons, of `comparison-job` and of `debar-comparison-report` |
 | `.github/workflows/compare.yml` | The reusable workflow that compares one commit of the calling repository, such as the stand-in, with the reference on amd64 and arm64 |
 | `.github/workflows/compare-debar.yml` | Judges one Debar commit with every ratchet: the commit that closed a Debar issue, Debar's `main` after a push here that changes what judging means, or any ref on demand |
 | `.github/workflows/clean-files.yml` | Daily, and on demand, judges Debar's `main` on [clean files](#clean-files): any detection it makes there that the reference does not fails |
@@ -77,7 +77,7 @@ fixtures/build target/fixtures
 ### Comparing a whole Debar commit
 
 ```sh
-./compare-debar --debar <branch, tag or whole commit ID>
+./compare-debar --debar <tag, branch or whole commit ID>
 ```
 
 runs every comparison of `debar-comparisons.jsonl` on this machine and ends with one result, also kept in a file: each comparison by name, `passed`, `FAILED` or `NOT COMPARED`, and under each that did not pass what differs. It exits 0 when every comparison passed, 1 when one failed, and 2 when none failed but one could not be made. It is what the `Compare Debar with the reference scanner` workflow runs, there with `--only <name>` for one comparison a machine, so both judge by the same steps, ratchets and fixtures.
@@ -85,8 +85,9 @@ runs every comparison of `debar-comparisons.jsonl` on this machine and ends with
 - **What it needs:** Linux, Docker, `git`, `python3` and `curl`; about 1.5 GB of memory a processor; and about 10 GB of disk.
 - **How long it takes:** about 20 minutes on four x86_64 processors with 16 GB of memory, of which building Debar is about 100 seconds; the three largest comparisons take most of it.
 - **How it uses the machine.** It builds Debar and the harness once, and compiles each set of databases once. The comparisons the table marks `"processors": "all"`, each of 40,000 inputs, run one after another, scanning in several containers at once; the others run beside them, one a processor. `--processors` sets how many to use.
-- **A commit not pushed yet:** `--debar-repository <checkout>` fetches it from a local checkout. The harness is the checkout the command is in, as it stands, so a branch here is tried by running its own `./compare-debar`; the result names the harness commit, and says when it had changes not committed.
-- **What it leaves:** `target/compare-debar/<commit>/` holds the Debar checkout, `result.txt`, and for each comparison its whole output; for one that did not pass, also its inputs, both scanners' reports and `failures.txt`. Remove the folder when done.
+- **A commit not pushed yet:** `--debar-repository <checkout>` fetches it from a local checkout. The harness is the checkout the command is in, as it stands, so a branch here is tried by running its own `./compare-debar`.
+- **What the result vouches for.** The command copies the harness first, new files included, and judges with that copy alone, so switching branch or editing here during a run changes nothing in it. The result names the commit of the copy, and says when it had changes not committed. It starts by removing the earlier result, comparisons and compiled images of the same Debar commit, and keeps only the builds. One run at a time compares a commit.
+- **What it leaves:** `target/compare-debar/<commit>/` holds the Debar checkout, the copy of the harness, `result.txt`, and for each comparison its whole output; for one that did not pass, also its inputs, both scanners' reports and `failures.txt`. Remove the folder when done.
 
 A new comparison is a line in `debar-comparisons.jsonl`, in the order the comparisons start.
 
