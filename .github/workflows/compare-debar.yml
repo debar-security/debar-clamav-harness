@@ -185,6 +185,10 @@ jobs:
             known-differences: debar-known-differences.jsonl
             fixture-sets: switches
             databases: fixtures/switches-changed-databases
+          - name: the links in mail
+            known-differences: debar-known-differences.jsonl
+            fixture-sets: mail-links
+            databases: fixtures/mail-links-databases
           - name: the CPIO fixtures
             known-differences: debar-known-differences-cpio.jsonl
             fixture-sets: cpio

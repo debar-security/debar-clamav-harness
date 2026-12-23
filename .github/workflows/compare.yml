@@ -84,8 +84,10 @@ on:
           packed-executables (32-bit Windows executables packed by UPX, and the reference's own
           samples of each packer it unpacks, decoded from its pinned source), own-types (archives
           before, beside and after the marks of an operator's own file types, to scan with the
-          databases fixtures/own-types-databases) and switches (a file for each thing a line of a
-          .cfg database turns off or changes, to scan with the databases
+          databases fixtures/own-types-databases), mail-links (messages with links for each
+          kind of line in the lists of monitored and allowed addresses, and others no line
+          reports, to scan with the databases fixtures/mail-links-databases) and switches (a file
+          for each thing a line of a .cfg database turns off or changes, to scan with the databases
           fixtures/switches-off-databases or fixtures/switches-changed-databases).
         required: false
         type: string
@@ -172,7 +174,7 @@ jobs:
           for set in $FIXTURE_SETS; do
             case "$set" in
               basic) harness/fixtures/build fixtures ;;
-              scan-core | containers | cpio | rar | rar-carriers | packed-executables | own-types | switches) "harness/fixtures/build-$set" fixtures ;;
+              scan-core | containers | cpio | rar | rar-carriers | packed-executables | own-types | mail-links | switches) "harness/fixtures/build-$set" fixtures ;;
               *) echo "unknown fixture set $set" >&2; exit 2 ;;
             esac
           done
