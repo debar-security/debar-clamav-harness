@@ -181,6 +181,10 @@ jobs:
             known-differences: debar-known-differences.jsonl
             fixture-sets: mail-not-typed
             expectations: debar-expected-mail-parts.jsonl debar-refused-mail-look-alikes.jsonl
+          - name: the links in mail
+            known-differences: debar-known-differences.jsonl
+            fixture-sets: mail-links
+            databases: fixtures/mail-links-databases
           - name: the CPIO fixtures
             known-differences: debar-known-differences-cpio.jsonl
             fixture-sets: cpio

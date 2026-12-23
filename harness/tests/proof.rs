@@ -2406,6 +2406,35 @@ fn bytes_the_mail_extractor_did_not_find_in_the_message_are_never_proved() {
 }
 
 #[test]
+fn the_body_of_a_message_as_it_is_written_is_never_a_part_of_it() {
+    const TEXT_BELOW_A_HEADER: &[u8] = b"Accept: a\nContent-Type: the type\n\nwords of a text\n";
+    const TEXT: &[u8] = b"words of a text\n";
+    let scratch = Scratch::new("body-as-written");
+    let exported = scratch.request(TEXT_BELOW_A_HEADER, &[TEXT, MAIL_PART], "Html.Big");
+    let request = |object: &[u8]| ObjectRequest {
+        input: content_of(TEXT_BELOW_A_HEADER),
+        debar_path: ObjectPath(vec![content_of(object)]),
+        input_file: exported.input_file.clone(),
+        exported_objects: exported.exported_objects.clone(),
+    };
+    let reference = ReferenceStandIn::default().extracting_with(
+        Extractor::MailParts,
+        TEXT_BELOW_A_HEADER,
+        &[TEXT, MAIL_PART],
+    );
+
+    let found = find_objects(
+        &[request(TEXT), request(MAIL_PART)],
+        &scratch.0.join("found"),
+        &reference,
+    )
+    .unwrap();
+
+    let paths: Vec<ObjectPath> = found.into_iter().map(|object| object.debar_path).collect();
+    assert_eq!(paths, [request(MAIL_PART).debar_path]);
+}
+
+#[test]
 fn an_object_is_found_only_by_the_extractor_that_took_those_bytes_out_of_its_own_container() {
     let scratch = Scratch::new("objects-found");
     let exported = scratch.request(MAIL_MESSAGE, &[MAIL_PART, CARVED], "Html.Big");

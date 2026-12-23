@@ -10,6 +10,7 @@ use sha2::{Digest as _, Sha256 as Sha256Hasher};
 
 use crate::difference::{Difference, DifferenceKind, ObjectPath, short_hash};
 use crate::inputs::{Inputs, InputsError};
+use crate::message_body::body_below_the_header;
 use crate::observer::ObserverError;
 use crate::run::ComparedInput;
 
@@ -388,7 +389,7 @@ pub fn find_objects(
             return Err(ProofError::ExtractionUnfinished { directory });
         }
         for extractor in Extractor::ALL {
-            let found = contents_under(&directory.join(extractor.name()))?;
+            let found = members_found(&containers, container, &directory, extractor)?;
             members.extend(
                 found
                     .into_keys()
@@ -778,7 +779,7 @@ impl LoneProofs {
                     if stopped_by_a_limit(&directory, extractor)? {
                         self.stopped.insert(container);
                     }
-                    let members = contents_under(&directory.join(extractor.name()))?;
+                    let members = members_found(&containers, container, &directory, extractor)?;
                     by_extractor.insert(extractor, members.keys().copied().collect());
                     for (member, file) in members {
                         self.shown_in_input.entry(member).or_insert(file);
@@ -1166,6 +1167,28 @@ fn marker_present(marker: &Path) -> Result<bool, ProofError> {
         path: marker.to_owned(),
         error,
     })
+}
+
+fn members_found(
+    containers: &BTreeMap<Sha256, PathBuf>,
+    container: Sha256,
+    extracted: &Path,
+    extractor: Extractor,
+) -> Result<BTreeMap<Sha256, PathBuf>, ProofError> {
+    let mut members = contents_under(&extracted.join(extractor.name()))?;
+    if extractor == Extractor::MailParts
+        && !members.is_empty()
+        && let Some(message) = containers.get(&container)
+    {
+        let content = fs::read(message).map_err(|error| ProofError::Gathering {
+            path: message.clone(),
+            error,
+        })?;
+        if let Some(body) = body_below_the_header(&content) {
+            members.remove(&Sha256::from_digest(Sha256Hasher::digest(body).into()));
+        }
+    }
+    Ok(members)
 }
 
 fn contents_under(directory: &Path) -> Result<BTreeMap<Sha256, PathBuf>, ProofError> {
