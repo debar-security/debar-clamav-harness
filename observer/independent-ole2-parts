@@ -306,7 +306,7 @@ def inflated_without_a_header(compressed, surely_ended, largest):
         raise NotSureOfThePart("damaged-compression") from error
     if len(content) > largest:
         raise TooLarge
-    if not inflater.eof or not surely_ended(content, inflater.unused_data):
+    if not content or not inflater.eof or not surely_ended(content, inflater.unused_data):
         raise NotSureOfThePart("damaged-compression")
     return content, inflater.unused_data
 
