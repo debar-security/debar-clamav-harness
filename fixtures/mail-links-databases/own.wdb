@@ -1,0 +1,3 @@
+M:mailer.net:www.bank.example.com
+X:.+\.partner\.net([/?].*)?:.+\.bank\.example\.com([/?].*)?
+Y:.+\.agent\.net:www\.bank\.example\.com
