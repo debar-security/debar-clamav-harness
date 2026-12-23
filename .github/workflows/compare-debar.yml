@@ -10,7 +10,7 @@ on:
       - "*known-differences*.jsonl"
       - "debar-expected-*.jsonl"
       - "debar-refused-*.jsonl"
-      - debar-additions.jsonl
+      - "debar-additions*.jsonl"
       - fixtures/**
       - builder/**
       - harness/**
@@ -200,6 +200,11 @@ jobs:
             known-differences: debar-known-differences-ole2.jsonl
             fixture-sets: ole2-parts
             expectations: debar-refused-ole2-parts-in-a-normal-scan.jsonl debar-refused-ole2-parts.jsonl
+          - name: the old archives
+            known-differences: debar-known-differences-old-archives.jsonl
+            additions: debar-additions-old-archives.jsonl
+            fixture-sets: old-archives
+            expectations: debar-expected-old-archives.jsonl debar-refused-old-archives.jsonl
           - name: the packed Windows executables
             known-differences: debar-known-differences-packed-executables.jsonl
             fixture-sets: packed-executables
@@ -269,7 +274,7 @@ jobs:
       debar-repository: debar-security/debar
       debar-ref: ${{ needs.choose.outputs.debar-sha }}
       known-differences: ${{ matrix.known-differences }}
-      additions: debar-additions.jsonl
+      additions: ${{ matrix.additions || 'debar-additions.jsonl' }}
       built-target: ${{ matrix.built-target || '' }}
       boundary-sample: ${{ matrix.boundary-sample || '2000' }}
       extended-sample: ${{ matrix.extended-sample || '1000000' }}

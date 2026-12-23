@@ -174,7 +174,7 @@ jobs:
           for set in $FIXTURE_SETS; do
             case "$set" in
               basic) harness/fixtures/build fixtures ;;
-              scan-core | containers | cpio | ole2 | ole2-parts | rar | rar-carriers | packed-executables | own-types | mail-links) "harness/fixtures/build-$set" fixtures ;;
+              scan-core | containers | cpio | ole2 | ole2-parts | old-archives | rar | rar-carriers | packed-executables | own-types | mail-links) "harness/fixtures/build-$set" fixtures ;;
               *) echo "unknown fixture set $set" >&2; exit 2 ;;
             esac
           done

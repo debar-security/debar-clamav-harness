@@ -1,0 +1,403 @@
+#!/usr/bin/python3 -I
+import bz2
+import pathlib
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+
+EXTRACTORS, FIXTURES = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, FIXTURES)
+from old_archives import (
+    ALZ_BZIP2,
+    ALZ_DEFLATE,
+    ALZ_SIZE_WIDTH_AT,
+    ARJ_END,
+    ARJ_FASTEST,
+    ARJ_HUFFMAN,
+    EGG_AZO,
+    EGG_BZIP2,
+    EGG_COMMENT,
+    EGG_DEFLATE,
+    EGG_LZMA,
+    LHA_CODERS,
+    LHA_COMMENT,
+    LHARK_SYSTEM,
+    LONGEST_PM1_RUN,
+    alz_archive,
+    alz_file,
+    arj_archive,
+    arj_coded,
+    arj_file,
+    deflated,
+    egg_archive,
+    egg_block,
+    egg_field,
+    egg_file,
+    egg_file_of,
+    lha_archive,
+    lha_file,
+    lhark_coded,
+    lzh_coded,
+    with_its_last_byte_left_out,
+)
+from ole2_documents import filler
+
+LARGEST_PART = 1 << 20
+OPENED = 0
+NOT_SUCH_AN_ARCHIVE = 3
+STOPPED_BY_A_LIMIT = 4
+MORE_THAN_THE_BOUND = 0xFFFFFFF0
+
+FIRST = filler(700, "first")
+SECOND = filler(1500, "second")
+THIRD = filler(900, "third")
+COMMENT = b"a comment of some length"
+
+
+class Extraction:
+    def __init__(self, extractor, content):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "archive")
+            source.write_bytes(content)
+            parts = pathlib.Path(scratch, "parts")
+            parts.mkdir()
+            run = subprocess.run(
+                [sys.executable, "-I", f"{EXTRACTORS}/{extractor}", source, parts, str(LARGEST_PART)],
+                stderr=subprocess.PIPE,
+                timeout=60,
+            )
+            self.status = run.returncode
+            self.errors = run.stderr.decode()
+            self.credited = sorted(part.read_bytes() for part in parts.iterdir())
+            failed = pathlib.Path(scratch, "parts.failed")
+            refused = failed.read_text().splitlines() if failed.exists() else []
+            self.refused = [line.split("\t")[1] for line in refused]
+            self.written_beside = sorted(
+                path.name for path in pathlib.Path(scratch).iterdir() if not path.name.startswith(("archive", "parts"))
+            )
+
+
+def with_a_byte_changed(content, at):
+    return content[:at] + bytes([content[at] ^ 0xFF]) + content[at + 1 :]
+
+
+class ReadsArchives:
+    def assert_credited(self, content, *parts, refused=()):
+        extraction = Extraction(self.extractor, content)
+        self.assertEqual(extraction.status, OPENED, extraction.errors)
+        self.assertEqual(extraction.credited, sorted(parts))
+        self.assertEqual(extraction.refused, list(refused))
+        self.assertEqual(extraction.written_beside, [])
+
+    def assert_not_opened(self, content, status):
+        extraction = Extraction(self.extractor, content)
+        self.assertEqual(extraction.status, status, extraction.errors)
+        self.assertEqual(extraction.errors, "")
+
+    def test_a_file_of_another_kind_is_not_such_an_archive(self):
+        others = [
+            b"",
+            self.good[:1],
+            b"plain text that names " + self.good[:8],
+            b"PK\x03\x04" + bytes(40),
+            *(archive for name, archive in GOOD_ARCHIVES.items() if name != self.extractor),
+        ]
+        for other in others:
+            with self.subTest(start=other[:8]):
+                self.assert_not_opened(other, NOT_SUCH_AN_ARCHIVE)
+
+    def test_an_archive_larger_than_the_bound_is_not_read(self):
+        self.assert_not_opened(self.good + bytes(LARGEST_PART), STOPPED_BY_A_LIMIT)
+
+    def test_an_archive_cut_anywhere_credits_nothing_but_whole_files(self):
+        whole = Extraction(self.extractor, self.good).credited
+        for length in range(8, len(self.good), 41):
+            with self.subTest(length=length):
+                cut = Extraction(self.extractor, self.good[:length])
+                self.assertIn(cut.status, (OPENED, NOT_SUCH_AN_ARCHIVE))
+                self.assertEqual(cut.errors, "")
+                self.assertEqual([part for part in cut.credited if part not in whole], [])
+
+    def test_a_changed_byte_never_credits_other_content(self):
+        whole = Extraction(self.extractor, self.good).credited
+        for at in range(8, len(self.good), 41):
+            with self.subTest(at=at):
+                changed = Extraction(self.extractor, with_a_byte_changed(self.good, at))
+                self.assertIn(changed.status, (OPENED, STOPPED_BY_A_LIMIT))
+                self.assertEqual(changed.errors, "")
+                self.assertEqual([part for part in changed.credited if part not in whole], [])
+
+
+class ArjParts(ReadsArchives, unittest.TestCase):
+    extractor = "independent-arj-parts"
+    good = arj_archive(arj_file(b"first", FIRST), arj_file(b"second", SECOND, ARJ_HUFFMAN))
+
+    def test_a_file_of_each_method_is_credited(self):
+        for method in (0, 1, 2, 3, ARJ_FASTEST):
+            packed = arj_coded(SECOND) if method in (2, 3) else None
+            with self.subTest(method=method):
+                self.assert_credited(arj_archive(arj_file(b"file", SECOND, method, packed=packed)), SECOND)
+
+    def test_comments_and_extended_headers_are_credited_as_they_are_stored(self):
+        archive = arj_archive(
+            arj_file(b"file", FIRST, comment=COMMENT, extended=[THIRD]), comment=b"archive: " + COMMENT, extended=[SECOND]
+        )
+        stored = [struct.pack("<H", len(one)) + one + struct.pack("<I", zlib.crc32(one)) for one in (THIRD, SECOND)]
+        self.assert_credited(archive, FIRST, COMMENT, b"archive: " + COMMENT, *stored)
+
+    def test_a_header_whose_check_fails_credits_neither_its_comment_nor_its_file(self):
+        damaged = with_a_byte_changed(arj_file(b"file", FIRST, comment=COMMENT), 30)
+        self.assert_credited(arj_archive(damaged, arj_file(b"next", SECOND)), SECOND, refused=["damaged-header"])
+
+    def test_a_file_with_spare_bytes_or_a_repeat_past_its_end_is_credited_at_its_listed_size(self):
+        listed = FIRST + b"=" * 40
+        past_its_end = lzh_coded(listed, 5, 26000, steps=[*listed[:-20], (100, 1)])
+        for content, packed in ((SECOND, arj_coded(SECOND) + b"spare"), (listed, past_its_end)):
+            with self.subTest(size=len(content)):
+                self.assert_credited(arj_archive(arj_file(b"file", content, ARJ_HUFFMAN, packed=packed)), content)
+
+    def test_a_file_that_fails_its_check_or_its_size_is_refused(self):
+        for method in (0, ARJ_HUFFMAN, ARJ_FASTEST):
+            for lie in ({"crc": 1}, {"size": len(SECOND) - 1}, {"size": len(SECOND) + 1}):
+                with self.subTest(method=method, lie=lie):
+                    self.assert_credited(
+                        arj_archive(arj_file(b"file", SECOND, method, **lie)), refused=["fails-its-check"]
+                    )
+
+    def test_a_file_no_one_can_vouch_for_is_refused(self):
+        for changes, reason in (
+            ({"flags": 0x01}, "encrypted"),
+            ({"flags": 0x04}, "in-several-volumes"),
+            ({"flags": 0x08}, "in-several-volumes"),
+            ({"method": 9}, "unknown-method"),
+        ):
+            with self.subTest(reason=reason, changes=changes):
+                archive = arj_archive(arj_file(b"file", FIRST, **changes), arj_file(b"next", SECOND))
+                self.assert_credited(archive, SECOND, refused=[reason])
+
+    def test_the_files_of_a_second_archive_are_credited(self):
+        self.assert_credited(self.good + arj_archive(arj_file(b"third", THIRD, ARJ_FASTEST)), FIRST, SECOND, THIRD)
+
+    def test_a_name_with_a_path_or_an_option_in_it_is_never_used(self):
+        for name in (b"../../outside", b"/outside", b"-ooutside", b"@list"):
+            with self.subTest(name=name):
+                self.assert_credited(arj_archive(arj_file(name, SECOND, ARJ_HUFFMAN)), SECOND)
+
+    def test_a_file_that_says_it_is_larger_than_the_bound_stops_the_extraction(self):
+        self.assert_not_opened(
+            arj_archive(arj_file(b"file", FIRST, ARJ_HUFFMAN, size=MORE_THAN_THE_BOUND)), STOPPED_BY_A_LIMIT
+        )
+
+    def test_files_larger_together_than_the_bound_stop_the_extraction(self):
+        half = bytes(LARGEST_PART // 2 + 1)
+        archive = arj_archive(*[arj_file(b"file", half, ARJ_HUFFMAN)] * 2)
+        self.assert_not_opened(archive, STOPPED_BY_A_LIMIT)
+
+    def test_an_archive_with_only_its_end_mark_behind_its_header_credits_nothing(self):
+        self.assert_credited(arj_archive() + ARJ_END)
+
+
+class LhaParts(ReadsArchives, unittest.TestCase):
+    extractor = "independent-lha-parts"
+    good = lha_archive(
+        lha_file(b"first", FIRST, level=1, with_check=True), lha_file(b"second", SECOND, b"-lh5-", 2, with_check=True)
+    )
+
+    def test_a_file_of_each_method_lhasa_reads_is_credited_at_each_header_level(self):
+        for method in sorted(set(LHA_CODERS) - {b"-lh2-", b"-lh3-", b"-lhd-"}):
+            content = {b"-pm1-": THIRD[:LONGEST_PM1_RUN]}.get(method, THIRD)
+            for level in range(4):
+                with self.subTest(method=method, level=level):
+                    self.assert_credited(lha_archive(lha_file(b"file", content, method, level)), content)
+
+    def test_a_file_lhark_packed_is_credited(self):
+        archive = lha_archive(lha_file(b"file", SECOND, b"-lh7-", 1, packed=lhark_coded(SECOND), system=LHARK_SYSTEM))
+        self.assert_credited(archive, SECOND)
+
+    def test_a_file_whose_packer_left_out_the_last_byte_is_credited(self):
+        content, packed = with_its_last_byte_left_out(
+            LHA_CODERS[b"-lh5-"], (filler(1000 + more, "left out") + bytes(2) for more in range(50))
+        )
+        self.assert_credited(lha_archive(lha_file(b"file", content, b"-lh5-", packed=packed)), content)
+
+    def test_a_file_of_a_method_no_reader_in_the_image_reads_is_refused(self):
+        for method in (b"-lh2-", b"-lh3-", b"-lh9-", b"-pm5-"):
+            packed = LHA_CODERS.get(method, bytes)(FIRST)
+            with self.subTest(method=method):
+                archive = lha_archive(lha_file(b"file", FIRST, method, packed=packed), lha_file(b"next", SECOND))
+                self.assert_credited(archive, SECOND, refused=["no-reader-for-its-method"])
+
+    def test_the_bytes_behind_the_system_in_a_header_the_header_fields_and_the_data_of_a_directory_are_credited(self):
+        archive = lha_archive(
+            lha_file(b"area", FIRST, area=b"U" + THIRD[:90]),
+            lha_file(b"area", FIRST, level=1, system=b"U", area=THIRD[:80]),
+            lha_file(b"fields", SECOND, level=2, extensions=[(LHA_COMMENT, COMMENT), (0x7A, THIRD[:50])]),
+            lha_file(b"folder", THIRD, b"-lhd-"),
+        )
+        self.assert_credited(archive, FIRST, THIRD[:90], FIRST, THIRD[:80], SECOND, COMMENT, THIRD[:50], THIRD)
+
+    def test_the_fields_of_a_header_nothing_vouches_for_are_refused(self):
+        lying = lha_file(b"file", FIRST, level=2, crc=1, extensions=[(LHA_COMMENT, COMMENT)])
+        self.assert_credited(lha_archive(lying), refused=["fails-its-check", "unchecked-header"])
+
+    def test_the_fields_of_a_header_whose_own_check_holds_are_credited_though_its_file_is_refused(self):
+        lying = lha_file(b"file", FIRST, level=2, crc=1, extensions=[(LHA_COMMENT, COMMENT)], with_check=True)
+        self.assert_credited(lha_archive(lying), COMMENT, refused=["fails-its-check"])
+
+    def test_a_header_whose_check_fails_is_refused_and_the_file_behind_it_credited(self):
+        for level, at in ((0, 1), (1, 1), (2, 13), (3, 13)):
+            with self.subTest(level=level):
+                damaged = with_a_byte_changed(lha_file(b"file", FIRST, level=level, with_check=level > 0), at)
+                self.assert_credited(
+                    lha_archive(damaged, lha_file(b"next", SECOND)), SECOND, refused=["damaged-header"]
+                )
+
+    def test_a_file_that_fails_its_check_or_is_cut_short_is_refused(self):
+        for method in (b"-lh0-", b"-lh1-", b"-lh5-", b"-lhx-"):
+            with self.subTest(method=method):
+                self.assert_credited(lha_archive(lha_file(b"file", SECOND, method, crc=1)), refused=["fails-its-check"])
+                self.assert_credited(lha_file(b"file", SECOND, method)[:-5], refused=["cut-short"])
+
+    def test_the_files_of_a_second_archive_are_credited(self):
+        self.assert_credited(self.good + lha_archive(lha_file(b"third", THIRD, b"-lh1-")), FIRST, SECOND, THIRD)
+
+    def test_a_name_with_a_path_or_an_option_in_it_is_never_used(self):
+        for name in (b"../../outside", b"/outside", b"-woutside"):
+            with self.subTest(name=name):
+                self.assert_credited(lha_archive(lha_file(name, SECOND, b"-lh5-", 2)), SECOND)
+
+    def test_a_file_that_says_it_is_larger_than_the_bound_stops_the_extraction(self):
+        lying = bytearray(lha_file(b"file", FIRST, b"-lh5-"))
+        lying[11:15] = struct.pack("<I", MORE_THAN_THE_BOUND)
+        lying[1] = sum(lying[2 : 2 + lying[0]]) & 0xFF
+        self.assert_not_opened(lha_archive(bytes(lying)), STOPPED_BY_A_LIMIT)
+
+
+class EggParts(ReadsArchives, unittest.TestCase):
+    extractor = "independent-egg-parts"
+    good = egg_archive(egg_file_of(b"first", FIRST), egg_file_of(b"second", SECOND, EGG_LZMA))
+
+    def test_a_file_of_each_method_and_of_blocks_of_several_is_credited(self):
+        methods = (0, EGG_DEFLATE, EGG_BZIP2, EGG_LZMA)
+        for method in methods:
+            with self.subTest(method=method):
+                self.assert_credited(egg_archive(egg_file_of(b"file", SECOND, method)), SECOND)
+        blocks = [egg_block(SECOND[at : at + 400], method) for at, method in zip(range(0, 1600, 400), methods)]
+        self.assert_credited(egg_archive(egg_file(b"file", len(SECOND), *blocks)), SECOND)
+
+    def test_the_files_of_a_solid_archive_are_cut_from_its_blocks_by_their_sizes(self):
+        run = FIRST + SECOND + THIRD
+        files = [egg_file(b"file", len(one)) for one in (FIRST, SECOND, THIRD)]
+        blocks = egg_block(run[:1000], EGG_LZMA), egg_block(run[1000:], EGG_DEFLATE)
+        self.assert_credited(egg_archive(*files, *blocks, solid=True), FIRST, SECOND, THIRD)
+
+    def test_no_file_of_a_solid_archive_is_credited_unless_every_block_and_size_holds(self):
+        run = FIRST + SECOND
+        first, second = egg_file(b"first", len(FIRST)), egg_file(b"second", len(SECOND))
+        for records in (
+            (first, second, egg_block(run[:1000]), egg_block(run[1000:], EGG_DEFLATE, crc=1)),
+            (first, egg_file(b"second", len(SECOND) - 1), egg_block(run)),
+        ):
+            self.assert_credited(egg_archive(*records, solid=True), refused=["fails-its-check"])
+
+    def test_the_comments_of_an_archive_and_of_a_file_are_credited(self):
+        archive = egg_archive(egg_file_of(b"file", FIRST, comment=COMMENT), egg_field(EGG_COMMENT, b"archive: " + COMMENT))
+        self.assert_credited(archive, FIRST, COMMENT, b"archive: " + COMMENT)
+
+    def test_an_encrypted_comment_is_not_credited(self):
+        self.assert_credited(egg_archive(egg_file_of(b"file", FIRST), egg_field(EGG_COMMENT, COMMENT, flags=4)), FIRST, refused=["damaged-structure"])
+
+    def test_a_file_behind_an_unknown_record_is_credited(self):
+        archive = egg_archive(egg_file_of(b"first", FIRST), b"\1\2\3\4 unknown", egg_file_of(b"second", SECOND, EGG_DEFLATE))
+        self.assert_credited(archive, FIRST, SECOND, refused=["damaged-structure"])
+
+    def test_the_files_of_a_second_archive_are_credited(self):
+        self.assert_credited(self.good + egg_archive(egg_file_of(b"third", THIRD, EGG_BZIP2)), FIRST, SECOND, THIRD)
+
+    def test_a_file_that_fails_its_check_or_its_size_is_refused(self):
+        for method in (0, EGG_DEFLATE, EGG_BZIP2, EGG_LZMA):
+            with self.subTest(method=method):
+                self.assert_credited(egg_archive(egg_file_of(b"file", FIRST, method, crc=1)), refused=["fails-its-check"])
+                self.assert_credited(
+                    egg_archive(egg_file(b"file", len(FIRST) + 1, egg_block(FIRST, method))), refused=["fails-its-check"]
+                )
+
+    def test_a_block_that_does_not_decode_to_its_size_is_refused(self):
+        for method in (EGG_DEFLATE, EGG_BZIP2, EGG_LZMA):
+            for packed in (b"", b"\xff" * 40):
+                with self.subTest(method=method, packed=packed[:1]):
+                    extraction = Extraction(
+                        self.extractor, egg_archive(egg_file(b"file", len(FIRST), egg_block(FIRST, method, packed=packed)))
+                    )
+                    self.assertEqual((extraction.status, extraction.credited, len(extraction.refused)), (OPENED, [], 1))
+
+    def test_a_block_of_azo_is_refused(self):
+        archive = egg_archive(egg_file(b"file", len(FIRST), egg_block(FIRST, EGG_AZO, packed=THIRD)))
+        self.assert_credited(archive, refused=["no-reader-for-its-method"])
+
+    def test_a_block_that_unpacks_to_more_than_the_bound_stops_the_extraction(self):
+        large = bytes(LARGEST_PART + 1)
+        for method in (EGG_DEFLATE, EGG_BZIP2, EGG_LZMA):
+            with self.subTest(method=method):
+                self.assert_not_opened(egg_archive(egg_file_of(b"file", large, method)), STOPPED_BY_A_LIMIT)
+
+
+class AlzParts(ReadsArchives, unittest.TestCase):
+    extractor = "independent-alz-parts"
+    good = alz_archive(alz_file(b"first", FIRST), alz_file(b"second", SECOND, ALZ_BZIP2))
+
+    def test_a_file_of_each_method_is_credited_whatever_the_width_of_its_sizes(self):
+        for method in (0, ALZ_BZIP2, ALZ_DEFLATE):
+            for size_bytes in (2, 4, 8):
+                with self.subTest(method=method, size_bytes=size_bytes):
+                    self.assert_credited(alz_archive(alz_file(b"file", SECOND, method, size_bytes=size_bytes)), SECOND)
+
+    def test_a_file_stored_as_a_whole_bzip2_stream_is_credited(self):
+        self.assert_credited(alz_archive(alz_file(b"file", SECOND, ALZ_BZIP2, packed=bz2.compress(SECOND))), SECOND)
+
+    def test_an_alz_block_is_credited_wherever_in_its_last_byte_it_ends(self):
+        for length in range(300, 316):
+            content = filler(length, "a block")
+            with self.subTest(length=length):
+                self.assert_credited(alz_archive(alz_file(b"file", content, ALZ_BZIP2)), content)
+
+    def test_a_file_that_fails_its_check_or_its_size_is_refused(self):
+        self.assert_credited(alz_archive(alz_file(b"file", SECOND, crc=1)), refused=["fails-its-check"])
+        self.assert_credited(alz_archive(alz_file(b"file", SECOND, ALZ_DEFLATE, crc=1)), refused=["fails-its-check"])
+        self.assert_credited(alz_archive(alz_file(b"file", SECOND, ALZ_DEFLATE, packed=deflated(FIRST))), refused=["damaged-data"])
+        for packed in (b"DLZ\1DLZ\2", b"DLZ\1" + b"\xff" * 40 + b"DLZ\2", b"\xff" * 40):
+            with self.subTest(packed=packed[:5]):
+                self.assert_credited(alz_archive(alz_file(b"file", SECOND, ALZ_BZIP2, packed=packed)), refused=["damaged-data"])
+
+    def test_an_alz_block_whose_checksum_no_last_byte_gives_is_refused(self):
+        archive = alz_archive(alz_file(b"file", SECOND, ALZ_BZIP2, crc=zlib.crc32(FIRST)))
+        self.assert_credited(archive, refused=["fails-its-check"])
+
+    def test_a_file_behind_a_damaged_header_is_credited(self):
+        damaged = with_a_byte_changed(alz_file(b"file", FIRST), ALZ_SIZE_WIDTH_AT)
+        self.assert_credited(alz_archive(damaged, alz_file(b"next", SECOND)), SECOND, refused=["damaged-header"])
+
+    def test_the_files_of_a_second_archive_are_credited(self):
+        self.assert_credited(self.good + alz_archive(alz_file(b"third", THIRD, ALZ_DEFLATE)), FIRST, SECOND, THIRD)
+
+    def test_an_encrypted_file_and_one_of_an_unknown_method_are_refused(self):
+        encrypted = bytearray(alz_file(b"file", FIRST))
+        encrypted[ALZ_SIZE_WIDTH_AT] |= 1
+        self.assert_credited(alz_archive(bytes(encrypted)), refused=["encrypted"])
+        self.assert_credited(alz_archive(alz_file(b"file", FIRST, 7, packed=FIRST)), refused=["no-reader-for-its-method"])
+
+    def test_files_larger_than_the_bound_stop_the_extraction(self):
+        large = bytes(LARGEST_PART + 1)
+        for method in (ALZ_BZIP2, ALZ_DEFLATE):
+            with self.subTest(method=method):
+                self.assert_not_opened(alz_archive(alz_file(b"file", large, method)), STOPPED_BY_A_LIMIT)
+
+
+GOOD_ARCHIVES = {kind.extractor: kind.good for kind in (ArjParts, LhaParts, EggParts, AlzParts)}
+
+if __name__ == "__main__":
+    unittest.main(argv=sys.argv[:1])
