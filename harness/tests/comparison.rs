@@ -444,11 +444,86 @@ fn without_every_match_a_name_of_another_class_than_the_reference_reports_is_a_d
     let debar = top_level_detecting(Verdict::StrongIndicator, &["PUA.Win.Tool.Packed-1"]);
     assert_eq!(
         first_match_kinds(&reference, &reference_every_match, &debar),
-        [DifferenceKind::DetectionOfAnotherClass {
-            debar_path: path(&[]),
-            signature: "PUA.Win.Tool.Packed-1".to_owned(),
-        }]
+        [
+            DifferenceKind::VerdictWithoutItsDetection {
+                debar: Verdict::StrongIndicator,
+            },
+            DifferenceKind::DetectionOfAnotherClass {
+                debar_path: path(&[]),
+                signature: "PUA.Win.Tool.Packed-1".to_owned(),
+            },
+        ]
     );
+}
+
+fn without_its_detection(debar: Verdict) -> DifferenceKind {
+    DifferenceKind::VerdictWithoutItsDetection { debar }
+}
+
+#[test]
+fn without_every_match_a_debar_report_that_says_infected_and_names_nothing_is_a_difference() {
+    for (verdict, signature) in [
+        (Verdict::StrongIndicator, "Win.Trojan.Mini-50"),
+        (Verdict::PotentiallyUnwanted, "PUA.Win.Tool.Packed-1"),
+    ] {
+        let reference = top_level_detecting(verdict, &[signature]);
+        let debar = top_level_detecting(verdict, &[]);
+
+        assert_eq!(
+            first_match_kinds(&reference, &reference, &debar),
+            [without_its_detection(verdict)]
+        );
+    }
+}
+
+#[test]
+fn without_every_match_a_strong_verdict_that_names_only_unwanted_detections_is_a_difference() {
+    let names = ["PUA.Win.Tool.Packed-1", "Win.Trojan.Mini-50"];
+    let reference = top_level_detecting(Verdict::StrongIndicator, &names);
+    let debar = top_level_detecting(Verdict::StrongIndicator, &["PUA.Win.Tool.Packed-1"]);
+
+    assert_eq!(
+        first_match_kinds(&reference, &reference, &debar),
+        [without_its_detection(Verdict::StrongIndicator)]
+    );
+}
+
+#[test]
+fn a_verdict_without_its_detection_is_a_difference_whatever_the_reference_says() {
+    let debar = top_level_detecting(Verdict::StrongIndicator, &[]);
+    let silent = top_level_detecting(Verdict::NothingFound, &[]);
+
+    assert_eq!(
+        kinds(&debar, &debar),
+        [without_its_detection(Verdict::StrongIndicator)]
+    );
+    assert_eq!(
+        kinds(&silent, &debar),
+        [
+            DifferenceKind::VerdictDiffers {
+                reference: Verdict::NothingFound,
+                debar: Verdict::StrongIndicator,
+            },
+            without_its_detection(Verdict::StrongIndicator),
+        ]
+    );
+}
+
+#[test]
+fn a_verdict_with_its_detection_on_any_object_is_no_difference() {
+    let both = report(
+        Verdict::PotentiallyUnwanted,
+        vec![
+            object(0, None, 0, "CL_TYPE_ZIP", 1),
+            detected(
+                object(1, Some(0), 1, "CL_TYPE_HTML", 2),
+                &["Heuristics.Phishing.Email"],
+            ),
+        ],
+    );
+
+    assert_eq!(kinds(&both, &both), []);
+    assert_eq!(first_match_kinds(&both, &both, &both), []);
 }
 
 #[test]
@@ -495,10 +570,13 @@ fn detections_on_the_top_level_object_have_an_empty_path() {
     );
     assert_eq!(
         kinds(&reference, &debar),
-        [DifferenceKind::DetectionOnlyInReference {
-            path: ObjectPath(vec![]),
-            signature: "Eicar".to_owned(),
-        }]
+        [
+            without_its_detection(Verdict::StrongIndicator),
+            DifferenceKind::DetectionOnlyInReference {
+                path: ObjectPath(vec![]),
+                signature: "Eicar".to_owned(),
+            },
+        ]
     );
 }
 

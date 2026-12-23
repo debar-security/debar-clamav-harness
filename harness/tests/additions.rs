@@ -788,9 +788,9 @@ fn the_known_differences_refuse_every_kind_of_addition() {
 #[test]
 fn the_known_differences_refuse_a_stronger_verdict_from_debar_and_keep_a_weaker_one() {
     for stronger in [
-        r#"{"kind":"verdict_differs","reference":"nothing_found","debar":"strong_indicator"}"#,
-        r#"{"kind":"verdict_differs","reference":"potentially_unwanted","debar":"strong_indicator"}"#,
-        r#"{"kind":"verdict_differs","reference":"nothing_found","debar":"potentially_unwanted","gap":"a gap"}"#,
+        r#"{"input":"abababababababababababababababababababababababababababababababab","kind":"verdict_differs","reference":"nothing_found","debar":"strong_indicator"}"#,
+        r#"{"input":"abababababababababababababababababababababababababababababababab","kind":"verdict_differs","reference":"potentially_unwanted","debar":"strong_indicator"}"#,
+        r#"{"input":"abababababababababababababababababababababababababababababababab","kind":"verdict_differs","reference":"nothing_found","debar":"potentially_unwanted","gap":"a gap"}"#,
     ] {
         assert!(
             matches!(
@@ -801,9 +801,9 @@ fn the_known_differences_refuse_a_stronger_verdict_from_debar_and_keep_a_weaker_
         );
     }
     for weaker_or_unordered in [
-        r#"{"kind":"verdict_differs","reference":"strong_indicator","debar":"nothing_found"}"#,
-        r#"{"kind":"verdict_differs","reference":"trusted","debar":"strong_indicator"}"#,
-        r#"{"kind":"verdict_differs","debar":"nothing_found","gap":"a gap"}"#,
+        r#"{"input":"abababababababababababababababababababababababababababababababab","kind":"verdict_differs","reference":"strong_indicator","debar":"nothing_found"}"#,
+        r#"{"input":"abababababababababababababababababababababababababababababababab","kind":"verdict_differs","reference":"trusted","debar":"strong_indicator"}"#,
+        r#"{"input":"abababababababababababababababababababababababababababababababab","kind":"verdict_differs","reference":"potentially_unwanted","debar":"nothing_found","gap":"a gap"}"#,
     ] {
         assert!(
             KnownDifferences::read(weaker_or_unordered.as_bytes()).is_ok(),
@@ -2052,4 +2052,27 @@ fn the_committed_additions_admit_the_parts_of_an_ole2_document_and_what_they_hol
         ),
         []
     );
+}
+
+#[test]
+fn a_rule_that_admits_nothing_in_a_run_is_reported_and_one_that_admits_an_object_is_not() {
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &additions(&format!("{}\n{}", zip64_admission(), mail_part_admission())),
+        &Proofs::default(),
+        &inputs(&[1]),
+        vec![only_in_debar_at(&[7], "CL_TYPE_HTML", "CL_TYPE_ZIP")],
+    );
+
+    let not_used: Vec<String> = judgement
+        .additions
+        .rules_not_used
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        not_used,
+        [r#"{"container_type":"CL_TYPE_MAIL","kind":"object_only_in_debar"}"#]
+    );
+    assert!(!judgement.fails());
 }

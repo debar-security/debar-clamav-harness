@@ -1,11 +1,12 @@
 #![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use harness::difference::{Difference, DifferenceKind, ObjectPath};
 use harness::proof::Proofs;
 use harness::ratchet::{Additions, DifferenceListError, Judgement, KnownDifferences, judge};
-use harness_report::{Limit, Sha256};
+use harness_report::{Limit, Sha256, Verdict};
 
 fn sha(fill: u8) -> Sha256 {
     Sha256::from_digest([fill; 32])
@@ -146,55 +147,70 @@ fn a_malformed_line_in_the_known_list_is_named() {
     ));
 }
 
-fn rules(lines: &str) -> KnownDifferences {
-    KnownDifferences::read(lines.as_bytes()).unwrap()
-}
-
-#[test]
-fn a_line_without_an_input_is_a_rule_covering_every_difference_with_its_fields() {
-    let known = rules(r#"{"kind":"detection_only_in_reference","signature":"Eicar"}"#);
-
-    let judgement = judge_known(
-        &known,
-        &inputs(&[1, 2]),
-        vec![
-            missed_detection(1, "Eicar"),
-            missed_detection(1, "Eicar"),
-            missed_detection(2, "Eicar"),
-            missed_detection(2, "Other"),
-        ],
+fn refusal(line: &str) -> String {
+    let refused = KnownDifferences::read(line.as_bytes()).unwrap_err();
+    assert!(
+        matches!(refused, DifferenceListError::Malformed { line: 1, .. }),
+        "{line}: {refused}"
     );
-
-    assert_eq!(judgement.known.len(), 3);
-    assert_eq!(judgement.new, [missed_detection(2, "Other")]);
-    assert_eq!(judgement.rules_not_used, Vec::new());
+    refused.to_string()
 }
 
 #[test]
-fn a_rule_that_covers_nothing_in_a_run_is_reported_without_failing() {
-    let judgement = judge_known(
-        &rules(r#"{"kind":"type_differs","debar":null}"#),
-        &inputs(&[1]),
-        vec![],
-    );
-
-    assert_eq!(judgement.rules_not_used.len(), 1);
-    assert!(!judgement.fails());
+fn a_known_difference_that_names_no_input_is_refused_whatever_it_names_besides() {
+    for line in [
+        r#"{"kind":"detection_only_in_reference"}"#,
+        r#"{"kind":"detection_only_in_reference","path":[],"signature":"Eicar","gap":"not built"}"#,
+        r#"{"kind":"verdict_differs","reference":"strong_indicator","debar":"nothing_found"}"#,
+        r#"{"kind":"type_differs","debar":null}"#,
+        r#"{"kind":"limit_only_in_debar","limit":"damaged-structure"}"#,
+        r#"{"signature":"Eicar"}"#,
+        r"{}",
+    ] {
+        assert!(refusal(line).contains("names the one input"), "{line}");
+    }
+    assert!(refusal(r#"{"input":null,"kind":"type_differs"}"#).contains("names the one input"));
 }
 
 #[test]
-fn a_line_with_neither_an_input_nor_a_kind_is_malformed() {
-    assert!(matches!(
-        KnownDifferences::read(r#"{"signature":"Eicar"}"#.as_bytes()),
-        Err(DifferenceListError::Malformed { line: 1, .. })
-    ));
+fn a_known_difference_that_names_an_input_and_not_all_it_excuses_is_refused() {
+    let input = sha(1);
+    for rest in [
+        String::new(),
+        r#","kind":"detection_only_in_reference""#.to_owned(),
+        r#","kind":"detection_only_in_reference","path":[]"#.to_owned(),
+        r#","kind":"detection_only_in_reference","signature":"Eicar""#.to_owned(),
+        r#","kind":"verdict_differs","debar":"nothing_found""#.to_owned(),
+        r#","kind":"object_only_in_reference","path":[]"#.to_owned(),
+        r#","kind":"object_only_in_reference","path":[],"detections":[]"#.to_owned(),
+        r#","kind":"type_differs","path":[],"debar":null"#.to_owned(),
+        r#","kind":"limit_only_in_debar""#.to_owned(),
+        r#","kind":"limit_only_in_debar","limit":"patience""#.to_owned(),
+        r#","kind":"detection_only_in_reference","path":[],"signature":"Eicar","any_signature":true"#
+            .to_owned(),
+    ] {
+        refusal(&format!(r#"{{"input":"{input}"{rest}}}"#));
+    }
+}
+
+#[test]
+fn a_verdict_that_names_no_detection_is_never_a_known_difference() {
+    let line = serde_json::to_string(&on(
+        sha(1),
+        DifferenceKind::VerdictWithoutItsDetection {
+            debar: Verdict::StrongIndicator,
+        },
+    ))
+    .unwrap();
+
+    assert!(refusal(&line).contains("contradicts itself"), "{line}");
 }
 
 #[test]
 fn the_gap_a_line_names_is_read_as_its_explanation_and_not_matched() {
-    let known = rules(
-        r#"{"kind":"detection_only_in_reference","signature":"Eicar","gap":"normalised text is not built yet"}"#,
-    );
+    let mut line = serde_json::to_value(missed_detection(1, "Eicar")).unwrap();
+    line["gap"] = "normalised text is not built yet".into();
+    let known = KnownDifferences::read(line.to_string().as_bytes()).unwrap();
 
     let judgement = judge_known(&known, &inputs(&[1]), vec![missed_detection(1, "Eicar")]);
 
@@ -204,10 +220,10 @@ fn the_gap_a_line_names_is_read_as_its_explanation_and_not_matched() {
 
 #[test]
 fn a_gap_that_is_not_text_is_malformed() {
-    assert!(matches!(
-        KnownDifferences::read(r#"{"kind":"type_differs","gap":3}"#.as_bytes()),
-        Err(DifferenceListError::Malformed { line: 1, .. })
-    ));
+    let mut line = serde_json::to_value(missed_detection(1, "Eicar")).unwrap();
+    line["gap"] = 3.into();
+
+    assert!(refusal(&line.to_string()).contains("sentence of text"));
 }
 
 fn limit_only_in_debar(input: u8, limit: Limit) -> Difference {
@@ -237,186 +253,65 @@ fn a_limit_only_debar_reached_is_judged_by_the_known_differences_not_as_an_addit
     assert_eq!(listed.known, [limit_only_in_debar(1, Limit::HeldBytes)]);
 }
 
-#[test]
-fn a_known_difference_rule_can_name_a_limit() {
-    let rule = KnownDifferences::read(
-        r#"{"kind":"limit_only_in_debar","limit":"damaged-structure","gap":"The input's damage is left to the run"}"#
-            .as_bytes(),
-    )
-    .unwrap();
-    let judgement = judge_known(
-        &rule,
-        &inputs(&[1, 2]),
-        vec![
-            limit_only_in_debar(1, Limit::DamagedStructure),
-            limit_only_in_debar(2, Limit::Files),
-        ],
-    );
-    assert_eq!(
-        judgement.known,
-        [limit_only_in_debar(1, Limit::DamagedStructure)]
-    );
-    assert_eq!(judgement.new, [limit_only_in_debar(2, Limit::Files)]);
-}
-
-#[test]
-fn a_limit_line_without_an_input_is_refused_unless_its_limit_is_left_to_the_run_on_every_input() {
-    let schema: serde_json::Value =
-        serde_json::from_str(include_str!("../../schema/report.schema.json")).unwrap();
-    let names = schema["$defs"]["limits"]["items"]["enum"]
-        .as_array()
-        .unwrap();
-    assert_ne!(*names, Vec::<serde_json::Value>::new());
-    for name in names {
-        let limit = Limit::named(name.as_str().unwrap()).unwrap();
-        let wholesale = format!(r#"{{"kind":"limit_only_in_debar","limit":"{limit}"}}"#);
-        let read = KnownDifferences::read(wholesale.as_bytes());
-        if limit == Limit::DamagedStructure {
-            assert!(read.is_ok(), "{limit}");
-            continue;
-        }
-        assert!(
-            matches!(
-                &read,
-                Err(DifferenceListError::Malformed { line: 1, reason })
-                    if reason.contains("names the one input it covers")
-            ),
-            "{limit}"
-        );
-        let pinned = format!(
-            r#"{{"input":"{}","kind":"limit_only_in_debar","limit":"{limit}"}}"#,
-            "ab".repeat(32)
-        );
-        assert!(KnownDifferences::read(pinned.as_bytes()).is_ok(), "{limit}");
-    }
-}
-
-#[test]
-fn a_limit_rule_without_a_limit_is_refused() {
-    let read = KnownDifferences::read(r#"{"kind":"limit_only_in_debar"}"#.as_bytes());
-    assert!(matches!(
-        read,
-        Err(DifferenceListError::Malformed { line: 1, .. })
-    ));
-}
-
-#[test]
-fn a_limit_rule_naming_an_unknown_limit_is_refused() {
-    for line in [
-        r#"{"kind":"limit_only_in_debar","limit":"patience"}"#,
-        r#"{"kind":"limit_only_in_debar","limit":3}"#,
-    ] {
-        let read = KnownDifferences::read(line.as_bytes());
-        assert!(
-            matches!(read, Err(DifferenceListError::Malformed { line: 1, .. })),
-            "{line}"
-        );
-    }
-}
-
-const DEBAR_LISTS: [(&str, &str); 1] = [(
-    "debar-known-differences.jsonl",
-    include_str!("../../debar-known-differences.jsonl"),
-)];
-
-fn inputs_listed_with_undecoded_compression(text: &str) -> Vec<Sha256> {
-    text.lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-        .filter(|line| {
-            line.get("limit").and_then(serde_json::Value::as_str) == Some("undecoded-compression")
-        })
-        .map(|line| {
-            line.get("input")
-                .and_then(serde_json::Value::as_str)
-                .unwrap()
-                .parse()
-                .unwrap()
-        })
-        .collect()
-}
-
 fn on(input: Sha256, kind: DifferenceKind) -> Difference {
     Difference { input, kind }
 }
 
 #[test]
-fn undecoded_compression_is_known_only_on_the_inputs_the_debar_lists_pin_it_to() {
-    for (list, text) in DEBAR_LISTS {
-        let known = KnownDifferences::read(text.as_bytes()).unwrap();
-        let pinned = inputs_listed_with_undecoded_compression(text);
-        assert!(!pinned.is_empty(), "{list}");
-        let unlisted = sha(0xee);
-        assert!(!pinned.contains(&unlisted), "{list}");
-        let undecoded = DifferenceKind::LimitOnlyInDebar {
-            limit: Limit::UndecodedCompression,
-        };
-        let held_bytes = DifferenceKind::LimitOnlyInDebar {
-            limit: Limit::HeldBytes,
-        };
-        let compared: BTreeSet<Sha256> = pinned.iter().copied().chain([unlisted]).collect();
-        let mut differences: Vec<Difference> = pinned
-            .iter()
-            .map(|input| on(*input, undecoded.clone()))
-            .collect();
-        differences.push(on(unlisted, undecoded.clone()));
-        differences.push(on(pinned[0], held_bytes.clone()));
+fn a_limit_on_the_known_list_is_known_on_its_own_input_and_no_other() {
+    let encrypted = |input| limit_only_in_debar(input, Limit::Encrypted);
+    let held_bytes = limit_only_in_debar(1, Limit::HeldBytes);
 
-        let judgement = judge(
-            &known,
-            &Additions::default(),
-            &Proofs::default(),
-            &compared,
-            differences,
-        );
+    let judgement = judge_known(
+        &known(&[encrypted(1)]),
+        &inputs(&[1, 2]),
+        vec![encrypted(1), encrypted(2), held_bytes.clone()],
+    );
 
-        assert_eq!(judgement.known.len(), pinned.len(), "{list}");
-        assert_eq!(
-            judgement.new,
-            [on(unlisted, undecoded.clone()), on(pinned[0], held_bytes)],
-            "{list}"
-        );
-        assert!(judgement.fails(), "{list}");
-    }
+    assert_eq!(judgement.known, [encrypted(1)]);
+    assert_eq!(judgement.new, [encrypted(2), held_bytes]);
+    assert!(judgement.fails());
 }
 
 #[test]
-fn a_detection_in_a_file_debar_left_undecoded_still_fails_the_run() {
-    for (list, text) in DEBAR_LISTS {
-        let known = KnownDifferences::read(text.as_bytes()).unwrap();
-        let input = inputs_listed_with_undecoded_compression(text)[0];
-        let undecoded = on(
-            input,
-            DifferenceKind::LimitOnlyInDebar {
-                limit: Limit::UndecodedCompression,
-            },
-        );
-        let unextracted = on(
-            input,
-            DifferenceKind::ObjectOnlyInReference {
-                path: ObjectPath(vec![sha(0xdd)]),
-                file_type: Some("CL_TYPE_BINARY_DATA".to_owned()),
-                detections: vec!["Test.InsideAnLzxFolder".to_owned()],
-            },
-        );
-        let missed = on(
-            input,
-            DifferenceKind::DetectionOnlyInReference {
-                path: ObjectPath(vec![]),
-                signature: "Test.InsideAnLzxFolder".to_owned(),
-            },
-        );
+fn a_detection_in_a_file_whose_limit_is_known_still_fails_the_run() {
+    let encrypted = limit_only_in_debar(1, Limit::Encrypted);
+    let unextracted = on(
+        sha(1),
+        DifferenceKind::ObjectOnlyInReference {
+            path: ObjectPath(vec![sha(0xdd)]),
+            file_type: Some("CL_TYPE_BINARY_DATA".to_owned()),
+            detections: vec!["Test.InsideAnArchive".to_owned()],
+        },
+    );
+    let missed = missed_detection(1, "Test.InsideAnArchive");
 
-        let judgement = judge(
-            &known,
-            &Additions::default(),
-            &Proofs::default(),
-            &BTreeSet::from([input]),
-            vec![undecoded.clone(), unextracted.clone(), missed.clone()],
-        );
+    let judgement = judge_known(
+        &known(std::slice::from_ref(&encrypted)),
+        &inputs(&[1]),
+        vec![encrypted.clone(), unextracted.clone(), missed.clone()],
+    );
 
-        assert_eq!(judgement.known, [undecoded], "{list}");
-        assert_eq!(judgement.new, [unextracted, missed], "{list}");
-        assert!(judgement.fails(), "{list}");
+    assert_eq!(judgement.known, [encrypted]);
+    assert_eq!(judgement.new, [unextracted, missed]);
+    assert!(judgement.fails());
+}
+
+#[test]
+fn every_list_of_known_differences_here_is_read() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let lists: Vec<PathBuf> = std::fs::read_dir(repository)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_stem().unwrap().to_str().unwrap();
+            name.contains("known-differences") && path.extension() == Some("jsonl".as_ref())
+        })
+        .collect();
+    assert_ne!(lists, Vec::<PathBuf>::new());
+    for list in lists {
+        let text = std::fs::read(&list).unwrap();
+        let read = KnownDifferences::read(text.as_slice());
+        assert!(read.is_ok(), "{}: {read:?}", list.display());
     }
 }

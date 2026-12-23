@@ -95,16 +95,6 @@ fn print_differences(
         "Known differences that no longer occur. Remove their lines from the known differences.",
         &judgement.no_longer_occurring,
     )?;
-    if !judgement.rules_not_used.is_empty() {
-        writeln!(
-            output,
-            "Known-difference rules that covered nothing in this run. Remove them once no input needs them."
-        )?;
-        for rule in &judgement.rules_not_used {
-            writeln!(output, "    {rule}")?;
-        }
-        writeln!(output)?;
-    }
     print_limits_not_judged(outcome, output)?;
     print_additions(output, names, &judgement.additions)?;
     if let Some(built) = &outcome.built_inputs {
