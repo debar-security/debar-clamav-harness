@@ -10,7 +10,7 @@ use sha2::{Digest as _, Sha256 as Sha256Hasher};
 
 use crate::difference::{Difference, DifferenceKind, ObjectPath, short_hash};
 use crate::inputs::{Inputs, InputsError};
-use crate::message_body::body_below_the_header;
+use crate::message_body::{is_text_as_written, states_a_boundary_that_delimits_nothing};
 use crate::observer::ObserverError;
 use crate::run::ComparedInput;
 
@@ -59,7 +59,7 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Zip,
         Self::Zip64Entries,
         Self::PdfAttachments,
@@ -67,6 +67,7 @@ impl Extractor {
         Self::RarExtraContent,
         Self::RarEndingAnUnsearchedObject,
         Self::MailParts,
+        Self::Ole2Parts,
     ];
 
     #[must_use]
@@ -79,6 +80,7 @@ impl Extractor {
             Self::RarExtraContent => "rar-extra-content",
             Self::RarEndingAnUnsearchedObject => "rar-ending-an-unsearched-object",
             Self::MailParts => "mail-parts",
+            Self::Ole2Parts => "ole2-parts",
         }
     }
 
@@ -88,7 +90,8 @@ impl Extractor {
             | Self::PdfAttachments
             | Self::RarExtraContent
             | Self::RarEndingAnUnsearchedObject
-            | Self::MailParts => true,
+            | Self::MailParts
+            | Self::Ole2Parts => true,
             Self::Zip | Self::Rar => false,
         }
     }
@@ -144,6 +147,7 @@ pub enum Extractor {
     RarExtraContent,
     RarEndingAnUnsearchedObject,
     MailParts,
+    Ole2Parts,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1184,8 +1188,20 @@ fn members_found(
             path: message.clone(),
             error,
         })?;
-        if let Some(body) = body_below_the_header(&content) {
-            members.remove(&Sha256::from_digest(Sha256Hasher::digest(body).into()));
+        if states_a_boundary_that_delimits_nothing(&content) {
+            return Ok(BTreeMap::new());
+        }
+        let mut as_written = Vec::new();
+        for (member, path) in &members {
+            if is_text_as_written(&content, path).map_err(|error| ProofError::Gathering {
+                path: path.clone(),
+                error,
+            })? {
+                as_written.push(*member);
+            }
+        }
+        for member in as_written {
+            members.remove(&member);
         }
     }
     Ok(members)

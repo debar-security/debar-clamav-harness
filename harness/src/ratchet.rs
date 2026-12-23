@@ -54,6 +54,7 @@ pub enum AdmittedCause {
     RarExtraContent,
     RarEndingAnUnsearchedObject,
     MailPart,
+    Ole2Part,
 }
 
 struct VerifiedLink {
@@ -64,7 +65,7 @@ struct VerifiedLink {
 struct AdmittedObject {
     input: Sha256,
     debar_path: ObjectPath,
-    verified_cause: AdmittedCause,
+    admission: Admission,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,46 +198,24 @@ fn judge_additions(
             .sort_where(inputs_compared, objects, |admission, difference| {
                 admission.admits(difference, proofs)
             });
-    let mut admitted: Vec<AdmittedObject> = objects
-        .covered
-        .iter()
-        .filter_map(|(difference, admission)| match &difference.kind {
-            DifferenceKind::ObjectOnlyInDebar { debar_path, .. } => Some(AdmittedObject {
-                input: difference.input,
-                debar_path: debar_path.clone(),
-                verified_cause: admission.verified_cause,
-            }),
-            _ => None,
-        })
-        .collect();
-    let (below_a_mail_part, not_listed): (Vec<_>, Vec<_>) = objects
-        .uncovered
-        .into_iter()
-        .map(|difference| {
-            let cause = cause_of_the_mail_part_holding(&difference, &objects.covered);
-            (difference, cause)
-        })
-        .partition(|(_, cause)| cause.is_some());
-    admitted.extend(admitted_below_a_mail_part(
-        objects
-            .covered
-            .iter()
-            .filter(|(difference, _)| {
-                cause_of_the_mail_part_holding(difference, &objects.covered).is_some()
-            })
-            .map(|(difference, _)| difference)
-            .chain(below_a_mail_part.iter().map(|(difference, _)| difference)),
-    ));
-    judgement.passing.extend(
-        below_a_mail_part
-            .into_iter()
-            .filter_map(|(difference, cause)| {
-                Some(PassingAddition {
-                    difference,
-                    ground: PassingGround::Cause(cause?),
-                })
-            }),
+    let admitted = admitted_with_what_their_parts_hold(
+        &additions.admitted_kinds,
+        proofs,
+        &objects.covered,
+        &objects.uncovered,
     );
+    for difference in objects.uncovered {
+        match admitted.iter().find(|object| object.is(&difference)) {
+            Some(object) => judgement.passing.push(PassingAddition {
+                difference,
+                ground: PassingGround::Cause(object.admission.cause.clone()),
+            }),
+            None => judgement.failing.push(FailingAddition {
+                difference,
+                failure: AdditionFailure::NotListed,
+            }),
+        }
+    }
     judgement
         .passing
         .extend(
@@ -248,14 +227,6 @@ fn judge_additions(
                     ground: PassingGround::Cause(admission.cause),
                 }),
         );
-    judgement.failing.extend(
-        not_listed
-            .into_iter()
-            .map(|(difference, _)| FailingAddition {
-                difference,
-                failure: AdditionFailure::NotListed,
-            }),
-    );
     let decided = judge_detections(
         additions,
         proofs,
@@ -278,44 +249,90 @@ fn judge_additions(
     }
     judgement.no_longer_occurring = objects.no_longer_occurring;
     judgement.no_longer_occurring.extend(decided);
-    judgement.rules_not_used = objects.rules_not_used;
+    judgement.rules_not_used = objects
+        .rules_not_used
+        .into_iter()
+        .filter(|rule| {
+            !judgement
+                .passing
+                .iter()
+                .any(|passing| rule.covers(&passing.difference))
+        })
+        .collect();
     judgement
 }
 
-fn cause_of_the_mail_part_holding(
-    object: &Difference,
-    covered: &[(Difference, Admission)],
-) -> Option<String> {
-    let DifferenceKind::ObjectOnlyInDebar { debar_path, .. } = &object.kind else {
-        return None;
-    };
-    covered.iter().find_map(|(difference, admission)| {
-        let DifferenceKind::ObjectOnlyInDebar {
-            debar_path: part, ..
-        } = &difference.kind
-        else {
-            return None;
-        };
-        (admission.verified_cause == AdmittedCause::MailPart
-            && difference.input == object.input
-            && debar_path != part
-            && debar_path.is_within(part))
-        .then(|| admission.cause.clone())
-    })
-}
-
-fn admitted_below_a_mail_part<'difference>(
-    objects: impl Iterator<Item = &'difference Difference>,
-) -> Vec<AdmittedObject> {
-    objects
-        .filter_map(|difference| match &difference.kind {
-            DifferenceKind::ObjectOnlyInDebar { debar_path, .. } => Some(AdmittedObject {
+impl AdmittedObject {
+    fn by(difference: &Difference, admission: &Admission) -> Option<Self> {
+        match &difference.kind {
+            DifferenceKind::ObjectOnlyInDebar { debar_path, .. } => Some(Self {
                 input: difference.input,
                 debar_path: debar_path.clone(),
-                verified_cause: AdmittedCause::MailPart,
+                admission: admission.clone(),
             }),
             _ => None,
+        }
+    }
+
+    fn is(&self, difference: &Difference) -> bool {
+        matches!(
+            &difference.kind,
+            DifferenceKind::ObjectOnlyInDebar { debar_path, .. }
+                if self.input == difference.input && self.debar_path == *debar_path
+        )
+    }
+
+    fn admits_what_it_holds_at(&self, input: Sha256, debar_path: &ObjectPath) -> bool {
+        self.admission.verified_cause.admits_what_its_object_holds()
+            && self.input == input
+            && self.debar_path != *debar_path
+            && debar_path.is_within(&self.debar_path)
+    }
+}
+
+fn admitted_with_what_their_parts_hold(
+    kinds: &DifferenceList<Admission>,
+    proofs: &Proofs,
+    covered: &[(Difference, Admission)],
+    uncovered: &[Difference],
+) -> Vec<AdmittedObject> {
+    let mut admitted: Vec<AdmittedObject> = covered
+        .iter()
+        .flat_map(|(difference, admission)| {
+            std::iter::once(admission)
+                .chain(
+                    kinds
+                        .rules_covering(difference)
+                        .filter(|admission| admission.admits(difference, proofs)),
+                )
+                .filter_map(|admission| AdmittedObject::by(difference, admission))
         })
+        .collect();
+    let held: Vec<AdmittedObject> = covered
+        .iter()
+        .map(|(difference, _)| difference)
+        .chain(uncovered)
+        .flat_map(|difference| {
+            admissions_of_the_parts_holding(difference, &admitted)
+                .into_iter()
+                .filter_map(|admission| AdmittedObject::by(difference, &admission))
+        })
+        .collect();
+    admitted.extend(held);
+    admitted
+}
+
+fn admissions_of_the_parts_holding(
+    object: &Difference,
+    admitted: &[AdmittedObject],
+) -> Vec<Admission> {
+    let DifferenceKind::ObjectOnlyInDebar { debar_path, .. } = &object.kind else {
+        return Vec::new();
+    };
+    admitted
+        .iter()
+        .filter(|part| part.admits_what_it_holds_at(object.input, debar_path))
+        .map(|part| part.admission.clone())
         .collect()
 }
 
@@ -409,7 +426,7 @@ fn extracted_by_admitted_extractors(
         let verified_causes: Vec<AdmittedCause> = admitted
             .iter()
             .filter(|object| object.input == input && object.debar_path == link.debar_path)
-            .map(|object| object.verified_cause)
+            .map(|object| object.admission.verified_cause)
             .filter(|cause| cause.is_verified_on(link, its_container.as_ref()))
             .collect();
         if verified_causes.is_empty() {
@@ -598,13 +615,13 @@ fn admitted_cause(
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
             )
         })?,
         _ => {
             return Err(malformed(
                 line,
-                "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
+                "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
             ));
         }
     };
@@ -637,6 +654,7 @@ impl Admission {
             (
                 AdmittedCause::Zip64Entry
                 | AdmittedCause::PdfAttachment
+                | AdmittedCause::Ole2Part
                 | AdmittedCause::UpxLzmaImage
                 | AdmittedCause::RarExtraContent
                 | AdmittedCause::RarEndingAnUnsearchedObject,
@@ -663,13 +681,14 @@ fn refuse_an_unverified_cause_naming_no_content(
 }
 
 impl AdmittedCause {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Zip64Entry,
         Self::PdfAttachment,
         Self::RarExtraContent,
         Self::RarEndingAnUnsearchedObject,
         Self::UpxLzmaImage,
         Self::MailPart,
+        Self::Ole2Part,
     ];
 
     #[must_use]
@@ -681,6 +700,7 @@ impl AdmittedCause {
             Self::RarEndingAnUnsearchedObject => "rar-ending-an-unsearched-object",
             Self::UpxLzmaImage => "upx-lzma-image",
             Self::MailPart => "mail-part",
+            Self::Ole2Part => "ole2-part",
         }
     }
 
@@ -697,6 +717,7 @@ impl AdmittedCause {
             Self::RarExtraContent => Some(Extractor::RarExtraContent),
             Self::RarEndingAnUnsearchedObject => Some(Extractor::RarEndingAnUnsearchedObject),
             Self::MailPart => Some(Extractor::MailParts),
+            Self::Ole2Part => Some(Extractor::Ole2Parts),
             Self::UpxLzmaImage => None,
         }
     }
@@ -725,12 +746,23 @@ impl AdmittedCause {
                     .any(|cause| cause.holds_rar_archives_found_beyond_the_reference())
                     && link.extractors.contains(&Extractor::Rar)
             }),
-            Self::MailPart => {
-                inside.is_some_and(|container| container.verified_causes.contains(&Self::MailPart))
+            Self::MailPart | Self::Ole2Part => {
+                inside.is_some_and(|container| container.verified_causes.contains(&self))
                     && !link.extractors.is_empty()
             }
             Self::Zip64Entry
             | Self::PdfAttachment
+            | Self::RarEndingAnUnsearchedObject
+            | Self::UpxLzmaImage => false,
+        }
+    }
+
+    const fn admits_what_its_object_holds(self) -> bool {
+        match self {
+            Self::MailPart | Self::Ole2Part => true,
+            Self::Zip64Entry
+            | Self::PdfAttachment
+            | Self::RarExtraContent
             | Self::RarEndingAnUnsearchedObject
             | Self::UpxLzmaImage => false,
         }
@@ -888,6 +920,13 @@ impl<Explanation: Clone> DifferenceList<Explanation> {
             ));
         }
         Ok(())
+    }
+
+    fn rules_covering(&self, difference: &Difference) -> impl Iterator<Item = &Explanation> {
+        self.rules
+            .iter()
+            .filter(|rule| rule.covers(difference))
+            .map(|rule| &rule.explanation)
     }
 
     fn len(&self) -> usize {

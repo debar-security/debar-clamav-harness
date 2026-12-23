@@ -1975,6 +1975,114 @@ fn a_mail_part_is_admitted_whatever_the_type_of_its_container_and_only_where_the
     }
 }
 
+const OLE2_TYPE: &str = "CL_TYPE_MSOLE2";
+
+fn ole2_part_admission() -> &'static str {
+    r#"{"kind":"object_only_in_debar","container_type":"CL_TYPE_MSOLE2","cause":"The reference leaves some of the streams of an OLE2 document unscanned","verified_cause":"ole2-part"}"#
+}
+
+fn an_ole2_stream_holding_an_archive_and_its_member() -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_ZIP", OLE2_TYPE),
+        only_in_debar_at(&[7, 8], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+        detected_at(&[7]),
+        detected_at(&[7, 8]),
+    ]
+}
+
+fn judged(rules: &[&str], links: &[Link], differences: Vec<Difference>) -> Vec<FailingAddition> {
+    let found = links
+        .iter()
+        .filter(|(_, extractor)| *extractor == Extractor::MailParts)
+        .map(|(path, extractor)| FoundObject {
+            input: sha(1),
+            debar_path: ObjectPath(path.iter().map(|object| sha(*object)).collect()),
+            extractor: *extractor,
+        })
+        .collect();
+    judge(
+        &KnownDifferences::default(),
+        &additions(&rules.join("\n")),
+        &proved_through(links).with_objects_found(found),
+        &inputs(&[1]),
+        differences,
+    )
+    .additions
+    .failing
+}
+
+#[test]
+fn what_an_admitted_ole2_part_holds_is_admitted_with_it_and_each_detection_passes_by_its_own_proof()
+{
+    let stream_alone = &an_ole2_stream_holding_an_archive_and_its_member()[..3];
+    assert_eq!(
+        judged(
+            &[ole2_part_admission()],
+            &[(&[7], Extractor::Ole2Parts)],
+            stream_alone.to_vec(),
+        ),
+        []
+    );
+
+    let its_member = [0, 1, 3]
+        .map(|at| an_ole2_stream_holding_an_archive_and_its_member()[at].clone())
+        .to_vec();
+    assert_eq!(
+        judged(
+            &[ole2_part_admission()],
+            &[(&[7], Extractor::Ole2Parts), (&[7, 8], Extractor::Zip)],
+            its_member,
+        ),
+        []
+    );
+}
+
+#[test]
+fn a_detection_in_an_ole2_part_fails_while_the_ole2_extractor_did_not_find_the_part() {
+    let member_only = [0, 1, 3]
+        .map(|at| an_ole2_stream_holding_an_archive_and_its_member()[at].clone())
+        .to_vec();
+
+    assert_eq!(
+        judged(
+            &[ole2_part_admission()],
+            &[(&[7], Extractor::Zip), (&[7, 8], Extractor::Zip)],
+            member_only,
+        ),
+        [failing(
+            detected_at(&[7, 8]),
+            AdditionFailure::AdmittedCauseNotVerified {
+                debar_path: ObjectPath(vec![sha(7)]),
+                extractors: BTreeSet::from([Extractor::Zip]),
+            }
+        )]
+    );
+}
+
+#[test]
+fn an_ole2_document_attached_to_a_mail_message_is_admitted_as_both_kinds_say() {
+    let differences = || {
+        vec![
+            only_in_debar_at(&[7], OLE2_TYPE, MAIL_TYPE),
+            only_in_debar_at(&[7, 8], "CL_TYPE_ZIP", OLE2_TYPE),
+            only_in_debar_at(&[7, 8, 9], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+            detected_at(&[7, 8, 9]),
+        ]
+    };
+    let links: &[Link] = &[
+        (&[7], Extractor::MailParts),
+        (&[7, 8], Extractor::Ole2Parts),
+        (&[7, 8, 9], Extractor::Zip),
+    ];
+
+    for rules in [
+        [mail_part_admission(), ole2_part_admission()],
+        [ole2_part_admission(), mail_part_admission()],
+    ] {
+        assert_eq!(judged(&rules, links, differences()), [], "{rules:?}");
+    }
+}
+
 #[test]
 fn only_a_mail_part_is_admitted_without_naming_the_type_of_its_container_and_it_never_names_one() {
     for line in [
@@ -1984,4 +2092,50 @@ fn only_a_mail_part_is_admitted_without_naming_the_type_of_its_container_and_it_
     ] {
         assert!(Additions::read(line.as_bytes()).is_err(), "{line}");
     }
+}
+
+#[test]
+fn every_rule_covering_an_object_admits_it_whichever_comes_first() {
+    let zip64 = format!(
+        r#"{{"kind":"object_only_in_debar","container_type":"CL_TYPE_ZIP",{ZIP64_CAUSE},"verified_cause":"zip64-entry"}}"#
+    );
+    let parts_of_a_zip = ole2_part_admission().replace(OLE2_TYPE, "CL_TYPE_ZIP");
+
+    for rules in [
+        [zip64.as_str(), parts_of_a_zip.as_str()],
+        [parts_of_a_zip.as_str(), zip64.as_str()],
+    ] {
+        for extractor in [Extractor::Zip64Entries, Extractor::Ole2Parts] {
+            let judgement = judge(
+                &KnownDifferences::default(),
+                &additions(&rules.join("\n")),
+                &proved_through(&[(&[7], extractor)]),
+                &inputs(&[1]),
+                vec![
+                    only_in_debar_at(&[7], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+                    detected_at(&[7]),
+                ],
+            );
+
+            assert_eq!(judgement.additions.failing, [], "{extractor:?} {rules:?}");
+            assert_eq!(judgement.additions.passing.len(), 2);
+            assert_eq!(judgement.additions.rules_not_used.len(), 0);
+        }
+    }
+}
+
+#[test]
+fn the_committed_additions_admit_the_parts_of_an_ole2_document_and_what_they_hold() {
+    let member_only = [0, 1, 3]
+        .map(|at| an_ole2_stream_holding_an_archive_and_its_member()[at].clone())
+        .to_vec();
+
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions.jsonl")],
+            &[(&[7], Extractor::Ole2Parts), (&[7, 8], Extractor::Zip)],
+            member_only,
+        ),
+        []
+    );
 }
