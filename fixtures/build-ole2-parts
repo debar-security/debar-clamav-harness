@@ -1,0 +1,107 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import io
+import struct
+import sys
+import zipfile
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from ole2_documents import (
+    POWERPOINT_STORAGE,
+    Storage,
+    Stream,
+    compressed,
+    filler,
+    ole2_document,
+    powerpoint_record,
+    powerpoint_stream,
+    workbook_record,
+    workbook_stream,
+)
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+WORKBOOK_PICTURES = 0x00EB
+WORKBOOK_SHEET = 0x0085
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def detected(length, seed):
+    return filler(length, seed) + GENERIC + filler(200, f"after {seed}")
+
+
+def archive(seed):
+    written = io.BytesIO()
+    with zipfile.ZipFile(written, "w") as members:
+        entry = zipfile.ZipInfo("member.bin", date_time=(1980, 1, 1, 0, 0, 0))
+        members.writestr(entry, detected(600, f"a member of {seed}"))
+    return written.getvalue()
+
+
+pictures = workbook_record(WORKBOOK_PICTURES, struct.pack("<HHI", 0x000F, 0xF000, 0))
+macro_sheet = workbook_record(WORKBOOK_SHEET, struct.pack("<IBBB", 0, 0, 1, 6) + b"\x00Macro1")
+
+write(
+    "ole2-parts-workbook-with-pictures.xls",
+    ole2_document(
+        workbook_stream(pictures),
+        Stream("Report", detected(5000, "a stream beside the workbook")),
+        Storage("Outer", Storage("Inner", Stream("Archive", archive("a stream in a storage"), last_sector_first=True))),
+        Stream("Compressed", compressed(detected(3000, "a compressed stream of a workbook"))),
+    ),
+)
+write(
+    "ole2-parts-large-sectors.msi",
+    ole2_document(
+        *[Stream(f"Table{number}", detected(300 * number, f"table {number}")) for number in range(1, 9)],
+        Stream("Files", detected(20000, "the files of an installer")),
+        Stream("Archive", archive("an installer"), last_sector_first=True),
+        sector_bytes=4096,
+    ),
+)
+write(
+    "ole2-parts-word-compressed-stream.doc",
+    ole2_document(
+        Stream("WordDocument", filler(4200, "text")),
+        Stream("Compressed", compressed(detected(3000, "a compressed stream of a Word document"))),
+    ),
+)
+write(
+    "ole2-parts-powerpoint-stored-storage.ppt",
+    ole2_document(
+        powerpoint_stream(
+            powerpoint_record(
+                POWERPOINT_STORAGE, ole2_document(Stream("Held", detected(700, "a stream in a stored storage")))
+            )
+        )
+    ),
+)
+write(
+    "ole2-parts-entry-nothing-links-to.doc",
+    ole2_document(
+        Stream("Linked", filler(5000, "a stream something links to")),
+        linked_to_nothing=[Stream("Lost", filler(5000, "a stream nothing links to"))],
+    ),
+)
+write(
+    "ole2-parts-none-in-a-word-document.doc",
+    ole2_document(
+        Stream("WordDocument", filler(4200, "text")),
+        Storage("Outer", Stream("Held", detected(700, "a stream of a Word document"))),
+    ),
+)
+write(
+    "ole2-parts-none-in-a-workbook-with-a-macro-sheet.xls",
+    ole2_document(workbook_stream(macro_sheet), Stream("Report", detected(700, "a stream beside a macro sheet"))),
+)
+PYTHON

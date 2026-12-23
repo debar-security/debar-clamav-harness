@@ -822,6 +822,39 @@ jobs:
           done
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Credit only the OLE2 parts the extractor is sure of, with the image's own Python and olefile
+        run: |
+          docker run --rm --network none \
+            --volume "$PWD/observer/test-independent-ole2-parts:/test-independent-ole2-parts:ro" \
+            --volume "$PWD/fixtures:/fixtures:ro" \
+            --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            -I /test-independent-ole2-parts /usr/local/bin/independent-ole2-parts /fixtures
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Find the parts of an OLE2 document, never in a file that is not one or in a document cut short
+        run: |
+          mkdir -p "$RUNNER_TEMP/ole2-input" "$RUNNER_TEMP/ole2-extracted"
+          chmod 777 "$RUNNER_TEMP/ole2-extracted"
+          fixtures/build-ole2 "$RUNNER_TEMP/ole2-input"
+          head --bytes 7000 "$RUNNER_TEMP/ole2-input/ole2-word-packaged-files.doc" > "$RUNNER_TEMP/ole2-input/cut-short"
+          printf 'words' > "$RUNNER_TEMP/ole2-input/text"
+          set --
+          for name in ole2-word-packaged-files.doc cut-short text; do set -- "$@" "/input/$name" "/extracted/$name"; done
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/ole2-input:/input:ro" \
+            --volume "$RUNNER_TEMP/ole2-extracted:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
+          test -f "$RUNNER_TEMP/ole2-extracted/ole2-word-packaged-files.doc/ole2-parts.opened"
+          test ! -s "$RUNNER_TEMP/ole2-extracted/ole2-word-packaged-files.doc/ole2-parts.failed"
+          test "$(find "$RUNNER_TEMP/ole2-extracted/ole2-word-packaged-files.doc/ole2-parts" -type f | wc -l)" -eq 7
+          test -f "$RUNNER_TEMP/ole2-extracted/cut-short/ole2-parts.opened"
+          test -z "$(find "$RUNNER_TEMP/ole2-extracted/cut-short/ole2-parts" -type f)"
+          grep --quiet "damaged-structure" "$RUNNER_TEMP/ole2-extracted/cut-short/ole2-parts.failed"
+          test -f "$RUNNER_TEMP/ole2-extracted/text/extraction.finished"
+          test ! -e "$RUNNER_TEMP/ole2-extracted/text/ole2-parts.opened"
+          test ! -e "$RUNNER_TEMP/ole2-extracted/text/ole2-parts.stopped"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
       - name: Log in to the GitHub container registry
         run: echo "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
         env:
