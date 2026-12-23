@@ -27,11 +27,12 @@ for argument in "$@"; do
 done
 
 mkdir -p "$(dirname "$docker_cli")" "$temporary_directory" || exit "$could_not_start"
-"$repository/in-toolchain" cargo build --release --locked --workspace >&2 || exit "$could_not_start"
+"$repository/in-toolchain" cargo build --release --locked --workspace --target-dir target >&2 || exit "$could_not_start"
 
 if [ ! -x "$docker_cli" ]; then
     container="$(docker create "$docker_cli_image")" || exit "$could_not_start"
-    if ! docker cp "$container:/usr/local/bin/docker" "$docker_cli" >&2; then
+    if ! docker cp "$container:/usr/local/bin/docker" "$docker_cli.$container" >&2 ||
+        ! mv "$docker_cli.$container" "$docker_cli"; then
         docker rm "$container" > /dev/null || true
         exit "$could_not_start"
     fi
