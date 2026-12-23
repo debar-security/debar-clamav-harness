@@ -10,6 +10,7 @@ use crate::difference::{Difference, DifferenceKind, ObjectPath};
 #[derive(Debug, Default, Clone)]
 pub struct Expectations {
     required: BTreeMap<Sha256, Vec<RequiredArchive>>,
+    required_objects: BTreeSet<(Sha256, ObjectPath)>,
     refused: BTreeSet<Sha256>,
 }
 
@@ -33,6 +34,10 @@ pub enum Unmet {
         archive: Sha256,
         file: Sha256,
     },
+    ObjectNotReported {
+        input: Sha256,
+        debar_path: ObjectPath,
+    },
     ClaimedOnARefusedInput {
         input: Sha256,
         debar_path: ObjectPath,
@@ -52,6 +57,10 @@ enum Line {
         input: Sha256,
         archive: Sha256,
         files: Vec<Sha256>,
+    },
+    ObjectRequired {
+        input: Sha256,
+        debar_path: ObjectPath,
     },
     ExtraContentRefused {
         input: Sha256,
@@ -81,6 +90,16 @@ impl Expectations {
                     .entry(input)
                     .or_default()
                     .push(RequiredArchive { archive, files }),
+                Line::ObjectRequired { debar_path, .. } if debar_path.0.is_empty() => {
+                    return Err(ExpectationsError::Malformed {
+                        line: number,
+                        reason: "an object required names its path, from the input's own object on"
+                            .to_owned(),
+                    });
+                }
+                Line::ObjectRequired { input, debar_path } => {
+                    expectations.required_objects.insert((input, debar_path));
+                }
                 Line::ExtraContentRefused { input } => {
                     expectations.refused.insert(input);
                 }
@@ -94,13 +113,19 @@ impl Expectations {
         for (input, archives) in other.required {
             self.required.entry(input).or_default().extend(archives);
         }
+        self.required_objects.extend(other.required_objects);
         self.refused.extend(other.refused);
         self
     }
 
     #[must_use]
     pub fn required_inputs(&self) -> BTreeSet<String> {
-        self.required.keys().map(ToString::to_string).collect()
+        let of_objects = self.required_objects.iter().map(|(input, _)| input);
+        self.required
+            .keys()
+            .chain(of_objects)
+            .map(ToString::to_string)
+            .collect()
     }
 
     #[must_use]
@@ -110,7 +135,7 @@ impl Expectations {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.required.is_empty() && self.refused.is_empty()
+        self.required.is_empty() && self.required_objects.is_empty() && self.refused.is_empty()
     }
 
     #[must_use]
@@ -153,6 +178,16 @@ impl Expectations {
                 }
             }
         }
+        for (input, debar_path) in &self.required_objects {
+            if !inputs_compared.contains(input) {
+                unmet.push(Unmet::InputNotCompared { input: *input });
+            } else if !reported.contains(&(*input, debar_path)) {
+                unmet.push(Unmet::ObjectNotReported {
+                    input: *input,
+                    debar_path: debar_path.clone(),
+                });
+            }
+        }
         for input in &self.refused {
             if !inputs_compared.contains(input) {
                 unmet.push(Unmet::InputNotCompared { input: *input });
@@ -170,6 +205,14 @@ impl Expectations {
         }
         unmet
     }
+}
+
+fn written(path: &ObjectPath) -> String {
+    path.0
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(" > ")
 }
 
 impl fmt::Display for Unmet {
@@ -194,12 +237,12 @@ impl fmt::Display for Unmet {
             Self::ClaimedOnARefusedInput { input, debar_path } => write!(
                 formatter,
                 "input {input}: Debar claimed an object the reference did not reach where it must claim none, at {}",
-                debar_path
-                    .0
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(" > ")
+                written(debar_path)
+            ),
+            Self::ObjectNotReported { input, debar_path } => write!(
+                formatter,
+                "input {input}: Debar reported no object at {} that the reference did not reach",
+                written(debar_path)
             ),
         }
     }
@@ -225,6 +268,7 @@ impl Unmet {
             Self::InputNotCompared { input }
             | Self::ArchiveNotReported { input, .. }
             | Self::FileNotReported { input, .. }
+            | Self::ObjectNotReported { input, .. }
             | Self::ClaimedOnARefusedInput { input, .. } => *input,
         }
     }

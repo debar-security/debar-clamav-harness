@@ -2445,3 +2445,34 @@ fn an_object_is_found_only_by_the_extractor_that_took_those_bytes_out_of_its_own
         ])
     );
 }
+
+#[test]
+fn an_encoded_block_is_looked_up_with_the_text_that_holds_it() {
+    let scratch = Scratch::new("block-found");
+    let exported = scratch.request(MAIL_MESSAGE, &[MAIL_PART, CARVED], "Html.Big");
+    scratch.export(MAIL_PART);
+    let block_in_the_text = ObjectRequest {
+        input: content_of(MAIL_MESSAGE),
+        debar_path: ObjectPath(vec![content_of(MAIL_PART), content_of(CARVED)]),
+        input_file: exported.input_file.clone(),
+        exported_objects: exported.exported_objects.clone(),
+    };
+    let reference = ReferenceStandIn::default()
+        .extracting_with(Extractor::MailParts, MAIL_MESSAGE, &[MAIL_PART])
+        .extracting_with(Extractor::EncodedBlocks, MAIL_PART, &[CARVED]);
+
+    let found = find_objects(&[block_in_the_text], &scratch.0.join("found"), &reference).unwrap();
+
+    let expected = |path: &[&[u8]], extractor| FoundObject {
+        input: content_of(MAIL_MESSAGE),
+        debar_path: ObjectPath(path.iter().map(|content| content_of(content)).collect()),
+        extractor,
+    };
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            expected(&[MAIL_PART], Extractor::MailParts),
+            expected(&[MAIL_PART, CARVED], Extractor::EncodedBlocks),
+        ])
+    );
+}

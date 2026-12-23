@@ -49,6 +49,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -I observer/test-independent-mail-parts observer/independent-mail-parts
+      - run: python3 -I observer/test-independent-mail-content observer/independent-mail-content
 
   malware-coverage-scripts:
     name: test the malware coverage scripts against a stand-in API

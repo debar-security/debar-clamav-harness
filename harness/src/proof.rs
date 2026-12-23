@@ -58,7 +58,7 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::Zip,
         Self::Zip64Entries,
         Self::PdfAttachments,
@@ -66,6 +66,8 @@ impl Extractor {
         Self::RarExtraContent,
         Self::RarEndingAnUnsearchedObject,
         Self::MailParts,
+        Self::MailContent,
+        Self::EncodedBlocks,
     ];
 
     #[must_use]
@@ -78,6 +80,8 @@ impl Extractor {
             Self::RarExtraContent => "rar-extra-content",
             Self::RarEndingAnUnsearchedObject => "rar-ending-an-unsearched-object",
             Self::MailParts => "mail-parts",
+            Self::MailContent => "mail-content",
+            Self::EncodedBlocks => "encoded-blocks",
         }
     }
 
@@ -87,7 +91,9 @@ impl Extractor {
             | Self::PdfAttachments
             | Self::RarExtraContent
             | Self::RarEndingAnUnsearchedObject
-            | Self::MailParts => true,
+            | Self::MailParts
+            | Self::MailContent
+            | Self::EncodedBlocks => true,
             Self::Zip | Self::Rar => false,
         }
     }
@@ -143,6 +149,8 @@ pub enum Extractor {
     RarExtraContent,
     RarEndingAnUnsearchedObject,
     MailParts,
+    MailContent,
+    EncodedBlocks,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -348,8 +356,17 @@ pub fn object_requests(
 }
 
 impl ObjectRequest {
-    fn container(&self) -> Result<Option<(Sha256, PathBuf)>, ProofError> {
-        let Some((_, container_path)) = self.debar_path.0.split_last() else {
+    fn the_object_and_its_container(&self) -> [ObjectPath; 2] {
+        let container = self
+            .debar_path
+            .0
+            .split_last()
+            .map_or_else(Vec::new, |(_, container)| container.to_vec());
+        [self.debar_path.clone(), ObjectPath(container)]
+    }
+
+    fn container_of(&self, path: &ObjectPath) -> Result<Option<(Sha256, PathBuf)>, ProofError> {
+        let Some((_, container_path)) = path.0.split_last() else {
             return Ok(None);
         };
         let Some(container) = container_path.last() else {
@@ -370,9 +387,11 @@ pub fn find_objects(
     let mut containers = BTreeMap::new();
     let mut held_in = Vec::new();
     for request in requests {
-        if let Some((container, file)) = request.container()? {
-            containers.insert(container, file);
-            held_in.push((request, container));
+        for path in request.the_object_and_its_container() {
+            if let Some((container, file)) = request.container_of(&path)? {
+                containers.insert(container, file);
+                held_in.push((request.input, path, container));
+            }
         }
     }
     if containers.is_empty() {
@@ -398,19 +417,17 @@ pub fn find_objects(
     }
     Ok(held_in
         .into_iter()
-        .flat_map(|(request, container)| {
+        .flat_map(|(input, path, container)| {
             Extractor::ALL
                 .into_iter()
                 .filter(|extractor| {
-                    request
-                        .debar_path
-                        .0
+                    path.0
                         .last()
                         .is_some_and(|object| members.contains(&(container, *extractor, *object)))
                 })
                 .map(|extractor| FoundObject {
-                    input: request.input,
-                    debar_path: request.debar_path.clone(),
+                    input,
+                    debar_path: path.clone(),
                     extractor,
                 })
                 .collect::<Vec<_>>()

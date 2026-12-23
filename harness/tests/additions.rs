@@ -1778,6 +1778,96 @@ fn an_object_the_mail_extractor_did_not_find_in_the_message_is_not_admitted_nor_
     );
 }
 
+fn found_in_mail(found: &[Link]) -> impl Fn(Proofs) -> Proofs {
+    let found: BTreeSet<FoundObject> = found
+        .iter()
+        .map(|(path, extractor)| FoundObject {
+            input: sha(1),
+            debar_path: ObjectPath(path.iter().map(|object| sha(*object)).collect()),
+            extractor: *extractor,
+        })
+        .collect();
+    move |proofs| proofs.with_objects_found(found.clone())
+}
+
+#[test]
+fn content_a_mail_reader_finds_beside_the_parts_is_admitted_and_its_detection_needs_its_own_proof()
+{
+    let content = || {
+        vec![
+            only_in_debar_at(&[7], "CL_TYPE_TEXT_ASCII", MAIL_TYPE),
+            detected_at(&[7]),
+        ]
+    };
+    let found = found_in_mail(&[(&[7], Extractor::MailContent)]);
+    let judged = |proofs| {
+        judge(
+            &KnownDifferences::default(),
+            &additions(mail_part_admission()),
+            &found(proofs),
+            &inputs(&[1]),
+            content(),
+        )
+    };
+
+    let proved = judged(proved_through(&[(&[7], Extractor::MailContent)]));
+    assert!(!proved.fails(), "{:?}", proved.additions.failing);
+    assert_eq!(
+        judged(Proofs::default()).additions.failing,
+        [failing(
+            detected_at(&[7]),
+            AdditionFailure::NotConfirmed(Unconfirmed::NoProofScan)
+        )]
+    );
+}
+
+#[test]
+fn an_encoded_block_is_admitted_only_in_a_text_a_mail_reader_finds() {
+    let judged = |found: &[Link]| {
+        judge(
+            &KnownDifferences::default(),
+            &additions(mail_part_admission()),
+            &found_in_mail(found)(proved_through(&[(&[7, 8], Extractor::EncodedBlocks)])),
+            &inputs(&[1]),
+            vec![
+                only_in_debar_at(&[7, 8], "CL_TYPE_HTML", "CL_TYPE_TEXT_ASCII"),
+                detected_at(&[7, 8]),
+            ],
+        )
+    };
+    let block: Link = (&[7, 8], Extractor::EncodedBlocks);
+
+    for reader in [Extractor::MailParts, Extractor::MailContent] {
+        let admitted = judged(&[(&[7], reader), block]);
+        assert!(!admitted.fails(), "{:?}", admitted.additions.failing);
+    }
+    for not_in_a_message in [
+        vec![block],
+        vec![(&[7][..], Extractor::Zip), block],
+        vec![(&[9][..], Extractor::MailParts), block],
+        vec![(&[7][..], Extractor::MailParts)],
+        vec![
+            (&[7][..], Extractor::MailParts),
+            (&[7, 8][..], Extractor::Zip),
+        ],
+    ] {
+        let refused = judged(&not_in_a_message);
+        assert_eq!(
+            refused.additions.failing,
+            [
+                failing(
+                    only_in_debar_at(&[7, 8], "CL_TYPE_HTML", "CL_TYPE_TEXT_ASCII"),
+                    AdditionFailure::NotListed
+                ),
+                failing(
+                    detected_at(&[7, 8]),
+                    AdditionFailure::NotUnderAnAdmittedKind
+                ),
+            ]
+        );
+    }
+}
+
 #[test]
 fn an_object_only_debar_reached_outside_a_mail_part_only_debar_reached_still_fails() {
     let beside_the_mail_part = only_in_debar_at(&[9, 8], "CL_TYPE_HTML", "CL_TYPE_ZIP");

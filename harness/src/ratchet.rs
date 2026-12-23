@@ -623,15 +623,30 @@ fn admitted_cause(
     Ok(cause)
 }
 
+fn is_found_in_mail(input: Sha256, debar_path: &ObjectPath, proofs: &Proofs) -> bool {
+    let found_by = |extractor: Extractor, path: &ObjectPath| {
+        proofs.finds(&FoundObject {
+            input,
+            debar_path: path.clone(),
+            extractor,
+        })
+    };
+    let found_by_a_mail_reader = |path: &ObjectPath| {
+        found_by(Extractor::MailParts, path) || found_by(Extractor::MailContent, path)
+    };
+    let in_a_text_of_a_message = debar_path
+        .0
+        .split_last()
+        .is_some_and(|(_, text)| found_by_a_mail_reader(&ObjectPath(text.to_vec())));
+    found_by_a_mail_reader(debar_path)
+        || (in_a_text_of_a_message && found_by(Extractor::EncodedBlocks, debar_path))
+}
+
 impl Admission {
     fn admits(&self, difference: &Difference, proofs: &Proofs) -> bool {
         match (self.verified_cause, &difference.kind) {
             (AdmittedCause::MailPart, DifferenceKind::ObjectOnlyInDebar { debar_path, .. }) => {
-                proofs.finds(&FoundObject {
-                    input: difference.input,
-                    debar_path: debar_path.clone(),
-                    extractor: Extractor::MailParts,
-                })
+                is_found_in_mail(difference.input, debar_path, proofs)
             }
             (AdmittedCause::MailPart, _) => false,
             (
@@ -653,7 +668,7 @@ fn refuse_an_unverified_cause_naming_no_content(
 ) -> Result<(), DifferenceListError> {
     let names_its_content =
         matches!(fields.get(PATH_FIELD), Some(Value::Array(hashes)) if !hashes.is_empty());
-    if verified_cause.verified_by().is_none() && !names_its_content {
+    if verified_cause.verified_by().is_empty() && !names_its_content {
         return Err(malformed(
             line,
             "an admitted kind whose cause no extractor verifies names the content it admits, as path",
@@ -690,21 +705,26 @@ impl AdmittedCause {
     }
 
     #[must_use]
-    pub fn verified_by(self) -> Option<Extractor> {
+    pub const fn verified_by(self) -> &'static [Extractor] {
         match self {
-            Self::Zip64Entry => Some(Extractor::Zip64Entries),
-            Self::PdfAttachment => Some(Extractor::PdfAttachments),
-            Self::RarExtraContent => Some(Extractor::RarExtraContent),
-            Self::RarEndingAnUnsearchedObject => Some(Extractor::RarEndingAnUnsearchedObject),
-            Self::MailPart => Some(Extractor::MailParts),
-            Self::UpxLzmaImage => None,
+            Self::Zip64Entry => &[Extractor::Zip64Entries],
+            Self::PdfAttachment => &[Extractor::PdfAttachments],
+            Self::RarExtraContent => &[Extractor::RarExtraContent],
+            Self::RarEndingAnUnsearchedObject => &[Extractor::RarEndingAnUnsearchedObject],
+            Self::MailPart => &[
+                Extractor::MailParts,
+                Extractor::MailContent,
+                Extractor::EncodedBlocks,
+            ],
+            Self::UpxLzmaImage => &[],
         }
     }
 
     fn is_verified_on(self, link: &ExtractedLink, its_container: Option<&VerifiedLink>) -> bool {
         let found_by_the_extractor_of_its_cause = self
             .verified_by()
-            .is_some_and(|extractor| link.extractors.contains(&extractor));
+            .iter()
+            .any(|extractor| link.extractors.contains(extractor));
         found_by_the_extractor_of_its_cause || self.is_a_member_of_its_own_kind(link, its_container)
     }
 

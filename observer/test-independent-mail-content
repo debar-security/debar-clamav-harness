@@ -1,0 +1,223 @@
+#!/usr/bin/python3 -I
+import base64
+import binascii
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import zlib
+
+EXTRACTOR = sys.argv[1]
+LARGEST_PART = 1 << 20
+OPENED = 0
+NOT_A_MAIL_MESSAGE = 3
+STOPPED_BY_A_LIMIT = 4
+
+PAGE = b"<html>an attached page, long enough for two lines of uuencoded text</html>"
+PAGE_IN_BASE64 = base64.b64encode(PAGE)
+HEADERS = b"From: a@example.org\nSubject: s\nMIME-Version: 1.0\n"
+SEPARATOR = b"From a@example.org Sat Jan  3 01:05:34 2026\n"
+STATUS = b"Reporting-MTA: dns; mx.example.org\n\nFinal-Recipient: rfc822; b@example.org\nAction: failed\n"
+QUOTED_PRINTABLE = b"Content-Transfer-Encoding: quoted-printable\n"
+
+
+def section(*parts, preamble=b"", epilogue=b""):
+    joined = b"".join(b"--q\n" + part + b"\n" for part in parts)
+    return (
+        HEADERS
+        + b"Content-Type: multipart/mixed; boundary=q\n\n"
+        + preamble
+        + joined
+        + b"--q--\n"
+        + epilogue
+    )
+
+
+def uuencoded(content):
+    lines = [content[start : start + 45] for start in range(0, len(content), 45)]
+    return b"begin 644 page.html\n" + b"".join(map(binascii.b2a_uu, lines)) + b"`\nend\n"
+
+
+def in_base64_block(content):
+    return b"begin-base64 644 page.html\n" + base64.encodebytes(content) + b"====\n"
+
+
+def yencoded(content):
+    escaped = b"".join(
+        b"=" + bytes([(byte + 42 + 64) % 256])
+        if (byte + 42) % 256 in b"\0\r\n="
+        else bytes([(byte + 42) % 256])
+        for byte in content
+    )
+    return (
+        b"=ybegin line=128 size=%d name=page.html\n" % len(content)
+        + escaped
+        + b"\n=yend size=%d crc32=%08x\n" % (len(content), zlib.crc32(content))
+    )
+
+
+BLOCKS = (uuencoded(PAGE), in_base64_block(PAGE), yencoded(PAGE))
+WORDS = b"Content-Type: text/plain\n\nwords"
+
+
+class Extraction:
+    def __init__(self, content):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "object")
+            source.write_bytes(content)
+            directories = [pathlib.Path(scratch, name) for name in ("content", "blocks")]
+            for directory in directories:
+                directory.mkdir()
+            self.status = subprocess.run(
+                [sys.executable, "-I", EXTRACTOR, source, *directories, str(LARGEST_PART)],
+                stderr=subprocess.PIPE,
+                timeout=120,
+            ).returncode
+            self.content, self.blocks = (
+                {part.read_bytes() for part in directory.iterdir()} for directory in directories
+            )
+
+
+class FindsWhatAMailReaderFinds(unittest.TestCase):
+    def assert_found(self, content, *wanted, absent=()):
+        extraction = Extraction(content)
+        self.assertEqual(extraction.status, OPENED)
+        for part in wanted:
+            self.assertIn(part, extraction.content)
+        for part in absent:
+            self.assertNotIn(part, extraction.content)
+
+    def test_a_report_is_found_as_it_is_written(self):
+        for kind in (b"message/delivery-status", b"message/disposition-notification"):
+            report = b"Content-Type: " + kind + b"\n\n" + STATUS
+            self.assert_found(section(WORDS, report), STATUS)
+
+    def test_an_attached_message_is_found_whole_as_it_is_written_and_as_it_is_encoded(self):
+        attached = HEADERS + b"\nattached words"
+        self.assert_found(section(b"Content-Type: message/rfc822\n\n" + attached), attached)
+        encoded = b"Content-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\n"
+        self.assert_found(section(encoded + base64.b64encode(attached)), attached)
+
+    def test_a_part_is_found_with_and_without_the_line_end_before_its_delimiter(self):
+        part = b"Content-Type: text/plain\n" + QUOTED_PRINTABLE + b"\nwords=20here\n"
+        for line_end in (b"\n", b"\r\n"):
+            message = section(part, WORDS).replace(b"\n", line_end)
+            text = b"words here" + line_end
+            self.assert_found(message, text, text + line_end, absent=[text + line_end * 2])
+
+    def test_the_headers_a_bounce_returns_are_found(self):
+        returned = b"From: b@example.org\nSubject: returned\n"
+        for kind in (b"text/rfc822-headers", b"message/rfc822-headers"):
+            self.assert_found(section(b"Content-Type: " + kind + b"\n\n" + returned), returned)
+
+    def test_blocks_are_found_in_every_text_of_a_message(self):
+        for block in BLOCKS:
+            for message in (
+                HEADERS + b"\n" + block,
+                section(WORDS, preamble=block),
+                section(WORDS, epilogue=block),
+                section(b"Content-Type: text/plain\n\nas follows\n" + block),
+                section(
+                    b"Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\n"
+                    + base64.b64encode(b"as follows\n" + block)
+                ),
+            ):
+                with self.subTest(message):
+                    self.assert_found(message, PAGE)
+
+    def test_text_that_only_looks_like_a_uuencoded_block_is_found_as_decoders_read_it(self):
+        self.assert_found(HEADERS + b"\nbegin 10 items\n#1 first\n#2 second\n", b"D\1\x89H\4\xc5")
+
+    def test_a_part_in_damaged_base64_is_found_as_readers_decode_it(self):
+        body = PAGE_IN_BASE64[:40] + b"!" + PAGE_IN_BASE64[40:]
+        self.assert_found(
+            section(b"Content-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + body), PAGE
+        )
+        going_on = base64.b64encode(b"first") + b"\n" + PAGE_IN_BASE64
+        self.assert_found(
+            section(b"Content-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + going_on),
+            b"first",
+            b"first" + PAGE,
+        )
+
+    def test_a_part_in_damaged_quoted_printable_is_found_as_the_format_defines_it(self):
+        part = b"Content-Type: text/html\n" + QUOTED_PRINTABLE + b"\na=3Db=ZZ  \nc= \nd"
+        self.assert_found(section(part), b"a=b=ZZ\ncd")
+
+    def test_a_part_is_read_in_the_encoding_the_section_around_it_states_and_in_no_other(self):
+        plain = b"Content-Type: text/html\n\n=61b"
+        inner = b"Content-Type: multipart/mixed; boundary=i\n%s\n--i\n" + plain + b"\n--i--\n"
+        self.assert_found(section(inner % QUOTED_PRINTABLE), b"ab")
+        beside = b"Content-Type: text/plain\n" + QUOTED_PRINTABLE + b"\nwords"
+        self.assert_found(section(beside, inner % b""), b"=61b", absent=[b"ab"])
+
+    def test_a_part_in_an_encoding_no_reader_knows_is_read_in_each_that_exists(self):
+        part = b"Content-Type: text/html\nContent-Transfer-Encoding: x-other\n\n"
+        self.assert_found(section(part + PAGE_IN_BASE64), PAGE_IN_BASE64, PAGE)
+        self.assert_found(section(part + b"=61b"), b"ab")
+
+    def test_the_parts_of_a_damaged_message_are_found(self):
+        page = b"Content-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + PAGE_IN_BASE64
+        for damaged in (
+            section(WORDS, page).replace(b"--q--\n", b""),
+            section(WORDS, page).replace(b"Content-Type: multipart/mixed; boundary=q\n", b""),
+        ):
+            with self.subTest(damaged):
+                self.assert_found(damaged, b"words", PAGE)
+
+    def test_the_messages_of_a_mailbox_are_found_without_the_line_before_the_next(self):
+        first = SEPARATOR + HEADERS + b"\nfirst\n\n"
+        self.assert_found(first + SEPARATOR + HEADERS + b"\n" + uuencoded(PAGE), b"first\n", PAGE)
+
+    def test_nothing_is_found_that_is_not_in_the_message(self):
+        invented = b"<html>an invented page</html>"
+        self.assert_found(section(WORDS), absent=[invented, PAGE, b"word", b"words\n\n"])
+
+    def test_a_file_that_is_not_mail_holds_no_mail_content_and_its_blocks_are_told_apart(self):
+        for block in BLOCKS:
+            extraction = Extraction(b"as follows\n" + block)
+            self.assertEqual(extraction.status, NOT_A_MAIL_MESSAGE)
+            self.assertEqual(extraction.content, set())
+            self.assertEqual(extraction.blocks, {PAGE})
+        self.assertEqual(Extraction(bytes(LARGEST_PART + 1)).status, NOT_A_MAIL_MESSAGE)
+
+    def test_a_message_nested_too_deeply_or_too_large_is_stopped(self):
+        nested = b"".join(
+            b"Content-Type: multipart/mixed; boundary=b%d\n\n--b%d\n" % (level, level)
+            for level in range(3000)
+        )
+        for content in (HEADERS + nested, HEADERS + b"\n" + bytes(LARGEST_PART)):
+            self.assertEqual(Extraction(content).status, STOPPED_BY_A_LIMIT)
+
+    def test_text_no_encoding_defines_ends_no_extraction(self):
+        for message in (
+            section(WORDS).replace(b"boundary=q", b"boundary=\"\xff\xe9\""),
+            section(b"Content-Type: text/plain; charset=\xff\n\n\xff\xfe"),
+            HEADERS + b"\n=ybegin line=1 size=99999999999999999999 name=a\nab\n=yend size=x\n",
+            HEADERS + b"\n--\\\"\nContent-Type: text/plain\n\nwords",
+            b"\xef\xbb\xbf" + HEADERS + b"Content-Transfer-Encoding: \xe9\n\nwords",
+        ):
+            with self.subTest(message):
+                self.assertEqual(Extraction(message).status, OPENED)
+
+    def test_hostile_messages_are_read_in_time_that_grows_with_their_length(self):
+        for hostile in (
+            HEADERS + b"\n" + b"=ybegin line=1 size=1 name=a\n" * 30000,
+            HEADERS + b"\n" + b"begin-base64 644 a\n" * 40000,
+            HEADERS + b"\n" + b"begin 644 a\n#AAAA\n" * 40000,
+            HEADERS + b"\n" + b"--a\nContent-Type: a\n" * 40000,
+            section(b"Content-Type: text/plain\n" + QUOTED_PRINTABLE + b"\n" + b" " * 900000 + b"x"),
+            section(
+                b"Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\n" + b"QQ==" * 200000
+            ),
+            SEPARATOR + HEADERS + b"\n" + SEPARATOR * 20000,
+        ):
+            started = time.monotonic()
+            self.assertIn(Extraction(hostile).status, (OPENED, STOPPED_BY_A_LIMIT))
+            self.assertLess(time.monotonic() - started, 60)
+
+
+if __name__ == "__main__":
+    unittest.main(argv=[sys.argv[0], *sys.argv[2:]])

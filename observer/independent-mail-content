@@ -1,0 +1,312 @@
+#!/usr/bin/python3 -I
+import binascii
+import email
+import email.message
+import hashlib
+import itertools
+import re
+import sys
+
+OPENED = 0
+NOT_A_MAIL_MESSAGE = 3
+STOPPED_BY_A_LIMIT = 4
+MOST_CONTENTS = 100000
+BYTES_THAT_SHOW_MAIL = 1 << 20
+MOST_BYTES_READ_AGAIN = 64 << 20
+BASE64_LETTERS = (
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".ljust(256, b"A")
+)
+KNOWN_ENCODINGS = {
+    "",
+    "7bit",
+    "8bit",
+    "binary",
+    "base64",
+    "quoted-printable",
+    "uuencode",
+    "x-uuencode",
+    "uue",
+    "x-uue",
+}
+BYTE_ORDER_MARK = b"\xef\xbb\xbf"
+DATED_MAILBOX_SEPARATOR = re.compile(
+    rb"^From \S+ +[A-Z][a-z]{2} [A-Z][a-z]{2} +\d{1,2} \d{2}:\d{2}(?::\d{2})?(?: [-+A-Z0-9]+)? \d{4}[ \t]*\r?\n",
+    re.MULTILINE,
+)
+MAIL_HEADER = re.compile(
+    rb"(?:[!-9;-~]+[ \t]*:[^\r\n]*(?:\r\n|\r|\n)(?:[ \t][^\r\n]*(?:\r\n|\r|\n))*)*?"
+    rb"(?:content-type|content-transfer-encoding|date|from|message-id|mime-version|received|return-path|subject|to)[ \t]*:",
+    re.IGNORECASE,
+)
+LINE = re.compile(rb"[^\r\n]*(?:\r\n|\r|\n|\Z)")
+START_OF_A_BLOCK = re.compile(
+    rb"^(?:begin [0-9]{1,6} [^\r\n]+|begin-base64 [0-7]{3,4} [^\r\n]+|=ybegin [^\r\n]+)(?:\r\n|\r|\n)",
+    re.MULTILINE,
+)
+UNDECLARED_DELIMITER = re.compile(
+    rb"^--([^\r\n]{1,200})(?:\r\n|\r|\n)(?=content-(?:type|transfer-encoding)[ \t]*:)",
+    re.IGNORECASE | re.MULTILINE,
+)
+ESCAPE_OR_SOFT_BREAK = re.compile(rb"=(?:([0-9A-Fa-f]{2})|\r?\n|\Z)")
+LAST_LINE_END = re.compile(rb"(?:\r\n|\r|\n)\Z")
+ONLY_BASE64 = re.compile(rb"[A-Za-z0-9+/=\s]*")
+
+
+class PartKeptAsWritten(email.message.Message):
+    def get_content_type(self):
+        stated = super().get_content_type()
+        return "text/plain" if stated.startswith("message/") else stated
+
+
+class TooMuch(Exception):
+    pass
+
+
+class Contents:
+    def __init__(self, directory):
+        self.directory = directory
+        self.seen = set()
+
+    def add(self, content):
+        digest = hashlib.sha256(content).digest()
+        if not content or digest in self.seen:
+            return
+        if len(self.seen) >= MOST_CONTENTS:
+            raise TooMuch
+        self.seen.add(digest)
+        with open(f"{self.directory}/{len(self.seen)}", "xb") as written:
+            written.write(content)
+
+
+def messages_in(content):
+    content = content.removeprefix(BYTE_ORDER_MARK)
+    if not content.startswith(b"From "):
+        return [content]
+    starts = [line.start() for line in DATED_MAILBOX_SEPARATOR.finditer(content)]
+    starts = sorted({0, *starts})
+    messages = [
+        content[start:end].partition(b"\n")[2]
+        for start, end in itertools.zip_longest(starts, starts[1:])
+    ]
+    return messages + [without_its_last_line_end(message) for message in messages]
+
+
+def without_its_last_line_end(text):
+    return LAST_LINE_END.sub(b"", text)
+
+
+def starts_with_mail_headers(message):
+    return MAIL_HEADER.match(message) is not None
+
+
+def as_bytes(text):
+    return (text or "").encode("utf-8", "surrogateescape")
+
+
+def written_in(part):
+    del part["content-transfer-encoding"]
+    return part.get_payload(decode=True) or b""
+
+
+def base64_letters(written):
+    return re.sub(rb"[^A-Za-z0-9+/]", b"", written)
+
+
+def base64_in_whole_bytes(written):
+    letters = base64_letters(written)
+    whole = len(letters) - (len(letters) % 4 == 1)
+    return binascii.a2b_base64(letters[:whole] + b"=" * (-whole % 4))
+
+
+def base64_with_its_last_bits_as_a_byte(written):
+    letters = base64_letters(written)
+    missing = -len(letters) % 4
+    decoded = binascii.a2b_base64(letters + b"A" * missing)
+    in_whole_bytes = len(letters) * 6 // 8
+    return decoded[:in_whole_bytes] + decoded[in_whole_bytes:].rstrip(b"\0")
+
+
+def base64_readings_of(written):
+    runs = written.split(b"=")
+    for decoded in (base64_in_whole_bytes, base64_with_its_last_bits_as_a_byte):
+        yield decoded(runs[0])
+        yield decoded(written)
+        yield b"".join(map(decoded, runs))
+
+
+def without_blanks_at_line_ends(text):
+    return b"".join(
+        run if run in (b"\r", b"\n") else run.rstrip(b" \t") for run in re.split(rb"([\r\n])", text)
+    )
+
+
+def stated_encoding(part):
+    return str(part.get("content-transfer-encoding", "")).strip().lower()
+
+
+def readings_of(written, encodings):
+    yield written
+    unknown = not encodings <= KNOWN_ENCODINGS
+    if unknown or "quoted-printable" in encodings:
+        yield ESCAPE_OR_SOFT_BREAK.sub(
+            lambda escape: bytes.fromhex((escape.group(1) or b"").decode("ascii")),
+            without_blanks_at_line_ends(written),
+        )
+    if unknown or "base64" in encodings:
+        yield from base64_readings_of(written)
+
+
+def with_the_line_end_before_a_delimiter(written, message):
+    for line_end in (b"\r\n", b"\n"):
+        if written and written + line_end + b"--" in message:
+            return written + line_end
+    return b""
+
+
+def parts_within(part, encodings_around):
+    encodings = encodings_around | {stated_encoding(part)}
+    yield part, encodings
+    if part.is_multipart():
+        for inner in part.get_payload():
+            yield from parts_within(inner, encodings)
+
+
+def parts_of(message):
+    for factory in (email.message.Message, PartKeptAsWritten):
+        yield from parts_within(email.message_from_bytes(message, _class=factory), frozenset())
+
+
+def undeclared_sections_in(text):
+    delimiters = list(UNDECLARED_DELIMITER.finditer(text))
+    for delimiter in delimiters:
+        yield text[delimiter.end() :]
+    for name in dict.fromkeys(delimiter.group(1) for delimiter in delimiters):
+        boundary = re.sub(rb'(["\\])', rb"\\\1", name.rstrip(b" \t"))
+        yield b'Content-Type: multipart/mixed; boundary="' + boundary + b'"\n\n' + text
+
+
+def after_the_last_delimiter_of(section, message):
+    delimiter = b"--" + as_bytes(section.get_boundary())
+    lines = re.compile(b"^" + re.escape(delimiter) + rb"[ \t]*(?:\r\n|\r|\n)", re.MULTILINE)
+    ends = [line.end() for line in lines.finditer(message)]
+    return message[ends[-1] :] if ends else b""
+
+
+def texts_read_again(message, declared):
+    for part, _ in declared:
+        if part.get_boundary() and part.defects:
+            yield after_the_last_delimiter_of(part, message)
+    yield from undeclared_sections_in(message)
+
+
+def as_many_as_may_be_read(texts):
+    bytes_read = 0
+    for text in texts:
+        bytes_read += len(text)
+        if bytes_read > MOST_BYTES_READ_AGAIN:
+            return
+        yield text
+
+
+def contents_of(message):
+    declared = list(parts_of(message))
+    read_again = as_many_as_may_be_read(texts_read_again(message, declared))
+    for part, encodings in itertools.chain(declared, *map(parts_of, read_again)):
+        yield as_bytes(part.preamble)
+        yield as_bytes(part.epilogue)
+        yield part.get_payload(decode=True) or b""
+        written = written_in(part)
+        yield from readings_of(written, encodings)
+        yield from readings_of(with_the_line_end_before_a_delimiter(written, message), encodings)
+
+
+def uudecoded_whatever_its_letters(line):
+    length, *sixes = [(letter - 32) & 63 for letter in line]
+    in_base64 = bytes(sixes[: (length + 2) // 3 * 4]).translate(BASE64_LETTERS)
+    return binascii.a2b_base64(in_base64 + b"A" * (-len(in_base64) % 4))[:length]
+
+
+def uudecoded_line(line):
+    try:
+        return binascii.a2b_uu(line)
+    except binascii.Error:
+        return uudecoded_whatever_its_letters(line)
+
+
+def uudecoded(lines):
+    decoded = []
+    for line in lines:
+        text = line.rstrip(b"\r\n")
+        if not text or not 32 < text[0] < 96 or text == b"end":
+            break
+        decoded.append(uudecoded_line(text))
+    return b"".join(decoded)
+
+
+def base64_decoded(lines):
+    return base64_in_whole_bytes(
+        b"".join(
+            itertools.takewhile(
+                lambda line: not line.startswith(b"====") and ONLY_BASE64.fullmatch(line), lines
+            )
+        )
+    )
+
+
+def yenc_decoded(lines):
+    data = []
+    for number, line in enumerate(lines):
+        if line.startswith((b"=yend", b"=ybegin ")):
+            break
+        if number > 0 or not line.startswith(b"=ypart "):
+            data.append(line.rstrip(b"\r\n"))
+    decoded = bytearray()
+    bytes_left = iter(b"".join(data))
+    for byte in bytes_left:
+        if byte == ord("="):
+            byte = next(bytes_left, ord("=") + 64) - 64
+        decoded.append((byte - 42) % 256)
+    return bytes(decoded)
+
+
+def lines_from(text, position):
+    while position < len(text):
+        line = LINE.match(text, position)
+        yield line.group()
+        position = line.end()
+
+
+def blocks_in(text):
+    for start in START_OF_A_BLOCK.finditer(text):
+        header, lines = start.group(), lines_from(text, start.end())
+        if header.startswith(b"=ybegin"):
+            yield yenc_decoded(lines)
+        elif header.startswith(b"begin-base64"):
+            yield base64_decoded(lines)
+        else:
+            yield uudecoded(lines)
+
+
+def main():
+    source, contents_directory, blocks_directory, largest = sys.argv[1:5]
+    with open(source, "rb") as file:
+        content = file.read(int(largest) + 1)
+    if len(content) > int(largest):
+        mail = starts_with_mail_headers(messages_in(content[:BYTES_THAT_SHOW_MAIL])[0])
+        return STOPPED_BY_A_LIMIT if mail else NOT_A_MAIL_MESSAGE
+    contents, blocks = Contents(contents_directory), Contents(blocks_directory)
+    messages = [message for message in messages_in(content) if starts_with_mail_headers(message)]
+    for message in messages:
+        for found in contents_of(message):
+            contents.add(found)
+            for block in blocks_in(found):
+                contents.add(block)
+    for block in blocks_in(content):
+        blocks.add(block)
+    return OPENED if messages else NOT_A_MAIL_MESSAGE
+
+
+try:
+    sys.exit(main())
+except (MemoryError, RecursionError, TooMuch):
+    sys.exit(STOPPED_BY_A_LIMIT)
