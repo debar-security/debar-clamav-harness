@@ -79,8 +79,12 @@ on:
           (archives, documents and executables), cpio (CPIO archives of every variant, with
           damaged headers, nested archives and large entries), ole2 (Word, Excel and PowerPoint
           documents with packaged files, whole and damaged), ole2-parts (OLE2 documents holding
-          parts the reference leaves out, and two that hold none), rar (stored RAR 1.5-4 and RAR 5
-          archives: names, comments, encryption, compression, damage and a lone first volume),
+          parts the reference leaves out, and two that hold none), help-files (Windows help files
+          with stored and compressed pages, whole, damaged, cut and with tables that mislead),
+          help-file-parts (help files holding what no page covers, and look-alikes that hold none),
+          szdd (files packed by COMPRESS.EXE, whole, damaged and cut), szdd-content (such files whose
+          content only their format's own reading gives, and others that hold none), rar (stored RAR
+          1.5-4 and RAR 5 archives: names, comments, encryption, compression, damage and a lone first volume),
           rar-carriers (a RAR 1.5-4 or RAR 5 archive ending a ZIP, gzip, tar, old CPIO, Office Open
           XML, Hangul or TNEF object, and the look-alikes that no archive ends) and
           packed-executables (32-bit Windows executables packed by UPX, and the reference's own
@@ -174,7 +178,7 @@ jobs:
           for set in $FIXTURE_SETS; do
             case "$set" in
               basic) harness/fixtures/build fixtures ;;
-              scan-core | containers | cpio | ole2 | ole2-parts | rar | rar-carriers | packed-executables | own-types | mail-links) "harness/fixtures/build-$set" fixtures ;;
+              scan-core | containers | cpio | ole2 | ole2-parts | help-files | help-file-parts | szdd | szdd-content | rar | rar-carriers | packed-executables | own-types | mail-links) "harness/fixtures/build-$set" fixtures ;;
               *) echo "unknown fixture set $set" >&2; exit 2 ;;
             esac
           done

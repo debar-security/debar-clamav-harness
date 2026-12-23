@@ -67,6 +67,23 @@ jobs:
       - run: |
           "$RUNNER_TEMP/olefile/bin/python" -I observer/test-independent-ole2-parts observer/independent-ole2-parts fixtures
 
+  seven-zip-extractors:
+    name: test the independent extractors of help files and SZDD files
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned 7-Zip under the name the extractors run
+        run: |
+          malware-coverage/install-7zz "$RUNNER_TEMP/7zz"
+          ln -s 7zz "$RUNNER_TEMP/7zz/7z"
+          echo "$RUNNER_TEMP/7zz" >> "$GITHUB_PATH"
+      - run: python3 -I observer/test-independent-help-file-parts observer/independent-help-file-parts fixtures
+      - run: python3 -I observer/test-independent-szdd-content observer/independent-szdd-content fixtures
+
   malware-coverage-scripts:
     name: test the malware coverage scripts against a stand-in API
     runs-on: ubuntu-24.04

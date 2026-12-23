@@ -1,0 +1,297 @@
+#!/usr/bin/python3 -I
+import itertools
+import struct
+import subprocess
+import sys
+import tempfile
+
+NOT_A_HELP_FILE = 3
+STOPPED_BY_A_LIMIT = 4
+MOST_PARTS = 100000
+MOST_BYTES_FOR_EACH_BYTE = 8
+IDENTIFIERS = bytes.fromhex("10fd017caa7bd0119e0c00a0c922e6ec11fd017caa7bd0119e0c00a0c922e6ec")
+IDENTIFIERS_AT = 24
+SECTIONS_AT, CONTENT_START_AT = 56, 88
+HEADER_BYTES = {2: 88, 3: 96}
+SIZE_SECTION_BYTES, DIRECTORY_HEADER_BYTES = 24, 84
+SMALLEST_CHUNK, LARGEST_CHUNK, MOST_CHUNKS = 22, 8192, 100000
+LISTING_CHUNK, INDEX_CHUNK = b"PMGL", b"PMGI"
+LISTING_ENTRIES_AT, ENTRY_COUNT_BYTES = 20, 2
+MOST_GROUPS_IN_A_NUMBER = 9
+STORED, COMPRESSED = 0, 1
+DATA_SPACE = b"::DataSpace/"
+STORAGE = DATA_SPACE + b"Storage/MSCompressed/"
+CONTENT, CONTROL = STORAGE + b"Content", STORAGE + b"ControlData"
+TABLE = STORAGE + b"Transform/{7FC28940-9D31-11D0-9B27-00A0C91E9C7C}/InstanceData/ResetTable"
+TABLE_FIELDS = "<4I3Q"
+FRAME_BYTES = 32768
+NOTHING = 0xFFFFFFFF
+ONE_LISTING_CHUNK = 4096
+WHOLE_SECTION = b"/whole-section"
+SEVEN_ZIP_READ_THE_FILE, SEVEN_ZIP_FOUND_AN_ERROR = 0, 2
+
+
+class NotSureOfTheFile(Exception):
+    pass
+
+
+class NotSureOfTheSection(Exception):
+    pass
+
+
+class TooLarge(Exception):
+    pass
+
+
+class Listing:
+    def __init__(self, file):
+        self.file = file
+        version, header_bytes = self.fields("<II", 4)
+        if HEADER_BYTES.get(version) != header_bytes:
+            raise NotSureOfTheFile
+        size_section, size_section_bytes, directory, directory_bytes = self.fields("<4Q", SECTIONS_AT)
+        chunk_bytes = self.fields("<I", directory + 16)[0]
+        first, last = self.fields("<II", directory + 32)
+        chunks = self.fields("<I", directory + 44)[0]
+        if (
+            file[directory : directory + 4] != b"ITSP"
+            or size_section_bytes < SIZE_SECTION_BYTES
+            or not SMALLEST_CHUNK <= chunk_bytes <= LARGEST_CHUNK
+            or not 1 <= chunks <= MOST_CHUNKS
+            or directory_bytes != DIRECTORY_HEADER_BYTES + chunk_bytes * chunks
+            or self.fields("<Q", size_section + 8)[0] > len(file)
+            or not first <= last < chunks
+        ):
+            raise NotSureOfTheFile
+        end = directory + directory_bytes
+        self.directory = directory
+        self.structure = [(0, header_bytes), (size_section, size_section + SIZE_SECTION_BYTES), (directory, end)]
+        self.content_at = self.fields("<Q", CONTENT_START_AT)[0] if version > 2 else end
+        self.entries = []
+        for number in range(chunks):
+            at = directory + DIRECTORY_HEADER_BYTES + number * chunk_bytes
+            chunk = file[at : at + chunk_bytes]
+            if chunk.startswith(LISTING_CHUNK) and first <= number <= last:
+                self.entries += entries_of(chunk)
+            elif not chunk.startswith(INDEX_CHUNK):
+                raise NotSureOfTheFile
+        self.places = {name: (section, offset, length) for name, section, offset, length in self.entries}
+        if len(self.places) != len(self.entries):
+            raise NotSureOfTheFile
+
+    def fields(self, layout, at):
+        try:
+            return struct.unpack_from(layout, self.file, at)
+        except (struct.error, OverflowError) as error:
+            raise NotSureOfTheFile from error
+
+    def in_section(self, wanted):
+        return [(offset, offset + length) for _, section, offset, length in self.entries if section == wanted and length]
+
+    def stored(self, name):
+        section, offset, length = self.places.get(name, (None, 0, 0))
+        if section != STORED:
+            raise NotSureOfTheSection
+        return self.file[self.content_at + offset : self.content_at + offset + length]
+
+
+def number_at(chunk, at):
+    value = 0
+    for place in range(at, min(at + MOST_GROUPS_IN_A_NUMBER, len(chunk))):
+        value = value << 7 | chunk[place] & 0x7F
+        if chunk[place] < 0x80:
+            return value, place + 1
+    raise NotSureOfTheFile
+
+
+def entries_of(chunk):
+    free = struct.unpack_from("<I", chunk, 4)[0]
+    listed = chunk[: -ENTRY_COUNT_BYTES]
+    at = LISTING_ENTRIES_AT
+    for _ in range(struct.unpack_from("<H", chunk, len(listed))[0]):
+        length, at = number_at(listed, at)
+        name = listed[at : at + length]
+        place, at = [], at + length
+        for _ in range(3):
+            number, at = number_at(listed, at)
+            place.append(number)
+        yield name, *place
+    if at != len(chunk) - free:
+        raise NotSureOfTheFile
+
+
+def refuse_files_that_share_some_bytes(places, error):
+    end = 0
+    for start, its_end in sorted(set(places)):
+        if start < end:
+            raise error
+        end = its_end
+
+
+def stretches(places, start, end):
+    at = start
+    for next_start, next_end in sorted(set(places)):
+        if next_start > at:
+            yield at, min(next_start, end)
+        at = max(at, next_end)
+        if at >= end:
+            return
+    yield at, end
+
+
+def with_the_files_beside(stretch, places):
+    start, end = stretch
+    yield start, end
+    for its_start, its_end in places:
+        if its_end == start:
+            yield its_start, end
+        if its_start == end:
+            yield max(start, its_start - (its_end - its_start)), its_end
+
+
+def parts_of(places, start, end, joined=None):
+    yield from places
+    beside = places if joined is None else joined
+    starting, ending = {}, {}
+    for place in sorted(set(beside)):
+        starting[place[0]], ending[place[1]] = place, place
+    for stretch in stretches(places, start, end):
+        near = {starting.get(stretch[1]), ending.get(stretch[0])} - {None}
+        yield from with_the_files_beside(stretch, near)
+
+
+def encoded(number):
+    groups = [number & 0x7F]
+    while number := number >> 7:
+        groups.append(number & 0x7F | 0x80)
+    return bytes(reversed(groups))
+
+
+def listing_the_whole_section(listing, length):
+    entries = [entry for entry in sorted(listing.entries) if entry[0].startswith(DATA_SPACE)]
+    entries.insert(0, (WHOLE_SECTION, COMPRESSED, 0, length))
+    listed = b"".join(
+        encoded(len(name)) + name + b"".join(map(encoded, place)) for name, *place in entries
+    )
+    free = ONE_LISTING_CHUNK - LISTING_ENTRIES_AT - len(listed)
+    if free < ENTRY_COUNT_BYTES:
+        raise NotSureOfTheSection
+    chunk = LISTING_CHUNK + struct.pack("<4I", free, 0, NOTHING, NOTHING) + listed
+    chunk = chunk.ljust(ONE_LISTING_CHUNK - ENTRY_COUNT_BYTES, b"\x00") + struct.pack("<H", len(entries))
+    header = bytearray(listing.file[listing.directory : listing.directory + DIRECTORY_HEADER_BYTES])
+    struct.pack_into("<8I", header, 16, ONE_LISTING_CHUNK, 2, 1, NOTHING, 0, 0, NOTHING, 1)
+    before_the_content = HEADER_BYTES[3] + SIZE_SECTION_BYTES + len(header) + len(chunk)
+    stored = listing.file[listing.content_at :]
+    marks = b"ITSF" + struct.pack("<II", 3, HEADER_BYTES[3]) + listing.file[12:SECTIONS_AT]
+    places = (HEADER_BYTES[3], SIZE_SECTION_BYTES, HEADER_BYTES[3] + SIZE_SECTION_BYTES, len(header) + len(chunk))
+    yield marks + struct.pack("<5Q", *places, before_the_content)
+    yield struct.pack("<IIQII", 0x01FE, 0, before_the_content + len(stored), 0, 0)
+    yield bytes(header) + chunk
+    yield stored
+
+
+def decoded_by_seven_zip(listing, length):
+    with tempfile.NamedTemporaryFile() as relisted, tempfile.TemporaryFile() as written:
+        relisted.writelines(listing_the_whole_section(listing, length))
+        relisted.flush()
+        run = subprocess.run(
+            ["7z", "e", "-tchm", "-so", "-bd", "--", relisted.name],
+            stdin=subprocess.DEVNULL,
+            stdout=written,
+            stderr=subprocess.PIPE,
+        )
+        if run.returncode not in (SEVEN_ZIP_READ_THE_FILE, SEVEN_ZIP_FOUND_AN_ERROR):
+            raise TooLarge
+        if run.returncode != SEVEN_ZIP_READ_THE_FILE or run.stderr.strip():
+            return None
+        written.seek(0)
+        section = written.read()
+        return section if len(section) == length else None
+
+
+def compressed_section(listing, largest):
+    table = listing.stored(TABLE)
+    if len(table) < struct.calcsize(TABLE_FIELDS):
+        raise NotSureOfTheSection
+    _, frames, _, _, declared, _, frame_bytes = struct.unpack_from(TABLE_FIELDS, table)
+    if frame_bytes != FRAME_BYTES or not listing.stored(CONTENT) or not listing.stored(CONTROL):
+        raise NotSureOfTheSection
+    in_its_frames = frames * FRAME_BYTES
+    if declared == 0 or declared > in_its_frames:
+        raise NotSureOfTheSection
+    if in_its_frames > largest:
+        raise TooLarge
+    for length in (in_its_frames, declared):
+        section = decoded_by_seven_zip(listing, length)
+        if section is not None:
+            return section, declared
+    raise NotSureOfTheSection
+
+
+def stored_parts(listing):
+    file, content_at = listing.file, listing.content_at
+    places = [(content_at + start, content_at + end) for start, end in listing.in_section(STORED)]
+    if any(end > len(file) for _, end in places):
+        raise NotSureOfTheFile
+    refuse_files_that_share_some_bytes(places + listing.structure, NotSureOfTheFile)
+    _, compressed_from, compressed_bytes = listing.places.get(CONTENT, (STORED, 0, 0))
+    compressed = (content_at + compressed_from, content_at + compressed_from + compressed_bytes)
+    pages = [place for place in places if place != compressed]
+    taken = sorted(places + listing.structure)
+    for start, end in parts_of(taken, 0, len(file), joined=pages):
+        if (start, end) not in listing.structure and (start, end) != compressed:
+            yield file[start:end]
+
+
+def compressed_parts(listing, largest):
+    places = listing.in_section(COMPRESSED)
+    section, declared = compressed_section(listing, largest)
+    if any(end > len(section) for _, end in places):
+        raise NotSureOfTheSection
+    refuse_files_that_share_some_bytes(places, NotSureOfTheSection)
+    for start, end in {*parts_of(places, 0, len(section)), *parts_of(places, 0, declared)}:
+        yield section[start:end]
+
+
+def main():
+    source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as file:
+        content = file.read(largest + 1)
+    if not content.startswith(b"ITSF") or content[IDENTIFIERS_AT:SECTIONS_AT] != IDENTIFIERS:
+        return NOT_A_HELP_FILE
+    if len(content) > largest:
+        return STOPPED_BY_A_LIMIT
+    numbers = itertools.count(1)
+    room = MOST_BYTES_FOR_EACH_BYTE * largest
+
+    def write(kind, parts):
+        nonlocal room
+        for part in filter(None, parts):
+            number = next(numbers)
+            room -= len(part)
+            if number > MOST_PARTS or room < 0:
+                raise TooLarge
+            with open(f"{directory}/{number}-{kind}", "xb") as file:
+                file.write(part)
+
+    with open(directory + ".failed", "w", encoding="ascii") as not_sure:
+        try:
+            listing = Listing(content)
+            write("stored", stored_parts(listing))
+        except NotSureOfTheFile:
+            not_sure.write("0\tdamaged-structure\n")
+            return 0
+        if any(section > COMPRESSED and length for _, section, _, length in listing.entries):
+            not_sure.write("0\tunknown-section\n")
+        if CONTENT in listing.places or listing.in_section(COMPRESSED):
+            try:
+                write("compressed", compressed_parts(listing, largest))
+            except NotSureOfTheSection:
+                not_sure.write("0\tdamaged-compression\n")
+    return 0
+
+
+try:
+    sys.exit(main())
+except (MemoryError, TooLarge):
+    sys.exit(STOPPED_BY_A_LIMIT)

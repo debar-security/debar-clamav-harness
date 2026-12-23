@@ -200,6 +200,38 @@ jobs:
             known-differences: debar-known-differences-ole2.jsonl
             fixture-sets: ole2-parts
             expectations: debar-refused-ole2-parts-in-a-normal-scan.jsonl debar-refused-ole2-parts.jsonl
+          - name: the Windows help files
+            known-differences: debar-known-differences-help-files.jsonl
+            fixture-sets: help-files
+          - name: the Windows help files, without every match
+            known-differences: debar-known-differences-help-files.jsonl
+            fixture-sets: help-files
+            matching: first
+          - name: what help files hold beside their pages, with the extra content no comparison has proved yet
+            known-differences: debar-known-differences-help-files.jsonl
+            fixture-sets: help-file-parts
+            debar-options: --unproved-extra-content
+            expectations: debar-expected-help-file-parts.jsonl debar-refused-help-file-parts.jsonl
+          - name: what help files hold beside their pages, in a normal scan
+            known-differences: debar-known-differences-help-files.jsonl
+            fixture-sets: help-file-parts
+            expectations: debar-refused-help-file-parts-in-a-normal-scan.jsonl debar-refused-help-file-parts.jsonl
+          - name: the files packed by COMPRESS.EXE
+            known-differences: debar-known-differences-szdd.jsonl
+            fixture-sets: szdd
+          - name: the files packed by COMPRESS.EXE, without every match
+            known-differences: debar-known-differences-szdd.jsonl
+            fixture-sets: szdd
+            matching: first
+          - name: the content of files packed by COMPRESS.EXE as their format defines it, with the extra content no comparison has proved yet
+            known-differences: debar-known-differences-szdd.jsonl
+            fixture-sets: szdd-content
+            debar-options: --unproved-extra-content
+            expectations: debar-expected-szdd-content.jsonl debar-refused-szdd-content.jsonl
+          - name: the content of files packed by COMPRESS.EXE as their format defines it, in a normal scan
+            known-differences: debar-known-differences-szdd.jsonl
+            fixture-sets: szdd-content
+            expectations: debar-refused-szdd-content-in-a-normal-scan.jsonl debar-refused-szdd-content.jsonl
           - name: the packed Windows executables
             known-differences: debar-known-differences-packed-executables.jsonl
             fixture-sets: packed-executables
