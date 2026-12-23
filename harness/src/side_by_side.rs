@@ -1,8 +1,9 @@
-use std::num::NonZero;
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 
 pub fn side_by_side<Item: Send, Failure: Send>(
+    at_once: NonZeroUsize,
     count: usize,
     work: impl Fn(usize) -> Result<Item, Failure> + Sync,
 ) -> Result<Vec<Item>, Failure> {
@@ -23,9 +24,8 @@ pub fn side_by_side<Item: Send, Failure: Send>(
         }
         done
     };
-    let workers = thread::available_parallelism().map_or(1, NonZero::get);
     let mut done: Vec<(usize, Result<Item, Failure>)> = thread::scope(|scope| {
-        let others: Vec<_> = (1..workers.min(count))
+        let others: Vec<_> = (1..at_once.get().min(count))
             .map(|_| scope.spawn(take_turns))
             .collect();
         let mut done = take_turns();

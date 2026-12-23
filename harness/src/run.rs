@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::{self, BufReader};
+use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 
 use harness_report::{Limit, Report, ReportError, Sha256};
@@ -39,6 +40,7 @@ pub struct RunSettings {
     pub judging: Judging,
     pub work_directory: PathBuf,
     pub manifest: Option<PathBuf>,
+    pub at_once: NonZeroUsize,
 }
 
 pub struct CoverageSettings {
@@ -161,7 +163,7 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
                 .map_err(RunError::Observer)?,
         ),
     };
-    let scanned = side_by_side(reference_reports.len(), |index| {
+    let scanned = side_by_side(settings.at_once, reference_reports.len(), |index| {
         scan_with_debar(
             settings,
             &work,

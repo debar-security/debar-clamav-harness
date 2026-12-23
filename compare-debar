@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import collections
 import concurrent.futures
 import enum
 import fcntl
@@ -11,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 HARNESS = pathlib.Path(__file__).resolve().parent
@@ -19,6 +21,9 @@ DEBAR_REPOSITORY = "https://github.com/debar-security/debar.git"
 DEBAR_BUILD = ["./in-toolchain", "cargo", "build", "--release", "--locked", "--bin", "debar", "--bin", "debar-compiler"]
 HARNESS_BUILD = [str(HARNESS / "in-toolchain"), "cargo", "build", "--release", "--locked", "--workspace"]
 DEBAR_OPTIONS = "debar-options"
+PROCESSORS = "processors"
+EVERY_PROCESSOR = "all"
+SETTINGS_OF_THE_COMMAND = {DEBAR_OPTIONS, PROCESSORS}
 REQUIRED = {"name", "known-differences"}
 SETTINGS_OF_THE_JOB = {
     "known-differences", "built-target", "boundary-sample", "extended-sample", "logical-sample",
@@ -58,17 +63,21 @@ def read_comparisons():
         except json.JSONDecodeError as error:
             raise CannotCompare(f"{COMPARISONS.name}:{number}: {error}") from error
         missing = REQUIRED - comparison.keys()
-        unknown = comparison.keys() - REQUIRED - SETTINGS_OF_THE_JOB - {DEBAR_OPTIONS}
+        unknown = comparison.keys() - REQUIRED - SETTINGS_OF_THE_JOB - SETTINGS_OF_THE_COMMAND
         if missing or unknown or not all(isinstance(value, str) for value in comparison.values()):
             raise CannotCompare(
                 f"{COMPARISONS.name}:{number}: a comparison has a name and known-differences, each setting is a string,"
-                f" and the settings are {', '.join(sorted(SETTINGS_OF_THE_JOB | {DEBAR_OPTIONS}))};"
+                f" and the settings are {', '.join(sorted(SETTINGS_OF_THE_JOB | SETTINGS_OF_THE_COMMAND))};"
                 f" missing: {sorted(missing)}, unknown: {sorted(unknown)}")
+        if comparison.get(PROCESSORS, EVERY_PROCESSOR) != EVERY_PROCESSOR:
+            raise CannotCompare(f"{COMPARISONS.name}:{number}: {PROCESSORS} is {EVERY_PROCESSOR} or not given")
         comparisons.append(comparison)
-    names = [comparison["name"] for comparison in comparisons]
-    twice = sorted({name for name in names if names.count(name) > 1})
-    if twice or not names:
-        raise CannotCompare(f"{COMPARISONS.name}: every comparison needs a name of its own; given twice: {twice}")
+    if not comparisons:
+        raise CannotCompare(f"{COMPARISONS.name} holds no comparison")
+    directories = [directory_name(comparison) for comparison in comparisons]
+    alike = [comparison["name"] for comparison in comparisons if directories.count(directory_name(comparison)) > 1]
+    if alike:
+        raise CannotCompare(f"{COMPARISONS.name}: these names need to differ in more than case and punctuation: {alike}")
     return comparisons
 
 
@@ -142,21 +151,18 @@ def last_lines(path):
     return "\n".join(path.read_text(errors="replace").splitlines()[-FAILURE_LINES_SHOWN:])
 
 
-def shell_words(text):
-    return re.findall(r"\S+", text)
-
-
-def environment_of(comparison, directory, workspace):
+def environment_of(comparison, directory, workspace, at_once):
     environment = {name: value for name, value in os.environ.items()
-                   if name.lower().replace("_", "-") not in SETTINGS_OF_THE_JOB | {"inputs-directory", "additions"}}
+                   if name.lower().replace("_", "-") not in SETTINGS_OF_THE_JOB | {"inputs-directory", "additions", "at-once"}}
     for setting in SETTINGS_OF_THE_JOB & comparison.keys():
         environment[setting.upper().replace("-", "_")] = comparison[setting]
     environment["ADDITIONS"] = ADDITIONS
+    environment["AT_ONCE"] = str(at_once)
     environment["COMPARISON_DIRECTORY"] = str(directory.relative_to(workspace))
     report = [HARNESS / "debar-comparison-report", workspace / "debar/target/release", workspace / "debar-images",
               directory / "debar.image"]
     environment["DEBAR_COMMAND"] = " ".join(
-        [f'"{path}"' for path in report] + shell_words(comparison.get(DEBAR_OPTIONS, "")))
+        [f'"{path}"' for path in report] + comparison.get(DEBAR_OPTIONS, "").split())
     return environment
 
 
@@ -164,7 +170,7 @@ def directory_name(comparison):
     return re.sub(r"[^a-z0-9]+", "-", comparison["name"].lower()).strip("-")
 
 
-def compare(comparison, workspace):
+def compare(comparison, workspace, at_once):
     directory = workspace / "comparisons" / directory_name(comparison)
     if directory.exists():
         shutil.rmtree(directory)
@@ -174,7 +180,7 @@ def compare(comparison, workspace):
     with open(output_path, "wb") as output:
         status = subprocess.run([str(HARNESS / "comparison-job")], cwd=workspace, stdin=subprocess.DEVNULL,
                                 stdout=output, stderr=subprocess.STDOUT, check=False,
-                                env=environment_of(comparison, directory, workspace)).returncode
+                                env=environment_of(comparison, directory, workspace, at_once)).returncode
     seconds = time.monotonic() - started
     lines = output_path.read_text(errors="replace").splitlines()
     summary = next((line for line in reversed(lines) if " inputs compared: " in line), "")
@@ -204,17 +210,33 @@ def keep_only(directory, kept):
             entry.unlink()
 
 
-def compare_all(comparisons, workspace, at_once, show_output):
+def compare_all(comparisons, workspace, processors, show_output):
+    large = collections.deque(comparison for comparison in comparisons if PROCESSORS in comparison)
+    others = collections.deque(comparison for comparison in comparisons if PROCESSORS not in comparison)
+    left_by_the_others = max(1, processors - 1) if others else processors
     results = {}
-    with concurrent.futures.ThreadPoolExecutor(at_once) as jobs:
-        running = {jobs.submit(compare, comparison, workspace): comparison for comparison in comparisons}
-        for finished in concurrent.futures.as_completed(running):
-            result = finished.result()
-            results[result.name] = result
-            if show_output:
-                output = workspace / "comparisons" / directory_name(running[finished]) / "output.txt"
-                print(output.read_text(errors="replace"), flush=True)
-            print(f"[{len(results)}/{len(comparisons)}] {result.outcome.value} in {result.seconds:.0f} s: {result.name}", flush=True)
+    reporting = threading.Lock()
+
+    def compare_each(waiting, at_once):
+        while True:
+            try:
+                comparison = waiting.popleft()
+            except IndexError:
+                return
+            result = compare(comparison, workspace, at_once)
+            with reporting:
+                results[result.name] = result
+                if show_output:
+                    output = workspace / "comparisons" / directory_name(comparison) / "output.txt"
+                    print(output.read_text(errors="replace"), flush=True)
+                print(f"[{len(results)}/{len(comparisons)}] {result.outcome.value} in {result.seconds:.0f} s: {result.name}", flush=True)
+
+    with concurrent.futures.ThreadPoolExecutor(processors) as workers:
+        beside = [workers.submit(compare_each, others, 1)] if processors > 1 and len(comparisons) > 1 else []
+        compare_each(large, left_by_the_others)
+        alone = processors if len(others) == len(comparisons) == 1 else 1
+        for finished in beside + [workers.submit(compare_each, others, alone) for _ in range(processors - len(beside))]:
+            finished.result()
     return [results[comparison["name"]] for comparison in comparisons]
 
 
@@ -270,8 +292,8 @@ def arguments():
                         help="the repository that holds it, such as a local checkout with a commit not pushed (%(default)s)")
     parser.add_argument("--only", metavar="NAME", action="append", default=[],
                         help="run this comparison alone; repeat it for more")
-    parser.add_argument("--at-once", metavar="COUNT", type=positive, default=len(os.sched_getaffinity(0)),
-                        help="how many comparisons run at once, each with up to 2 GB of memory (one a processor)")
+    parser.add_argument("--processors", metavar="COUNT", type=positive, default=len(os.sched_getaffinity(0)),
+                        help="how many processors to use, each with about 1.5 GB of memory (every one)")
     parser.add_argument("--directory", type=pathlib.Path, default=HARNESS / "target/compare-debar",
                         help="where the checkouts, outputs and results go, a folder a commit (%(default)s)")
     parser.add_argument("--show-output", action="store_true", help="print each comparison's whole output as it ends")
@@ -294,8 +316,8 @@ def main():
     commit, workspace, _lock = fetch_debar(repository, asked.debar, directory)
     print(f"Debar {commit}: building it and the harness", flush=True)
     prepare(workspace)
-    print(f"Built in {time.monotonic() - started:.0f} s; running {len(to_run)} comparisons, {asked.at_once} at once", flush=True)
-    results = compare_all(to_run, workspace, asked.at_once, asked.show_output)
+    print(f"Built in {time.monotonic() - started:.0f} s; running {len(to_run)} comparisons on {asked.processors} processors", flush=True)
+    results = compare_all(to_run, workspace, asked.processors, asked.show_output)
     return write_result(commit, results, len(comparisons), time.monotonic() - started, workspace / "result.txt")
 
 

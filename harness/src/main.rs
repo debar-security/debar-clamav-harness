@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Write};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -28,6 +29,7 @@ const USAGE: &str = "usage:
               [--databases DIRECTORY] [--work-directory DIRECTORY]
               [--manifest FILE] [--matching every|first] [--scan-options OPTIONS]
               [--judge differences|clean-inputs] [--failures FILE]
+              [--at-once COUNT]
   harness coverage --input DIRECTORY --debar-command COMMAND [--results FILE]
                    [--observer-image IMAGE] [--work-directory DIRECTORY]
                    [--container-label KEY=VALUE]
@@ -111,6 +113,9 @@ so a run's containers can be found, removed and checked by it.
 
 An --expectations FILE (repeatable) holds lines that fail the run whatever the known differences and additions say, both naming an input by its SHA-256: extra_content_required (an archive and its files, by their SHA-256) fails unless Debar reports each as an object the reference did not reach, directly under the input for the archive and under the archive for each file, and extra_content_refused fails if Debar reports any object the reference did not reach on that input. An input an expectation names that the run did not compare fails too.
 
+--at-once COUNT runs that many scans at once, 1 unless given: of the reference's containers, each
+of up to 2,000 inputs, then of COMMAND. It changes no result.
+
 --failures FILE also writes what fails the run, and nothing else, to FILE: an empty file when
 the run passes.
 
@@ -145,6 +150,7 @@ enum Task {
         scan_options: ScanOptions,
         judging: Judging,
         failures: Option<PathBuf>,
+        at_once: NonZeroUsize,
     },
     Coverage {
         input: PathBuf,
@@ -222,11 +228,12 @@ fn perform(task: Task) -> Result<bool, String> {
             scan_options,
             judging,
             failures,
+            at_once,
         } => {
             let settings = RunSettings {
                 input,
                 debar_command: DebarCommand::new(debar_command),
-                observer: observer(observer_image),
+                observer: observer(observer_image).with_containers_at_once(at_once),
                 databases,
                 matching,
                 scan_options,
@@ -235,6 +242,7 @@ fn perform(task: Task) -> Result<bool, String> {
                 judging,
                 work_directory: work_directory_or_default(work_directory),
                 manifest,
+                at_once,
             };
             let outcome = run(&settings).map_err(|error| error.to_string())?;
             let unmet = unmet_expectations(&expectations, &outcome)?;
@@ -349,6 +357,12 @@ fn parse_task(arguments: Vec<OsString>) -> Result<Task, String> {
                 }
             },
             failures: options.failures.map(PathBuf::from),
+            at_once: options
+                .at_once
+                .map_or(Some(NonZeroUsize::MIN), |count| {
+                    count.to_str().and_then(|count| count.parse().ok())
+                })
+                .ok_or_else(|| format!("--at-once must be a count, 1 or more\n{USAGE}"))?,
         }),
         Some("coverage") => Ok(Task::Coverage {
             input: required("--input", options.input.clone())?.into(),
@@ -392,6 +406,7 @@ struct Options {
     container_label: Option<OsString>,
     judge: Option<OsString>,
     failures: Option<OsString>,
+    at_once: Option<OsString>,
 }
 
 impl Options {
@@ -418,6 +433,7 @@ impl Options {
             Some("--container-label") => &mut self.container_label,
             Some("--judge") => &mut self.judge,
             Some("--failures") => &mut self.failures,
+            Some("--at-once") => &mut self.at_once,
             _ => return Err(format!("unknown option {}\n{USAGE}", flag.display())),
         };
         *slot = Some(value);

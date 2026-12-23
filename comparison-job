@@ -46,5 +46,6 @@ exec "$harness/run-harness" run "$@" \
     --known-differences "$harness/$KNOWN_DIFFERENCES" \
     --matching "${MATCHING:-every}" \
     --scan-options "${SCAN_OPTIONS:-}" \
+    --at-once "${AT_ONCE:-1}" \
     --failures "$directory/failures.txt" \
     --work-directory "$(pwd)/$directory/harness-work"

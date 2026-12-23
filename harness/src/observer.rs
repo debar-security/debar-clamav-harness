@@ -3,6 +3,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::io::Read;
+use std::num::NonZeroUsize;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ use crate::inputs::Inputs;
 use crate::matching::Matching;
 use crate::no_follow;
 use crate::scan_options::{ScanOptions, SizeLimitsInForce};
+use crate::side_by_side::side_by_side;
 
 pub const PINNED_IMAGE: &str = include_str!("../../observer-image");
 const DATABASE_DIRECTORY_IN_IMAGE: &str = "/var/lib/clamav/.";
@@ -49,6 +51,7 @@ pub struct Observer {
     image: String,
     time_limit_per_input: Option<Duration>,
     run_labels: Vec<String>,
+    containers_at_once: NonZeroUsize,
 }
 
 pub enum RunUntilStalled {
@@ -84,12 +87,19 @@ impl Observer {
             image: image.trim().to_owned(),
             time_limit_per_input: None,
             run_labels: Vec::new(),
+            containers_at_once: NonZeroUsize::MIN,
         }
     }
 
     #[must_use]
     pub fn with_run_label(mut self, label: String) -> Self {
         self.run_labels.push(label);
+        self
+    }
+
+    #[must_use]
+    pub fn with_containers_at_once(mut self, containers_at_once: NonZeroUsize) -> Self {
+        self.containers_at_once = containers_at_once;
         self
     }
 
@@ -208,16 +218,21 @@ impl Observer {
         scan: &Observation<'_>,
     ) -> Result<Vec<PathBuf>, ObserverError> {
         let every_input: Vec<usize> = (0..inputs.relative_paths().len()).collect();
-        match self.observe_batch(inputs, scan, &every_input)? {
-            BatchOutcome::EveryInputObserved => Ok(every_input
-                .iter()
-                .map(|index| report_path(scan.reports, *index))
-                .collect()),
-            BatchOutcome::SomeInputsNotObserved(output) => Err(ObserverError::DockerFailed {
-                step: RUN_STEP,
-                output,
-            }),
-        }
+        let batches: Vec<&[usize]> = every_input.chunks(INPUTS_PER_CONTAINER).collect();
+        side_by_side(self.containers_at_once, batches.len(), |number| {
+            let batch = batches.get(number).copied().unwrap_or_default();
+            match self.observe_batch(inputs, scan, batch)? {
+                BatchOutcome::EveryInputObserved => Ok(()),
+                BatchOutcome::SomeInputsNotObserved(output) => Err(ObserverError::DockerFailed {
+                    step: RUN_STEP,
+                    output,
+                }),
+            }
+        })?;
+        Ok(every_input
+            .iter()
+            .map(|index| report_path(scan.reports, *index))
+            .collect())
     }
 
     pub fn observe_each(
