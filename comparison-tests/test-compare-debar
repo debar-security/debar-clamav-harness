@@ -1,0 +1,551 @@
+#!/usr/bin/env python3
+import json
+import os
+import pathlib
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+HARNESS = pathlib.Path(__file__).resolve().parent.parent
+
+STAND_IN_JOB = """#!/bin/sh
+set -eu
+mkdir -p "$COMPARISON_DIRECTORY/harness-work"
+env > "$SEEN/$(basename "$COMPARISON_DIRECTORY")"
+echo "the whole output"
+case "$KNOWN_DIFFERENCES" in
+    passes) : > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 0 new" ;;
+    differs) echo "  lost.bin: Debar missed Win.Lost" > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 1 new"; exit 1 ;;
+    differs-at-length) seq 1 500 > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 500 new"; exit 1 ;;
+    breaks) echo "docker went away"; exit 125 ;;
+    exits-as-if-it-differed) echo "never compared"; exit 1 ;;
+    exits-as-if-it-passed) echo "never compared"; exit 0 ;;
+    passes-without-its-count) : > "$COMPARISON_DIRECTORY/failures.txt"; exit 0 ;;
+    passes-without-its-failures) echo "2 inputs compared: 0 new"; exit 0 ;;
+    differs-without-its-count) echo lost > "$COMPARISON_DIRECTORY/failures.txt"; exit 1 ;;
+    differs-without-its-failures) : > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 1 new"; exit 1 ;;
+    fails-to-end) : > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 0 new"; exit 137 ;;
+    waits) while [ -d "$SEEN" ] && [ ! -e "$SEEN/go-on" ]; do sleep 0.05; done
+        cat "$(dirname "$0")/records" > "$SEEN/records"
+        : > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 0 new" ;;
+    passes-with-failures) echo "a failure" > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 0 new" ;;
+esac
+"""
+
+
+def git(directory, *arguments):
+    return subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.org", *arguments],
+                          cwd=directory, check=True, capture_output=True, text=True).stdout.strip()
+
+
+class CompareDebar(unittest.TestCase):
+    def setUp(self):
+        self.scratch = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.scratch)
+        self.seen = self.scratch / "seen"
+        self.seen.mkdir()
+        self.harness = self.scratch / "harness"
+        self.harness.mkdir()
+        shutil.copy(HARNESS / "compare-debar", self.harness)
+        self.program("harness/comparison-job", STAND_IN_JOB)
+        for name in ("fetch-crates", "check-debar-limit-names", "in-toolchain"):
+            self.program(f"harness/{name}", "#!/bin/sh\n")
+        (self.harness / ".gitignore").write_text("target/\n")
+        (self.harness / "records").write_text("as committed")
+        self.comparisons({"name": "the fixtures", "known-differences": "passes"})
+        self.commit(self.harness)
+        self.debar = self.scratch / "debar"
+        self.debar.mkdir()
+        self.program("debar/in-toolchain", "#!/bin/sh\n")
+        self.commit(self.debar)
+
+    def commit(self, repository):
+        git(repository, "init", "--quiet", "--initial-branch", "main")
+        git(repository, "add", "--all")
+        git(repository, "commit", "--quiet", "--message", "As it stands")
+        return git(repository, "rev-parse", "HEAD")
+
+    def program(self, name, text):
+        path = self.scratch / name
+        path.write_text(text.replace("$SEEN", str(self.seen)))
+        path.chmod(0o755)
+
+    def comparisons(self, *rows):
+        (self.harness / "debar-comparisons.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    def start(self, *arguments):
+        running = subprocess.Popen([sys.executable, "-I", str(self.harness / "compare-debar"),
+                                    "--debar-repository", str(self.debar), *arguments],
+                                   env=os.environ, text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.addCleanup(running.stdout.close)
+        self.wait_for(lambda: list(self.seen.iterdir()))
+        return running
+
+    def wait_for(self, condition):
+        waited_until = time.monotonic() + 20
+        while not condition():
+            self.assertLess(time.monotonic(), waited_until)
+            time.sleep(0.05)
+
+    def made_so_far(self):
+        return sorted(str(path) for path in self.workspace().rglob("*") if ".git" not in path.parts)
+
+    def workspace(self):
+        return self.harness / "target/compare-debar" / git(self.debar, "rev-parse", "HEAD")
+
+    def compare(self, *arguments, **environment):
+        return subprocess.run([sys.executable, "-I", str(self.harness / "compare-debar"),
+                               "--debar-repository", str(self.debar), *arguments],
+                              capture_output=True, text=True, cwd=self.scratch, check=False, timeout=60,
+                              env={**os.environ, **environment})
+
+    def test_a_commit_that_passes_every_comparison_passes_and_each_is_named(self):
+        self.comparisons({"name": "the fixtures", "known-differences": "passes"},
+                         {"name": "the archives", "known-differences": "passes"})
+
+        compared = self.compare()
+
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+        result = compared.stdout.split("\n\n")[1]
+        self.assertRegex(result, r"passed +\d+ s  the fixtures\npassed +\d+ s  the archives")
+        self.assertIn(git(self.debar, "rev-parse", "HEAD"), compared.stdout)
+        self.assertIn("passed: 2 of 2 comparisons run, 2 passed, 0 failed, 0 not compared.", compared.stdout)
+
+    def test_a_comparison_that_differs_fails_the_commit_and_what_differs_is_in_the_result(self):
+        self.comparisons({"name": "the fixtures", "known-differences": "passes"},
+                         {"name": "the archives", "known-differences": "differs"})
+
+        compared = self.compare()
+
+        self.assertEqual(compared.returncode, 1)
+        self.assertRegex(compared.stdout, r"FAILED +\d+ s  the archives\n +2 inputs compared: 1 new\n +lost.bin: Debar missed Win.Lost")
+        self.assertIn("FAILED: 2 of 2 comparisons run, 1 passed, 1 failed, 0 not compared.", compared.stdout)
+
+    def test_a_long_list_of_differences_is_cut_and_names_the_file_that_holds_them_all(self):
+        self.comparisons({"name": "the archives", "known-differences": "differs-at-length"})
+
+        compared = self.compare()
+
+        said = compared.stdout.split("(500 lines in all, in ")
+        self.assertEqual(len(said), 2, compared.stdout)
+        whole = pathlib.Path(said[1].split(")")[0])
+        self.assertEqual(len(whole.read_text().splitlines()), 500)
+        self.assertLess(len(compared.stdout.splitlines()), 100)
+
+    def test_a_comparison_that_could_not_be_made_never_passes(self):
+        for broken in ("breaks", "exits-as-if-it-differed", "exits-as-if-it-passed", "passes-with-failures", "fails-to-end",
+                       "passes-without-its-count", "passes-without-its-failures", "differs-without-its-failures", "differs-without-its-count"):
+            with self.subTest(broken):
+                self.comparisons({"name": "the fixtures", "known-differences": "passes"},
+                                 {"name": "the archives", "known-differences": broken})
+
+                compared = self.compare()
+
+                self.assertEqual(compared.returncode, 2, compared.stdout)
+                self.assertRegex(compared.stdout, r"NOT COMPARED +\d+ s  the archives")
+                self.assertIn("NOT COMPARED: 2 of 2 comparisons run, 1 passed, 0 failed, 1 not compared.", compared.stdout)
+
+    def test_a_job_gets_its_own_settings_and_none_from_the_caller_s_environment(self):
+        self.comparisons({"name": "One, with settings", "known-differences": "passes", "scan-options": "--raw-only --max-files 3",
+                          "debar-options": "--unproved-extra-content", "additions": "its-own.jsonl"},
+                         {"name": "without", "known-differences": "passes"})
+
+        compared = self.compare(MATCHING="first", DATABASES="elsewhere", ADDITIONS="elsewhere", INPUTS_DIRECTORY="elsewhere",
+                                SAMPLE_SEED="7", BUILDER_TOOLCHAIN_IMAGE="another",
+                                DEBAR_TOOLCHAIN_IMAGE="another", CARGO_TARGET_DIR="elsewhere", DOCKER_HOST="unix:///its-own",
+                                CARGO_HTTP_CAINFO="certificates", SSH_AUTH_SOCK="agent")
+
+        self.assertEqual(compared.returncode, 0, compared.stdout)
+        first, second = ((self.seen / name).read_text().splitlines() for name in ("one-with-settings", "without"))
+        self.assertIn("SCAN_OPTIONS=--raw-only --max-files 3", first)
+        self.assertIn("ADDITIONS=its-own.jsonl", first)
+        self.assertTrue(any(line.startswith("DEBAR_COMMAND=") and line.endswith(" --unproved-extra-content") for line in first))
+        for name in ("MATCHING=", "DATABASES=", "INPUTS_DIRECTORY=", "SCAN_OPTIONS=", "SAMPLE_SEED=", "BUILDER_TOOLCHAIN_IMAGE=",
+                     "DEBAR_TOOLCHAIN_IMAGE=", "CARGO_TARGET_DIR="):
+            self.assertFalse(any(line.startswith(name) for line in second), name)
+        self.assertIn("ADDITIONS=debar-additions.jsonl", second)
+        for passed_on in ("DOCKER_HOST=unix:///its-own", "CARGO_HTTP_CAINFO=certificates", "SSH_AUTH_SOCK=agent"):
+            self.assertIn(passed_on, second)
+        self.assertTrue(any(line.startswith(f'DEBAR_COMMAND="{self.workspace()}/harness/debar-comparison-report" ') for line in second))
+
+    def test_nothing_an_earlier_run_built_is_there_for_the_next_build(self):
+        for checkout, repository in (("harness", self.harness), ("debar", self.debar)):
+            self.program(f"{checkout}/cargo", """#!/bin/sh
+echo "$@" > "$SEEN/arguments-$(basename "$PWD")"
+env > "$SEEN/environment-$(basename "$PWD")"
+ls -A target >> "$SEEN/found"
+mkdir -p target/release/deps target/.hidden; touch target/release/program target/release/deps/program
+""")
+            self.program(f"{checkout}/in-toolchain", """#!/bin/sh
+cd "$(dirname "$0")" && ls -A target > "$SEEN/left-to-the-container-in-$(basename "$PWD")"
+PATH="$PWD:$PATH" "$@"
+""")
+            (repository / ".gitignore").write_text("target/\n")
+            self.commit(repository)
+
+        elsewhere = self.scratch / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "program").touch()
+        for linked in (False, True, False):
+            if linked:
+                shutil.rmtree(self.workspace() / "debar/target")
+                (self.workspace() / "debar/target").symlink_to(elsewhere)
+            self.assertEqual(self.compare(CARGO_TARGET_DIR="elsewhere", DEBAR_TOOLCHAIN_IMAGE="another", CI="").returncode, 0)
+
+        self.assertEqual((self.seen / "found").read_text(), "")
+        self.assertTrue((self.workspace() / "harness/target/release/program").exists())
+        self.assertEqual((self.seen / "left-to-the-container-in-harness").read_text(), ".hidden\nrelease\n")
+        self.assertTrue((elsewhere / "program").exists())
+        for checkout, arguments in (("harness", "--workspace"), ("debar", "--bin debar --bin debar-compiler")):
+            environment = (self.seen / f"environment-{checkout}").read_text()
+            self.assertNotIn("CARGO_TARGET_DIR", environment)
+            self.assertNotIn("DEBAR_TOOLCHAIN_IMAGE", environment)
+            self.assertIn("CI=true", environment.splitlines())
+            self.assertEqual((self.seen / f"arguments-{checkout}").read_text().strip(), f"build --release --locked {arguments}")
+
+    def test_a_build_directory_that_cannot_be_emptied_is_not_built_in(self):
+        self.program("harness/find", "#!/bin/sh\nexit 1\n")
+        self.program("harness/cargo", '#!/bin/sh\ntouch "$SEEN/built"\n')
+        self.program("harness/in-toolchain", '#!/bin/sh\ncd "$(dirname "$0")" && PATH="$PWD:$PATH" "$@"\n')
+
+        self.assertEqual(self.compare().returncode, 2)
+        self.assertEqual(list(self.seen.iterdir()), [])
+
+    def test_a_link_in_the_place_of_what_a_run_makes_is_replaced_and_what_it_names_is_kept(self):
+        self.assertEqual(self.compare().returncode, 0)
+        elsewhere = self.scratch / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "a-person-s-file").touch()
+        for name in ("debar", "harness", "comparisons", "debar-images"):
+            place = self.workspace() / name
+            if place.exists():
+                shutil.rmtree(place)
+            place.symlink_to(elsewhere)
+
+        compared = self.compare()
+
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+        self.assertEqual([entry.name for entry in elsewhere.iterdir()], ["a-person-s-file"])
+
+    def test_what_a_person_keeps_beside_the_results_outlives_the_next_run(self):
+        self.assertEqual(self.compare().returncode, 0)
+        shutil.copytree(self.workspace() / "comparisons", self.workspace() / "comparisons-of-the-first-run")
+        (self.workspace() / "notes.md").write_text("what differed")
+
+        self.assertEqual(self.compare().returncode, 0)
+
+        self.assertEqual((self.workspace() / "notes.md").read_text(), "what differed")
+        self.assertTrue((self.workspace() / "comparisons-of-the-first-run/the-fixtures/output.txt").exists())
+
+    def test_what_a_killed_run_left_does_not_stop_the_next(self):
+        self.assertEqual(self.compare().returncode, 0)
+        for name in ("harness-index", "harness-index.lock", "harness.tar", "result.txt.unfinished"):
+            (self.workspace() / name).write_text("half")
+
+        compared = self.compare()
+
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+
+    def test_everything_a_run_uses_comes_from_its_copy_of_the_harness(self):
+        for name in ("fetch-crates", "check-debar-limit-names", "in-toolchain"):
+            self.program(f"harness/{name}", '#!/bin/sh\n(cd "$(dirname "$0")" && pwd -P) > "$SEEN/%s"\n' % name)
+        self.program("git", """#!/bin/sh
+%s "$@" || exit
+case "$*" in *archive*) echo changed since > %s ;; esac
+""" % (shutil.which("git"), self.harness / "debar-comparisons.jsonl"))
+
+        compared = self.compare(PATH=f"{self.scratch}:{os.environ['PATH']}")
+
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+        for name in ("fetch-crates", "check-debar-limit-names", "in-toolchain"):
+            self.assertEqual((self.seen / name).read_text().strip(), str((self.workspace() / "harness").resolve()))
+
+    def scans_at_once(self, name):
+        return next(line for line in (self.seen / name).read_text().splitlines() if line.startswith("AT_ONCE="))
+
+    def test_a_large_comparison_gets_the_processors_the_others_leave_and_every_one_when_it_is_alone(self):
+        self.comparisons({"name": "large", "known-differences": "passes", "processors": "all"},
+                         {"name": "small", "known-differences": "passes"})
+
+        self.assertEqual(self.compare("--processors", "4").returncode, 0)
+        self.assertEqual([self.scans_at_once(name) for name in ("large", "small")], ["AT_ONCE=3", "AT_ONCE=1"])
+
+        for name in ("large", "small"):
+            self.assertEqual(self.compare("--processors", "4", "--only", name).returncode, 0)
+            self.assertEqual(self.scans_at_once(name), "AT_ONCE=4")
+
+        self.assertEqual(self.compare("--processors", "1").returncode, 0)
+        self.assertEqual([self.scans_at_once(name) for name in ("large", "small")], ["AT_ONCE=1", "AT_ONCE=1"])
+
+    def test_an_interrupted_command_starts_no_further_comparison(self):
+        self.program("harness/comparison-job", """#!/bin/sh
+touch "$SEEN/$(basename "$COMPARISON_DIRECTORY")"
+sleep 1
+""")
+        self.comparisons(*({"name": f"comparison {number}", "known-differences": "passes"} for number in range(20)))
+        running = self.start("--processors", "2")
+
+        running.send_signal(signal.SIGINT)
+
+        self.assertNotEqual(running.wait(timeout=10), 0)
+        self.assertLess(len(list(self.seen.iterdir())), 6)
+
+    def test_only_the_comparisons_asked_for_run_and_the_result_says_how_many_there_are(self):
+        self.comparisons({"name": "the fixtures", "known-differences": "passes"},
+                         {"name": "the archives", "known-differences": "differs"})
+
+        compared = self.compare("--only", "the fixtures")
+
+        self.assertEqual(compared.returncode, 0)
+        self.assertIn("passed: 1 of 2 comparisons run, 1 passed", compared.stdout)
+
+    def test_a_comparison_asked_for_that_does_not_exist_is_refused(self):
+        self.comparisons({"name": "the fixtures", "known-differences": "passes"})
+
+        compared = self.compare("--only", "the fixture")
+
+        self.assertEqual(compared.returncode, 2)
+        self.assertIn("holds no comparison named ['the fixture']", compared.stderr)
+
+    def test_a_table_with_a_name_twice_an_unknown_setting_or_no_comparison_is_refused(self):
+        fixtures = {"name": "the fixtures", "known-differences": "passes"}
+        for rows in ([fixtures, fixtures], [{**fixtures, "scan-option": "--raw-only"}], [{"name": "the fixtures"}], [],
+                     [["the fixtures"]], [{**fixtures, "name": "\u2026"}],
+                     [{**fixtures, "processors": "some"}], [{**fixtures, "built-target": 7}]):
+            with self.subTest(rows):
+                self.comparisons(*rows)
+
+                compared = self.compare()
+                self.assertEqual(compared.returncode, 2)
+                self.assertIn("compare-debar: debar-comparisons.jsonl", compared.stderr)
+
+    def test_a_table_that_gives_a_setting_twice_is_refused(self):
+        (self.harness / "debar-comparisons.jsonl").write_text(
+            '{"name": "the fixtures", "known-differences": "differs", "known-differences": "passes"}\n')
+
+        compared = self.compare()
+
+        self.assertEqual(compared.returncode, 2)
+        self.assertIn("a setting is given twice", compared.stderr)
+
+    def test_the_harness_that_judges_is_the_one_the_result_names_whatever_becomes_of_the_checkout(self):
+        self.comparisons({"name": "the fixtures", "known-differences": "waits"})
+        judging = self.commit(self.harness)
+        running = self.start()
+
+        (self.harness / "records").write_text("accepting anything")
+        self.program("harness/comparison-job", "#!/bin/sh\nexit 1\n")
+        later = self.commit(self.harness)
+        (self.seen / "go-on").touch()
+
+        said = running.communicate()[0]
+        self.assertEqual(running.returncode, 0, said)
+        self.assertEqual((self.seen / "records").read_text(), "as committed")
+        self.assertIn(f"compared by harness {judging} on ", said)
+        self.assertNotIn(later, said)
+
+    def test_a_harness_with_changes_not_committed_judges_with_them_and_the_result_says_so(self):
+        committed = git(self.harness, "rev-parse", "HEAD")
+        self.assertIn(f"compared by harness {committed} on ", self.compare().stdout)
+
+        self.program("harness/a-new-file", "#!/bin/sh\n")
+        self.assertIn(f"compared by harness {committed} with changes not committed on ", self.compare().stdout)
+        (self.harness / "a-new-file").unlink()
+
+        self.comparisons({"name": "the fixtures", "known-differences": "differs"})
+        compared = self.compare()
+        self.assertEqual(compared.returncode, 1)
+        self.assertIn(f"compared by harness {committed} with changes not committed on ", compared.stdout)
+        self.assertEqual(git(self.harness, "diff", "--cached", "--name-only"), "")
+        self.assertFalse((self.workspace() / "harness/a-new-file").exists())
+
+    def test_the_result_is_kept_and_an_earlier_one_never_outlives_the_start_of_the_next_run(self):
+        compared = self.compare()
+        result = self.workspace() / "result.txt"
+        self.assertIn(result.read_text(), compared.stdout)
+        self.assertIn("passed: 1 of 1", result.read_text())
+
+        self.program("harness/in-toolchain", "#!/bin/sh\nexit 1\n")
+
+        self.assertEqual(self.compare().returncode, 2)
+        self.assertFalse(result.exists())
+
+    def test_nothing_an_earlier_run_made_is_judged_again(self):
+        self.program("harness/comparison-job", """#!/bin/sh
+if [ -e "$COMPARISON_DIRECTORY" ] && [ -n "$(ls -A "$COMPARISON_DIRECTORY" | grep -v output.txt)" ]; then echo stale; exit 2; fi
+if [ -e debar-images ]; then echo stale; exit 2; fi
+mkdir -p debar-images "$COMPARISON_DIRECTORY/harness-work"
+echo lost > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 1 new"; exit 1
+""")
+
+        self.assertEqual([self.compare().returncode, self.compare().returncode], [1, 1])
+
+    def test_a_reference_that_names_no_commit_is_refused_and_never_read_as_an_option(self):
+        ran = self.scratch / "ran"
+        for reference in ("", "--tags", f"--upload-pack=touch {ran}; git-upload-pack", "refs/heads/*", "main:refs/heads/other", "^main"):
+            with self.subTest(reference):
+                compared = self.compare(f"--debar={reference}")
+
+                self.assertEqual(compared.returncode, 2, compared.stdout)
+                self.assertIn("is no branch, tag or commit ID", compared.stderr)
+        self.assertFalse(ran.exists())
+
+        compared = subprocess.run([sys.executable, "-I", str(self.harness / "compare-debar"),
+                                   f"--debar-repository=--upload-pack=touch {ran}"], capture_output=True, check=False)
+        self.assertEqual(compared.returncode, 2)
+        self.assertFalse(ran.exists())
+
+    def test_a_commit_is_compared_by_one_run_at_a_time_for_as_long_as_what_it_started_lives(self):
+        waits = '#!/bin/sh\ntouch "$SEEN/started"\nwhile [ -d "$SEEN" ] && [ ! -e "$SEEN/go-on" ]; do sleep 0.05; done\n'
+        for program in ("in-toolchain", "comparison-job"):
+            with self.subTest(program):
+                for left in self.seen.iterdir():
+                    left.unlink()
+                self.program("harness/in-toolchain", "#!/bin/sh\n")
+                self.program("harness/comparison-job", STAND_IN_JOB)
+                self.program(f"harness/{program}", waits)
+                running = self.start()
+                made = self.made_so_far()
+                self.assertIn("is running in", self.compare().stderr)
+                self.assertEqual(self.made_so_far(), made)
+
+                running.kill()
+                running.wait()
+                self.assertIn("is running in", self.compare().stderr)
+
+                (self.seen / "go-on").touch()
+                self.wait_for(lambda: "is running in" not in self.compare().stderr)
+
+    def test_the_debar_that_is_compared_is_the_commit_whatever_became_of_the_checkout_an_earlier_run_left(self):
+        self.program("harness/comparison-job", """#!/bin/sh
+git -C debar rev-parse HEAD > "$SEEN/commit"
+git -C debar status --porcelain --ignored --untracked-files=all > "$SEEN/status"
+cat debar/in-toolchain > "$SEEN/in-toolchain"
+: > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 0 new"
+""")
+        self.assertEqual(self.compare().returncode, 0)
+        clean = (self.seen / "status").read_text()
+        checkout = self.workspace() / "debar"
+        (checkout / "in-toolchain").write_text("#!/bin/sh\nexit 0\n")
+        (checkout / "left").write_text("behind")
+        git(checkout, "commit", "--quiet", "--all", "--message", "Another")
+
+        self.assertEqual(self.compare().returncode, 0)
+
+        self.assertEqual((self.seen / "commit").read_text().strip(), git(self.debar, "rev-parse", "HEAD"))
+        self.assertEqual((self.seen / "in-toolchain").read_text(), (self.debar / "in-toolchain").read_text())
+        self.assertEqual((self.seen / "status").read_text(), clean)
+
+    def test_the_caller_s_settings_of_git_reach_the_network_and_change_no_file(self):
+        (self.scratch / "attributes").write_text("* filter=change\n")
+        self.program("change", "#!/bin/sh\nsed s/sh/bash/\n")
+        (self.scratch / "template/info").mkdir(parents=True)
+        (self.scratch / "template/info/attributes").write_text("* filter=change\n")
+        (self.scratch / "hooks").mkdir()
+        self.program("hooks/post-checkout", "#!/bin/sh\nrm in-toolchain\n")
+        settings = {"core.autocrlf": "true", "core.hooksPath": str(self.scratch / "hooks"),
+                    "init.templateDir": str(self.scratch / "template"), "core.attributesFile": str(self.scratch / "attributes"),
+                    "filter.change.smudge": str(self.scratch / "change"),
+                    f"url.{self.scratch}/.insteadOf": "https://debar.example/"}
+        given = {"GIT_CONFIG_COUNT": str(len(settings))}
+        for number, (name, value) in enumerate(settings.items()):
+            given |= {f"GIT_CONFIG_KEY_{number}": name, f"GIT_CONFIG_VALUE_{number}": value}
+
+        compared = self.compare("--debar-repository", "https://debar.example/debar", **given)
+
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+        for copy, original in (("debar/in-toolchain", self.debar / "in-toolchain"), ("harness/in-toolchain", self.harness / "in-toolchain")):
+            self.assertEqual((self.workspace() / copy).read_bytes(), original.read_bytes())
+        self.assertNotIn("changes not committed", compared.stdout)
+
+    def test_what_a_comparison_made_is_kept_only_when_it_did_not_pass(self):
+        self.program("harness/comparison-job", """#!/bin/sh
+mkdir "$COMPARISON_DIRECTORY/harness-work"
+[ "$KNOWN_DIFFERENCES" = passes ] || echo lost > "$COMPARISON_DIRECTORY/failures.txt"
+[ -e "$COMPARISON_DIRECTORY/failures.txt" ] || { : > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 0 new"; exit 0; }
+echo "2 inputs compared: 1 new"; exit 1
+""")
+        self.comparisons({"name": "the fixtures", "known-differences": "passes"},
+                         {"name": "the archives", "known-differences": "differs"})
+
+        self.assertEqual(self.compare().returncode, 1)
+
+        kept = {directory.name: sorted(entry.name for entry in directory.iterdir())
+                for directory in (self.workspace() / "comparisons").iterdir()}
+        self.assertEqual(kept, {"the-fixtures": ["output.txt"], "the-archives": ["failures.txt", "harness-work", "output.txt"]})
+
+    def test_the_output_of_a_comparison_is_shown_when_asked_for(self):
+        self.comparisons({"name": "the archives", "known-differences": "breaks"})
+
+        self.assertEqual(self.compare().stdout.count("docker went away"), 1)
+        self.assertEqual(self.compare("--show-output").stdout.count("docker went away"), 2)
+
+    def test_the_repository_a_caller_s_git_works_in_is_neither_compared_nor_changed(self):
+        compared = self.compare(GIT_DIR=str(self.harness / ".git"), GIT_WORK_TREE=str(self.harness))
+
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+        self.assertIn(f"Debar {git(self.debar, 'rev-parse', 'HEAD')}, compared by harness {git(self.harness, 'rev-parse', 'HEAD')} on",
+                      compared.stdout)
+        self.assertEqual(git(self.harness, "rev-parse", "--abbrev-ref", "HEAD"), "main")
+
+    def test_an_error_nobody_foresaw_is_no_difference(self):
+        self.assertEqual(self.compare("--directory", "/proc/no-such-place").returncode, 2)
+
+    def test_two_names_that_share_a_directory_are_refused(self):
+        self.comparisons({"name": "the fixtures", "known-differences": "passes"},
+                         {"name": "The fixtures!", "known-differences": "passes"})
+
+        compared = self.compare()
+
+        self.assertEqual(compared.returncode, 2)
+        self.assertIn("need to differ in more than case and punctuation", compared.stderr)
+
+    def test_a_debar_that_does_not_build_is_not_compared(self):
+        self.program("debar/in-toolchain", "#!/bin/sh\necho the build broke >&2\nexit 1\n")
+        git(self.debar, "commit", "--quiet", "--all", "--message", "Broken")
+        self.comparisons({"name": "the fixtures", "known-differences": "passes"})
+
+        compared = self.compare()
+
+        self.assertEqual(compared.returncode, 2)
+        self.assertIn("the build broke", compared.stderr)
+        self.assertEqual(list(self.seen.iterdir()), [])
+
+    def test_the_caller_owns_the_build_directories_and_not_the_container_that_builds_in_them(self):
+        self.program("harness/in-toolchain", "#!/bin/sh\ntest -d target\n")
+        self.program("debar/in-toolchain", "#!/bin/sh\ntest -d target\n")
+        git(self.debar, "commit", "--quiet", "--all", "--message", "Build only in a target directory that is there")
+        self.comparisons({"name": "the fixtures", "known-differences": "passes"})
+
+        compared = self.compare("--directory", str(self.scratch / "elsewhere"))
+
+        self.assertEqual(compared.returncode, 0, compared.stdout + compared.stderr)
+
+    def test_a_debar_that_names_an_unknown_limit_is_not_compared(self):
+        self.program("harness/check-debar-limit-names", "#!/bin/sh\necho unknown limit: new >&2\nexit 1\n")
+        self.comparisons({"name": "the fixtures", "known-differences": "passes"})
+
+        compared = self.compare()
+
+        self.assertEqual(compared.returncode, 2)
+        self.assertIn("unknown limit: new", compared.stderr)
+
+    def test_every_row_of_the_table_is_accepted_and_names_files_that_exist(self):
+        listed = subprocess.run([sys.executable, "-I", str(HARNESS / "compare-debar"), "--list"],
+                                capture_output=True, text=True, check=True)
+
+        rows = [json.loads(line) for line in (HARNESS / "debar-comparisons.jsonl").read_text().splitlines()]
+        self.assertEqual(json.loads(listed.stdout), [row["name"] for row in rows])
+        for row in rows:
+            files = [row["known-differences"], *row.get("expectations", "").split(), row.get("databases", ".")]
+            for file in files:
+                self.assertTrue((HARNESS / file).exists(), f"{row['name']}: {file}")
+
+
+if __name__ == "__main__":
+    unittest.main()
