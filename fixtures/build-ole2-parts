@@ -14,11 +14,17 @@ destination, fixtures = sys.argv[1:]
 sys.dont_write_bytecode = True
 sys.path.insert(0, fixtures)
 from ole2_documents import (
+    HANGUL_COMPRESSED,
+    HANGUL_DISTRIBUTION_COPY,
     POWERPOINT_STORAGE,
     Storage,
     Stream,
     compressed,
     filler,
+    hangul_compressed,
+    hangul_deflated,
+    hangul_enciphered,
+    hangul_header,
     ole2_document,
     powerpoint_record,
     powerpoint_stream,
@@ -27,6 +33,7 @@ from ole2_documents import (
 )
 
 GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+HANGUL_KEY = b"HWP fixture key."
 WORKBOOK_PICTURES = 0x00EB
 WORKBOOK_SHEET = 0x0085
 
@@ -91,6 +98,50 @@ write(
     ole2_document(
         Stream("Linked", filler(5000, "a stream something links to")),
         linked_to_nothing=[Stream("Lost", filler(5000, "a stream nothing links to"))],
+    ),
+)
+write(
+    "ole2-parts-hangul-history.hwp",
+    ole2_document(
+        hangul_header(HANGUL_COMPRESSED),
+        Stream("DocInfo", hangul_compressed(filler(900, "the properties of a Hangul document"))),
+        Storage("BodyText", Stream("Section0", hangul_compressed(filler(4000, "the text of a Hangul document")))),
+        Storage(
+            "DocHistory",
+            Stream("VersionLog0", hangul_compressed(detected(700, "the history of a Hangul document"))),
+            Stream("VersionLog1", hangul_compressed(archive("the history of a Hangul document"))),
+        ),
+    ),
+)
+write(
+    "ole2-parts-hangul-distribution-copy.hwp",
+    ole2_document(
+        hangul_header(HANGUL_COMPRESSED | HANGUL_DISTRIBUTION_COPY),
+        Stream("DocInfo", hangul_deflated(filler(900, "the properties of a distribution copy"))),
+        Storage(
+            "ViewText",
+            Stream(
+                "Section0",
+                hangul_enciphered(hangul_compressed(detected(5000, "the text of a distribution copy")), HANGUL_KEY),
+            ),
+        ),
+        Storage(
+            "Scripts",
+            Stream(
+                "DefaultJScript",
+                hangul_enciphered(hangul_compressed(archive("the scripts of a distribution copy")), HANGUL_KEY),
+            ),
+        ),
+    ),
+)
+write(
+    "ole2-parts-none-in-a-hangul-document.hwp",
+    ole2_document(
+        hangul_header(HANGUL_COMPRESSED),
+        Stream("DocInfo", hangul_deflated(filler(900, "the properties of a plain Hangul document"))),
+        Storage("BodyText", Stream("Section0", hangul_deflated(detected(4000, "the text of a plain Hangul document")))),
+        Storage("BinData", Stream("BIN0001.bin", hangul_deflated(detected(700, "an item of a plain Hangul document")))),
+        Stream("PrvText", filler(300, "a preview").decode().encode("utf-16-le")),
     ),
 )
 write(

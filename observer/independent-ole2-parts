@@ -23,6 +23,23 @@ STORED, COMPRESSED = 0, 1
 OLE1_NATIVE_STREAM = "\x01Ole10Native"
 OLE1_PACKAGE = b"\x02\x00"
 EMBEDDED_FILE = b"\x00\x00\x03\x00"
+HANGUL_HEADER_STREAM = "FileHeader"
+HANGUL_MARK = b"HWP Document File"
+HANGUL_FLAGS_AT = 36
+HANGUL_COMPRESSED = 1 << 0
+HANGUL_ENCRYPTED = 1 << 1 | 1 << 4 | 1 << 8 | 1 << 10
+HANGUL_COMPRESSED_AT_THE_TOP = {"DocInfo", "BodyText", "ViewText", "BinData", "Scripts", "DocHistory"}
+HANGUL_ENCIPHERED_AT_THE_TOP = {"ViewText", "Scripts"}
+RAW_DEFLATE = -zlib.MAX_WBITS
+CHECKSUM_AND_LENGTH = struct.Struct("<II")
+CHECKSUM_AND_LENGTH_IN_CIPHER_BLOCKS = struct.Struct("<I12xI12x")
+KEY_RECORD_MARK = b"\x1c\x00\x00\x10"
+KEY_RECORD_BYTES = 256
+SEED_BYTES = 4
+CIPHER_BLOCK_BYTES = 16
+CIPHER_BLOCK = struct.Struct(">4I")
+CIPHER_ROUNDS = 10
+CIPHER_FIELD = 0x11B
 
 
 class NotSureOfTheDocument(Exception):
@@ -173,6 +190,187 @@ def packaged_file(stream):
     return stream[at : at + length]
 
 
+def product(one, other):
+    result = 0
+    while other:
+        if other & 1:
+            result ^= one
+        one <<= 1
+        if one & 0x100:
+            one ^= CIPHER_FIELD
+        other >>= 1
+    return result
+
+
+def substitution():
+    powers = [1]
+    while len(powers) < 255:
+        powers.append(product(powers[-1], 3))
+    substituted = [0x63] * 256
+    for exponent, value in enumerate(powers):
+        inverse = powers[-exponent % 255]
+        spread = inverse ^ inverse << 1 ^ inverse << 2 ^ inverse << 3 ^ inverse << 4
+        substituted[value] = (spread ^ spread >> 8) & 0xFF ^ 0x63
+    return bytes(substituted)
+
+
+def rotated(word, bits):
+    return word >> bits | (word << 32 - bits) & 0xFFFFFFFF
+
+
+SUBSTITUTED = substitution()
+RESTORED = bytes(SUBSTITUTED.index(value) for value in range(256))
+UNMIXED = [
+    [rotated(int.from_bytes(bytes(product(value, by) for by in (14, 9, 13, 11))), bits) for value in range(256)]
+    for bits in (0, 8, 16, 24)
+]
+RESTORED_AND_UNMIXED = [[table[value] for value in RESTORED] for table in UNMIXED]
+
+
+def each_byte(table, word):
+    return int.from_bytes(bytes(table[value] for value in word.to_bytes(4)))
+
+
+def unmixed(word):
+    first, second, third, fourth = (table[value] for table, value in zip(UNMIXED, word.to_bytes(4)))
+    return first ^ second ^ third ^ fourth
+
+
+class Decipherer:
+    def __init__(self, key):
+        words = list(CIPHER_BLOCK.unpack(key))
+        constant = 1
+        while len(words) < 4 * (CIPHER_ROUNDS + 1):
+            word = words[-1]
+            if len(words) % 4 == 0:
+                word = each_byte(SUBSTITUTED, rotated(word, 24)) ^ constant << 24
+                constant = product(constant, 2)
+            words.append(words[-4] ^ word)
+        rounds = [words[at : at + 4] for at in range(0, len(words), 4)]
+        self.last, *between, self.first = rounds
+        self.between = [[unmixed(word) for word in keys] for keys in reversed(between)]
+
+    def block(self, enciphered):
+        first, second, third, fourth = RESTORED_AND_UNMIXED
+        a, b, c, d = (word ^ key for word, key in zip(enciphered, self.first))
+        for one, two, three, four in self.between:
+            a, b, c, d = (
+                first[a >> 24] ^ second[d >> 16 & 0xFF] ^ third[c >> 8 & 0xFF] ^ fourth[b & 0xFF] ^ one,
+                first[b >> 24] ^ second[a >> 16 & 0xFF] ^ third[d >> 8 & 0xFF] ^ fourth[c & 0xFF] ^ two,
+                first[c >> 24] ^ second[b >> 16 & 0xFF] ^ third[a >> 8 & 0xFF] ^ fourth[d & 0xFF] ^ three,
+                first[d >> 24] ^ second[c >> 16 & 0xFF] ^ third[b >> 8 & 0xFF] ^ fourth[a & 0xFF] ^ four,
+            )
+        shifted = (
+            a & 0xFF000000 | d & 0xFF0000 | c & 0xFF00 | b & 0xFF,
+            b & 0xFF000000 | a & 0xFF0000 | d & 0xFF00 | c & 0xFF,
+            c & 0xFF000000 | b & 0xFF0000 | a & 0xFF00 | d & 0xFF,
+            d & 0xFF000000 | c & 0xFF0000 | b & 0xFF00 | a & 0xFF,
+        )
+        return (each_byte(RESTORED, word) ^ key for word, key in zip(shifted, self.last))
+
+    def deciphered(self, enciphered):
+        return b"".join(CIPHER_BLOCK.pack(*self.block(block)) for block in CIPHER_BLOCK.iter_unpack(enciphered))
+
+
+def unmasked(record):
+    seed = int.from_bytes(record[:SEED_BYTES], "little")
+    mask = bytearray()
+
+    def random():
+        nonlocal seed
+        seed = (seed * 214013 + 2531011) & 0xFFFFFFFF
+        return seed >> 16 & 0x7FFF
+
+    while len(mask) < len(record):
+        value = random() & 0xFF
+        mask += bytes([value]) * ((random() & 0xF) + 1)
+    mask[:SEED_BYTES] = bytes(SEED_BYTES)
+    return bytes(masked ^ value for masked, value in zip(record, mask))
+
+
+def deciphered_by_its_key(stream):
+    record = stream[len(KEY_RECORD_MARK) :][:KEY_RECORD_BYTES]
+    enciphered = stream[len(KEY_RECORD_MARK) + KEY_RECORD_BYTES :]
+    if not enciphered or len(enciphered) % CIPHER_BLOCK_BYTES:
+        raise NotSureOfThePart("damaged-cipher")
+    key_at = SEED_BYTES + (record[0] & 0xF)
+    key = unmasked(record)[key_at : key_at + CIPHER_BLOCK_BYTES]
+    return Decipherer(key).deciphered(enciphered)
+
+
+def inflated_without_a_header(compressed, surely_ended, largest):
+    inflater = zlib.decompressobj(RAW_DEFLATE)
+    try:
+        content = inflater.decompress(compressed, largest + 1)
+    except zlib.error as error:
+        raise NotSureOfThePart("damaged-compression") from error
+    if len(content) > largest:
+        raise TooLarge
+    if not inflater.eof or not surely_ended(content, inflater.unused_data):
+        raise NotSureOfThePart("damaged-compression")
+    return content, inflater.unused_data
+
+
+def checked_by_what_follows(content, after):
+    return after.startswith(CHECKSUM_AND_LENGTH.pack(zlib.crc32(content), len(content)))
+
+
+def ended_by_the_format(content, after):
+    return checked_by_what_follows(content, after) or after in (b"", CHECKSUM_AND_LENGTH.pack(0, len(content)))
+
+
+def checked_by_the_last_cipher_blocks(content, after):
+    checked = CHECKSUM_AND_LENGTH_IN_CIPHER_BLOCKS.pack(zlib.crc32(content), len(content))
+    filled = len(after) - len(checked)
+    return 0 <= filled < CIPHER_BLOCK_BYTES and after == bytes(filled) + checked
+
+
+class HangulDocument:
+    def __init__(self, flags):
+        self.says_compressed = bool(flags & HANGUL_COMPRESSED) and not flags & HANGUL_ENCRYPTED
+
+    def parts(self, top, stored, largest):
+        compressed_by_the_format = self.says_compressed and top in HANGUL_COMPRESSED_AT_THE_TOP
+        surely_ended = ended_by_the_format if compressed_by_the_format else checked_by_what_follows
+        if top in HANGUL_ENCIPHERED_AT_THE_TOP and stored.startswith(KEY_RECORD_MARK):
+            yield "deciphered", lambda: self.deciphered(stored, surely_ended, largest)
+            return
+        try:
+            content, after = inflated_without_a_header(stored, surely_ended, largest)
+        except NotSureOfThePart as reason:
+            if compressed_by_the_format:
+                yield "deflated", lambda reason=reason: refused(reason)
+            return
+        yield "deflated", lambda: content
+        yield "after-deflated", lambda: after
+
+    @staticmethod
+    def deciphered(stored, surely_ended, largest):
+        def surely_ended_in_cipher_blocks(content, after):
+            return surely_ended(content, after) or checked_by_the_last_cipher_blocks(content, after)
+
+        return inflated_without_a_header(deciphered_by_its_key(stored), surely_ended_in_cipher_blocks, largest)[0]
+
+
+def hangul_document(document, contents):
+    for entry in document.root.kids:
+        header = contents.get(entry.sid, b"") if entry.name == HANGUL_HEADER_STREAM else b""
+        if header.startswith(HANGUL_MARK) and len(header) >= HANGUL_FLAGS_AT + 4:
+            return HangulDocument(struct.unpack_from("<I", header, HANGUL_FLAGS_AT)[0])
+    return None
+
+
+def top_of_each_entry(document):
+    tops = {}
+    for top in document.root.kids:
+        below = [top]
+        while below:
+            entry = below.pop()
+            tops[entry.sid] = top.name
+            below += entry.kids
+    return tops
+
+
 def what_the_stream_holds(name, content, largest):
     if content[4:6] == ZLIB_AFTER_A_LENGTH:
         yield "inflated", lambda: inflated(content[4:], largest)
@@ -206,13 +404,18 @@ def main():
                 raise NotSureOfTheDocument
             document = opened(content)
             streams = streams_surely_in(document)
-            contents = [content_of(document, stream) for stream in streams]
+            contents = {stream.sid: content_of(document, stream) for stream in streams}
         except NotSureOfTheDocument:
             not_sure.write("0\tdamaged-structure\n")
             return 0
+        hangul = hangul_document(document, contents)
+        tops = top_of_each_entry(document)
         written = 0
-        for number, (stream, stored) in enumerate(zip(streams, contents), 1):
+        for number, stream in enumerate(streams, 1):
+            stored = contents[stream.sid]
             parts = [("stored", lambda stored=stored: stored), *what_the_stream_holds(stream.name, stored, largest_part)]
+            if hangul:
+                parts += hangul.parts(tops[stream.sid], stored, largest_part)
             for kind, part in parts:
                 try:
                     surely_the_part = part()
