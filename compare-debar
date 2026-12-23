@@ -131,6 +131,7 @@ def run_logged(command, directory, log_path):
 
 def prepare_checkout(checkout, build, log_path):
     log_path.unlink(missing_ok=True)
+    (checkout / "target").mkdir(exist_ok=True)
     for command in ([str(HARNESS / "fetch-crates"), str(checkout)], build):
         if run_logged(command, checkout, log_path) != 0:
             return f"{' '.join(command)} failed in {checkout}; the end of {log_path}:\n{last_lines(log_path)}"

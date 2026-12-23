@@ -206,6 +206,16 @@ sleep 1
         self.assertIn("the build broke", compared.stderr)
         self.assertEqual(list(self.seen.iterdir()), [])
 
+    def test_the_caller_owns_the_build_directories_and_not_the_container_that_builds_in_them(self):
+        self.program("harness/in-toolchain", "#!/bin/sh\ntest -d target\n")
+        self.program("debar/in-toolchain", "#!/bin/sh\ntest -d target\n")
+        git(self.debar, "commit", "--quiet", "--all", "--message", "Build only in a target directory that is there")
+        self.comparisons({"name": "the fixtures", "known-differences": "passes"})
+
+        compared = self.compare("--directory", str(self.scratch / "elsewhere"))
+
+        self.assertEqual(compared.returncode, 0, compared.stdout + compared.stderr)
+
     def test_a_debar_that_names_an_unknown_limit_is_not_compared(self):
         self.program("harness/check-debar-limit-names", "#!/bin/sh\necho unknown limit: new >&2\nexit 1\n")
         self.comparisons({"name": "the fixtures", "known-differences": "passes"})
