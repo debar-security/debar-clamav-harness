@@ -196,6 +196,18 @@ jobs:
             known-differences: debar-known-differences-cpio.jsonl
             fixture-sets: cpio
             matching: first
+          - name: the files packaged in OLE2 documents
+            known-differences: debar-known-differences-ole2.jsonl
+            fixture-sets: ole2
+          - name: the parts of OLE2 documents the reference leaves out, with the extra content no comparison has proved yet
+            known-differences: debar-known-differences-ole2.jsonl
+            fixture-sets: ole2-parts
+            debar-options: --unproved-extra-content
+            expectations: debar-expected-ole2-parts.jsonl debar-refused-ole2-parts.jsonl
+          - name: the parts of OLE2 documents the reference leaves out, in a normal scan
+            known-differences: debar-known-differences-ole2.jsonl
+            fixture-sets: ole2-parts
+            expectations: debar-refused-ole2-parts-in-a-normal-scan.jsonl debar-refused-ole2-parts.jsonl
           - name: the packed Windows executables
             known-differences: debar-known-differences-packed-executables.jsonl
             fixture-sets: packed-executables
