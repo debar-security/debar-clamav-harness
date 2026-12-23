@@ -1,0 +1,194 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import io
+import random
+import struct
+import sys
+import zipfile
+import zlib
+
+destination = sys.argv[1]
+generator = random.Random("debar-clamav-harness-autoit-1")
+KIB = 1024
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+MARK = bytes.fromhex("a3484bbe986c4aa9994c530a86d6487d")
+DIGEST = bytes(range(16, 32))
+TOKENISED = ">>>AUTOIT SCRIPT<<<"
+PLAIN = ">AUTOIT SCRIPT<"
+WORD = 0xFFFFFFFF
+
+
+def rotated(value, bits):
+    return ((value << bits) | (value >> (32 - bits))) & WORD
+
+
+def twister(seed):
+    state = [seed]
+    for index in range(1, 624):
+        state.append(((state[-1] ^ (state[-1] >> 30)) * 0x6C078965 + index) & WORD)
+    at = 0
+    while True:
+        joined = (state[at] & 0x80000000) | (state[(at + 1) % 624] & 0x7FFFFFFF)
+        state[at] = state[(at + 397) % 624] ^ (joined >> 1) ^ (0x9908B0DF if joined & 1 else 0)
+        made = state[at]
+        made ^= made >> 11
+        made ^= (made << 7) & 0x9D2C5680
+        made ^= (made << 15) & 0xEFC60000
+        made ^= made >> 18
+        yield (made >> 1) & 0xFF
+        at = (at + 1) % 624
+
+
+def lagged(seed):
+    words = []
+    for _ in range(17):
+        seed = (1 - seed * 0x53A9B4FB) & WORD
+        words.append(seed)
+    first, second = 0, 10
+
+    def step():
+        nonlocal first, second
+        words[first] = (rotated(words[first], 9) + rotated(words[second], 13)) & WORD
+        made = words[first]
+        first, second = (first - 1) % 17, (second - 1) % 17
+        return made
+
+    for _ in range(9):
+        step()
+    while True:
+        step()
+        yield step() >> 24
+
+
+class Version:
+    def __init__(self, digit, magic, kind, name, size, checksum, data, stream, literal, encoding):
+        self.name = f"ea0{digit}"
+        self.digit, self.magic, self.kind, self.name_keys = digit, magic, kind, name
+        self.size, self.checksum, self.data = size, checksum, data
+        self.stream, self.literal, self.encoding = stream, literal, encoding
+
+    def enciphered(self, seed, content):
+        return bytes(byte ^ key for byte, key in zip(content, self.stream(seed)))
+
+    def text(self, text, keys):
+        content = text.encode(self.encoding)
+        units = len(text)
+        return struct.pack("<I", units ^ keys[0]) + self.enciphered(units + keys[1], content)
+
+    def member(self, kind, content, packed=True, checksum=None):
+        stored = self.packed(content) if packed else content
+        checksum = zlib.adler32(stored) if checksum is None else checksum
+        return (
+            struct.pack("<I", self.magic) + self.text(kind, self.kind)
+            + self.text("C:\\work\\file.dat", self.name_keys) + bytes([packed])
+            + struct.pack("<III", len(stored) ^ self.size, len(content) ^ self.size, checksum ^ self.checksum)
+            + bytes(16) + self.enciphered(self.data, stored))
+
+    def packed(self, content):
+        bits, at, seen = [], 0, {}
+
+        def put(value, width):
+            bits.append(format(value, f"0{width}b"))
+
+        while at < len(content):
+            earlier, length = seen.get(content[at:at + 3]), 0
+            if earlier is not None and at - earlier < 0x8000:
+                while at + length < len(content) and content[earlier + length] == content[at + length]:
+                    length += 1
+            if length >= 3:
+                put(1 - self.literal, 1)
+                put(at - earlier, 15)
+                left = length - 3
+                for width in (2, 3, 5):
+                    most = (1 << width) - 1
+                    put(min(left, most), width)
+                    if left < most:
+                        break
+                    left -= most
+                else:
+                    while left >= 255:
+                        put(255, 8)
+                        left -= 255
+                    put(left, 8)
+            else:
+                length = 1
+                put(self.literal, 1)
+                put(content[at], 8)
+            for passed in range(at, at + length):
+                seen[content[passed:passed + 3]] = passed
+            at += length
+        written = "".join(bits)
+        written += "0" * (-len(written) % 16)
+        body = bytes(int(written[start:start + 8], 2) for start in range(0, len(written), 8))
+        return b"EA0%d" % self.digit + struct.pack(">I", len(content)) + body
+
+    def archive(self, *members):
+        return MARK + b"AU3!EA0%d" % self.digit + DIGEST + b"".join(members)
+
+
+VERSIONS = [
+    Version(5, 0xCEB06DFF, (0x29BC, 0xA25E), (0x29AC, 0xF25E), 0x45AA, 0xC3D2,
+            0x22AF + sum(DIGEST), twister, 0, "latin-1"),
+    Version(6, 0x52CA436B, (0xADBC, 0xB33F), (0xF820, 0xF479), 0x87BC, 0xA685,
+            0x2477, lagged, 1, "utf-16-le"),
+]
+
+
+def binary(length):
+    return bytes(0 if index % 8 == 0 else generator.getrandbits(8) for index in range(length))
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def zipped(content):
+    made = io.BytesIO()
+    with zipfile.ZipFile(made, "w") as archive:
+        archive.writestr(zipfile.ZipInfo("inner.bin"), content)
+    return made.getvalue()
+
+
+def string(token, text):
+    units = struct.unpack(f"<{len(text)}H", text.encode("utf-16-le"))
+    return bytes([token]) + struct.pack("<I", len(units)) + b"".join(
+        struct.pack("<H", unit ^ len(units)) for unit in units)
+
+
+def tokenised(*lines):
+    return struct.pack("<I", len(lines)) + b"".join(b"".join(line) + b"\x7f" for line in lines)
+
+
+PAGE = b"<html><body><p>a page</p></body></html>\r\n"
+LINES = b"a line of a script that writes a page\r\n"
+for version in VERSIONS:
+    name = f"autoit-{version.name}"
+    script = version.member(PLAIN, b'MsgBox(0, "a title", "a text")\r\n')
+    first = version.member("FILE", binary(2 * KIB) + GENERIC)
+    last = version.member("FILE", binary(KIB) + GENERIC, packed=False)
+    whole = version.archive(script, first, version.member("FILE", b"A clean file.\n" * 40), last)
+    write(f"{name}-members.a3x", whole)
+    write(f"{name}-cut-short.a3x", whole[:-300])
+    write(f"{name}-failing-its-checksum.a3x", version.archive(
+        script, version.member("FILE", binary(KIB) + GENERIC, checksum=7), last))
+    write(f"{name}-in-a-program.exe", b"MZ" + bytes(4 * KIB) + whole)
+    write(f"{name}-in-a-zip.zip", zipped(whole))
+    write(f"{name}-holding-a-zip.a3x", version.archive(script, version.member("FILE", zipped(binary(KIB) + GENERIC))))
+    write(f"{name}-late-page.a3x", version.archive(script, version.member("FILE", LINES * 60 + PAGE)))
+    write(f"{name}-early-page.a3x", version.archive(script, version.member("FILE", LINES + PAGE)))
+    write(f"{name}-large-member.a3x", version.archive(script, version.member("FILE", bytes(300 * KIB) + GENERIC)))
+
+tokens = VERSIONS[1]
+write("autoit-ea06-tokenised-script.a3x", tokens.archive(tokens.member(TOKENISED, tokenised(
+    [b"\x00" + struct.pack("<I", 1), string(0x33, "NAME"), b"\x41", string(0x36, "a text")],
+    [b"\x01" + struct.pack("<I", 100), b"\x47\x05", struct.pack("<I", 4096), b"\x40\x20", struct.pack("<d", 0.1), b"\x48"],
+    [string(0x32, "CRLF"), b"\x4f\x10", struct.pack("<Q", 1 << 40), string(0x35, "PROPERTY")],
+    [string(0x36, "\u0441\u043b\u043e\u0432\u0430 in two scripts")],
+))))
+PYTHON
