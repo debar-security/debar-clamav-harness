@@ -101,6 +101,7 @@ jobs:
           FIXTURE_SETS=basic judge basic debar-known-differences.jsonl
           FIXTURE_SETS=scan-core judge scan-core debar-known-differences-scan-core.jsonl
           FIXTURE_SETS=cpio judge cpio debar-known-differences-cpio.jsonl
+          FIXTURE_SETS=ole2 judge ole2 debar-known-differences-ole2.jsonl
           FIXTURE_SETS=rar judge rar debar-known-differences-rar.jsonl
           FIXTURE_SETS="basic scan-core containers" judge raw-only debar-known-differences-scan-core.jsonl \
             --scan-options --raw-only

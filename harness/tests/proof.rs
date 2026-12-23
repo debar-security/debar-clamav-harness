@@ -2403,3 +2403,58 @@ fn bytes_the_mail_extractor_did_not_find_in_the_message_are_never_proved() {
         })
     );
 }
+
+const OLE2_DOCUMENT: &[u8] = b"\xd0\xcf\x11\xe0 a document with a stream the reference leaves out";
+const OLE2_STREAM: &[u8] = b"a stream the reference leaves out";
+
+fn a_reference_that_detects_the_ole2_stream_alone(whole: Seen) -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .scanning(OLE2_DOCUMENT, whole)
+        .scanning(
+            OLE2_STREAM,
+            sees(
+                Verdict::StrongIndicator,
+                &[(OLE2_STREAM, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(Extractor::Ole2Parts, OLE2_DOCUMENT, &[OLE2_STREAM])
+}
+
+#[test]
+fn an_ole2_stream_the_reference_leaves_out_is_proved_by_the_ole2_extractor_and_a_scan_alone() {
+    let scratch = Scratch::new("ole2-stream");
+    let request = scratch.request(OLE2_DOCUMENT, &[OLE2_STREAM], "Html.Big");
+    let reference = a_reference_that_detects_the_ole2_stream_alone(sees(
+        Verdict::NothingFound,
+        &[(OLE2_DOCUMENT, None, &[])],
+    ));
+
+    assert_eq!(
+        proof_of(&scratch, &request, &reference),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(OLE2_STREAM),
+            scanned_in: content_of(OLE2_STREAM),
+            links: vec![link(Extractor::Ole2Parts, &[OLE2_STREAM])],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+#[test]
+fn an_ole2_stream_the_reference_reaches_elsewhere_in_the_input_is_never_one_it_leaves_out() {
+    let scratch = Scratch::new("ole2-stream-reached-elsewhere");
+    let request = scratch.request(OLE2_DOCUMENT, &[OLE2_STREAM], "Html.Big");
+    let reference = a_reference_that_detects_the_ole2_stream_alone(sees(
+        Verdict::StrongIndicator,
+        &[
+            (OLE2_DOCUMENT, None, &[]),
+            (NESTED, Some(0), &[]),
+            (OLE2_STREAM, Some(1), &["Html.Big"]),
+        ],
+    ));
+
+    assert!(matches!(
+        proof_of(&scratch, &request, &reference),
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
+    ));
+}
