@@ -174,7 +174,7 @@ fn the_failures_are_the_new_differences_without_the_known_ones_or_what_is_left_t
     let accepted = missed(1, "accepted");
     let line = serde_json::to_string(&accepted.differences[0]).unwrap();
     let known = format!(
-        "{},\"cause\":\"accepted\"}}\n",
+        "{},\"gap\":\"accepted\"}}\n",
         line.strip_suffix('}').unwrap()
     );
 
