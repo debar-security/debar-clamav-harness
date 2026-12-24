@@ -88,9 +88,11 @@ on:
           before, beside and after the marks of an operator's own file types, to scan with the
           databases fixtures/own-types-databases), mail-links (messages with links for each
           kind of line in the lists of monitored and allowed addresses, and others no line
-          reports, to scan with the databases fixtures/mail-links-databases) and zip-damage (ZIP and
+          reports, to scan with the databases fixtures/mail-links-databases), zip-damage (ZIP and
           Office Open XML archives with a member whose compressed data is damaged part way, and
-          the look-alikes the reference scans or that hold nothing to scan).
+          the look-alikes the reference scans or that hold nothing to scan) and switches (a file
+          for each thing a line of a .cfg database turns off or changes, to scan with the databases
+          fixtures/switches-off-databases or fixtures/switches-changed-databases).
         required: false
         type: string
         default: basic

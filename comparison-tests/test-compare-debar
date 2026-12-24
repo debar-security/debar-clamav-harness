@@ -173,6 +173,19 @@ class CompareDebar(unittest.TestCase):
             self.assertIn(passed_on, second)
         self.assertTrue(any(line.startswith(f'DEBAR_COMMAND="{self.workspace()}/harness/debar-comparison-report" ') for line in second))
 
+    def test_a_comparison_may_be_judged_without_any_additions(self):
+        self.comparisons({"name": "switched", "known-differences": "passes", "additions": ""})
+
+        self.assertEqual(self.compare().returncode, 0)
+
+        self.assertIn("ADDITIONS=", (self.seen / "switched").read_text().splitlines())
+
+    def test_every_comparison_with_switching_databases_is_judged_without_additions(self):
+        rows = [json.loads(line) for line in (HARNESS / "debar-comparisons.jsonl").read_text().splitlines()]
+        switching = [row for row in rows if "fixtures/switches-" in row.get("databases", "")]
+
+        self.assertEqual([row.get("additions") for row in switching], ["", ""])
+
     def test_nothing_an_earlier_run_built_is_there_for_the_next_build(self):
         for checkout, repository in (("harness", self.harness), ("debar", self.debar)):
             self.program(f"{checkout}/cargo", """#!/bin/sh
