@@ -468,9 +468,11 @@ jobs:
           for stopped in header-only forged-message header-at-the-window-edge header-at-byte-1024 header-at-byte-1025 lowercase-header; do
             test "$(cd "$RUNNER_TEMP/format/$stopped" && ls -- *.opened *.stopped *.failed 2> /dev/null)" = "pdf-attachments.stopped"
           done
-          test "$(cd "$RUNNER_TEMP/format/cut-before-its-header" && ls -- *.opened *.stopped *.failed 2> /dev/null)" = "zip.stopped"
-          test "$(cd "$RUNNER_TEMP/format/whole" && ls -- *.opened *.stopped 2> /dev/null | tr '\n' ' ')" = "zip.opened zip64-entries.opened "
-          test "$(cd "$RUNNER_TEMP/format/one-volume-of-several" && ls -- *.opened *.stopped *.failed 2> /dev/null)" = "zip.stopped"
+          test "$(cd "$RUNNER_TEMP/format/whole" && ls -- *.opened *.stopped 2> /dev/null | tr '\n' ' ')" = "zip-content-before-damage.opened zip.opened zip64-entries.opened "
+          for doubtful in cut-before-its-header one-volume-of-several; do
+            test "$(cd "$RUNNER_TEMP/format/$doubtful" && ls -- *.opened *.stopped *.failed 2> /dev/null | tr '\n' ' ')" = "zip-content-before-damage.failed zip-content-before-damage.opened zip.stopped "
+            grep --quiet "damaged-structure" "$RUNNER_TEMP/format/$doubtful/zip-content-before-damage.failed"
+          done
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Record an extractor its time limit stopped while listing, so a stopped check is never taken for an unopened container
@@ -853,6 +855,38 @@ jobs:
           test -f "$RUNNER_TEMP/ole2-extracted/text/extraction.finished"
           test ! -e "$RUNNER_TEMP/ole2-extracted/text/ole2-parts.opened"
           test ! -e "$RUNNER_TEMP/ole2-extracted/text/ole2-parts.stopped"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Credit only what a damaged ZIP member surely held, with the image's own Python and zlib
+        run: |
+          docker run --rm --network none \
+            --volume "$PWD/observer/test-independent-zip-content-before-damage:/test:ro" \
+            --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            -I /test /usr/local/bin/independent-zip-content-before-damage
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Find what a damaged ZIP member held, never in a member only cut short or in a file that is not a ZIP archive
+        run: |
+          mkdir -p "$RUNNER_TEMP/zip-input" "$RUNNER_TEMP/zip-extracted"
+          chmod 777 "$RUNNER_TEMP/zip-extracted"
+          fixtures/build-zip-damage "$RUNNER_TEMP/zip-input"
+          printf 'words' > "$RUNNER_TEMP/zip-input/text"
+          damaged=zip-damage-block-of-no-kind.zip
+          cut_short=zip-damage-none-in-a-member-cut-short.zip
+          set --
+          for name in "$damaged" "$cut_short" text; do set -- "$@" "/input/$name" "/extracted/$name"; done
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/zip-input:/input:ro" \
+            --volume "$RUNNER_TEMP/zip-extracted:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
+          parts=zip-content-before-damage
+          test "$(find "$RUNNER_TEMP/zip-extracted/$damaged/$parts" -type f | wc -l)" -eq 1
+          grep --quiet "$(sha256sum "$RUNNER_TEMP/zip-extracted/$damaged/$parts/2" | cut -d ' ' -f 1)" debar-expected-zip-damage.jsonl
+          test -f "$RUNNER_TEMP/zip-extracted/$cut_short/$parts.opened"
+          test -z "$(find "$RUNNER_TEMP/zip-extracted/$cut_short/$parts" -type f)"
+          test -f "$RUNNER_TEMP/zip-extracted/text/extraction.finished"
+          test ! -e "$RUNNER_TEMP/zip-extracted/text/$parts.opened"
+          test ! -e "$RUNNER_TEMP/zip-extracted/text/$parts.stopped"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Log in to the GitHub container registry

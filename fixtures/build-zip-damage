@@ -1,0 +1,129 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import struct
+import sys
+import zlib
+
+destination = sys.argv[1]
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+STORED = 0
+DEFLATED = 8
+ENCRYPTED = 1
+END_OF_BLOCK = 256
+
+
+def code(value, count):
+    return f"{value:0{count}b}"
+
+
+def number(value, count):
+    return code(value, count)[::-1]
+
+
+def literal(byte):
+    return code(0x30 + byte, 8) if byte < 144 else code(0x190 + byte - 144, 9)
+
+
+def fixed_block(text, last):
+    return number(last, 1) + number(1, 2) + "".join(map(literal, text)) + code(0, 7)
+
+
+COPY_FROM_32_KIB_BACK = number(1, 1) + number(1, 2) + code(1, 7) + code(29, 5) + "1" * 13 + code(0, 7)
+BLOCK_WITH_NO_CODE_TO_END_IT = number(1, 1) + number(2, 2) + "0" * 400
+BLOCK_OF_NO_KIND = number(1, 1) + number(3, 2)
+
+
+def deflated(*blocks):
+    bits = "".join(blocks)
+    bits += "0" * (-len(bits) % 8)
+    return bytes(int(bits[at : at + 8][::-1], 2) for at in range(0, len(bits), 8))
+
+
+def damaged(text, damage):
+    return deflated(fixed_block(text, 0), damage)
+
+
+def filler(length, seed):
+    line = f"a line of {seed}, which nothing detects. ".encode()
+    return (line * (length // len(line) + 1))[:length]
+
+
+def detected(seed):
+    return filler(600, seed) + GENERIC + filler(200, f"what follows in {seed}")
+
+
+class Member:
+    def __init__(self, name, data, contents, method=DEFLATED, flags=0):
+        self.name, self.data, self.contents, self.method, self.flags = name.encode(), data, contents, method, flags
+
+    def stated(self):
+        return (
+            20, self.flags, self.method, 0, 0x21,
+            zlib.crc32(self.contents), len(self.data), len(self.contents), len(self.name), 0,
+        )
+
+
+def archive(*members):
+    records, central = b"", b""
+    for member in members:
+        central += struct.pack("<4sHHHHHHIIIHHHHHII", b"PK\x01\x02", 20, *member.stated(), 0, 0, 0, 0, len(records))
+        central += member.name
+        records += struct.pack("<4sHHHHHIIIHH", b"PK\x03\x04", *member.stated()) + member.name + member.data
+    end = struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, len(members), len(members), len(central), len(records), 0)
+    return records + central + end
+
+
+def stored(name, contents):
+    return Member(name, contents, contents, method=STORED)
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+WORDS = stored("words.txt", filler(300, "a whole member"))
+LATER = filler(400, "what the damage took")
+
+for name, damage in (
+    ("copy-from-before-the-start", COPY_FROM_32_KIB_BACK),
+    ("block-with-no-code-to-end-it", BLOCK_WITH_NO_CODE_TO_END_IT),
+    ("block-of-no-kind", BLOCK_OF_NO_KIND),
+):
+    text = detected(f"a member before a {name}")
+    write(f"zip-damage-{name}.zip", archive(WORDS, Member("damaged.bin", damaged(text, damage), text + LATER)))
+
+inner = archive(stored("inside.bin", detected("a member of an archive in a damaged member")))
+write(
+    "zip-damage-archive-inside.zip",
+    archive(Member("inside.zip", damaged(inner, BLOCK_OF_NO_KIND), inner + LATER), WORDS),
+)
+
+picture = detected("a part of a Word document")
+write(
+    "zip-damage-word-document.docx",
+    archive(
+        stored("[Content_Types].xml", b'<?xml version="1.0"?><Types/>'),
+        stored("word/document.xml", b'<?xml version="1.0"?><w:document/>'),
+        Member("word/media/image1.bin", damaged(picture, BLOCK_OF_NO_KIND), picture + LATER),
+    ),
+)
+
+text = detected("a member that is only cut short")
+write("zip-damage-none-in-a-member-cut-short.zip", archive(Member("cut.bin", deflated(fixed_block(text, 0)), text + LATER)))
+
+text = detected("a member said to be encrypted")
+write(
+    "zip-damage-none-in-an-encrypted-member.zip",
+    archive(Member("locked.bin", damaged(text, BLOCK_OF_NO_KIND), text + LATER, flags=ENCRYPTED)),
+)
+
+text = detected("a whole member")
+write("zip-damage-none-in-a-whole-member.zip", archive(Member("whole.bin", deflated(fixed_block(text, 1)), text)))
+PYTHON
