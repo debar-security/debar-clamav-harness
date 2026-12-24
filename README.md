@@ -118,10 +118,12 @@ The known differences and additions only judge what Debar reports. A job that mu
 
 ```json
 {"kind":"extra_content_required","input":"…","archive":"…","files":["…","…"]}
+{"kind":"extra_object_required","input":"…","debar_path":["…","…"],"detections":["…"]}
 {"kind":"extra_content_refused","input":"…"}
 ```
 
-- `extra_content_required` fails unless Debar reports, as objects the reference did not reach, the archive directly under the input and each file directly under the archive, each by its SHA-256. A report without them fails even when nothing else differs, so the not-built Debar names cannot stand in for the extra content it should scan, and a Debar that stops reporting it cannot close the regression issue. Both RAR carrier jobs use it, so a normal scan must report each archive too.
+- `extra_content_required` fails unless Debar reports, as objects the reference did not reach, the archive directly under the input and each file directly under the archive, each by its SHA-256. A report without them fails even when nothing else differs, so the not-built Debar names cannot stand in for the extra content it should scan, and a Debar that stops reporting it cannot close the regression issue. Both RAR carrier jobs use it, so a normal scan must report each archive too. It names no detection, so a Debar that reports these objects and loses their detections meets it: only the reference's own detections and the additions judge those.
+- `extra_object_required` fails unless Debar reports, as an object the reference did not reach, the object at `debar_path`, and makes each of `detections` on it. `debar_path` holds the SHA-256 of every object on Debar's path below the input, the object's own last, so the object may lie inside one the reference reached too, such as a file in a ZIP archive. `detections` may be empty, for an object that holds none; where Debar reports the same content twice at that path, both must make them.
 - `extra_content_refused` fails if Debar reports any object the reference did not reach on the input, whatever the additions admit: an admitted container type passes an archive by its type alone, so a look-alike no archive ends needs this line. The RAR carrier jobs use it for both a normal scan and a scan asked for extra content no comparison has proved.
 - An input the run did not compare, which an expectation names, fails too.
 
