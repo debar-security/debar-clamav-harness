@@ -94,6 +94,52 @@ def a_block_across_two_parts(boundary):
     return delimiter + begin + data + end[:middle] + b"\n" + delimiter + end[middle:]
 
 
+def two_parts_without_headers(boundary, between=b"", behind_a_name=b"\n\n"):
+    delimiter = b"--" + boundary + behind_a_name
+    halves = [in_quoted_printable(half) for half in (FIRST_HALF, SECOND_HALF)]
+    return delimiter + halves[0] + (between or delimiter) + halves[1]
+
+
+def encoded_messages_that_state_a_boundary(name):
+    parts = two_parts_without_headers(name)
+    stated = HEADERS + QUOTED_PRINTABLE + b"Content-Type : multipart/mixed; "
+    in_pieces = HEADERS + QUOTED_PRINTABLE + b"Content-Type: multipart/mixed;"
+    opened_by_a_delimiter = (
+        b"--%s\nContent-Type: text/plain\n\n" % name + a_block_across_two_parts(name)
+    ).replace(b"Content-Type: text/plain\n\n", b"\n")
+    return {
+        "a bare name": stated + b"boundary=" + name + b"\n\n" + parts,
+        "a name and a comment": stated + b"boundary=" + name + b" (words)\n\n" + parts,
+        "a name in quotation marks": stated + b'boundary="' + name + b'"\n\n' + parts,
+        "a name with an escaped letter": stated + b'boundary="\\' + name + b'"\n\n' + parts,
+        "a name in pieces": in_pieces
+        + b' boundary*0="other";\n boundary*1="'
+        + name
+        + b'"\n\n'
+        + two_parts_without_headers(b"other" + name),
+        "a name in pieces, a block across the parts": in_pieces.replace(QUOTED_PRINTABLE, b"")
+        + b' boundary*0="other";\n boundary*1="'
+        + name
+        + b'"\n\n'
+        + a_block_across_two_parts(b"other" + name).replace(b"Content-Type: text/plain\n", b""),
+        "a name with blanks behind it": stated
+        + b"boundary="
+        + name
+        + b"\n\n"
+        + two_parts_without_headers(name, behind_a_name=b" \t\n\n"),
+        "a closing line alone between the parts": stated
+        + b"boundary="
+        + name
+        + b"\n\n"
+        + two_parts_without_headers(name, between=b"--" + name + b"--\n"),
+        "a delimiter the encoded text starts with": HEADERS
+        + b"Content-Transfer-Encoding: base64\n\n"
+        + base64.encodebytes(
+            opened_by_a_delimiter.replace(b"\n\n", b"\nContent-Type: text/plain\n\n", 1)
+        ),
+    }
+
+
 def messages_with_two_parts(name):
     parts = two_encoded_parts(name)
     declared = HEADERS + MIXED + name + b"\n\n"
@@ -128,6 +174,9 @@ def messages_with_two_parts(name):
         "undeclared, under lines ending in both": HEADERS
         + b"\nwords\n\n"
         + parts.replace(b"\n", b"\r\n"),
+        "undeclared, with other headers first": HEADERS
+        + b"\nwords\n\n"
+        + parts.replace(b"Content-Type", b"X-Other: words\n that go on\nContent-Type"),
         "undeclared, in quoted-printable": HEADERS
         + b"\nwords\n\n"
         + two_quoted_printable_parts(name),
@@ -281,7 +330,9 @@ class FindsWhatAMailReaderFinds(unittest.TestCase):
 
     def test_no_content_goes_on_through_a_line_that_can_be_a_delimiter(self):
         for length in range(1, 5):
-            for kind, message in messages_with_two_parts(b"B" * length).items():
+            name = b"B" * length
+            messages = messages_with_two_parts(name) | encoded_messages_that_state_a_boundary(name)
+            for kind, message in messages.items():
                 with self.subTest(kind, length=length):
                     extraction = Extraction(message)
                     self.assertEqual(extraction.status, OPENED)
@@ -302,6 +353,31 @@ class FindsWhatAMailReaderFinds(unittest.TestCase):
                     for half in (FIRST_HALF, SECOND_HALF):
                         self.assertTrue(any(part.startswith(half[:-2]) for part in found), found)
 
+    def test_a_text_is_found_up_to_a_delimiter_with_and_without_its_line_end(self):
+        stated = HEADERS + QUOTED_PRINTABLE + b"\nboundary=b\n"
+        self.assert_found(
+            stated.replace(b"=b\n", b"=3Db\n; boundary=b\n") + b"=61b\n--b\n\n=78y\n--b",
+            b"boundary=b\n; boundary=b\nab",
+            b"boundary=b\n; boundary=b\nab\n",
+            b"\nxy",
+            b"\nxy\n",
+        )
+        around = section(b"Content-Type: text/html\n\n=61b", WORDS)
+        around = around.replace(b"Content-Type: m", QUOTED_PRINTABLE + b"Content-Type: m")
+        self.assert_found(around, b"ab", b"ab\n")
+
+    def test_a_line_of_dashes_that_names_nothing_ends_no_text(self):
+        text = b"a boundary%s-;\n%s\n---\nb\n-----Original Message-----\nc"
+        message = HEADERS + QUOTED_PRINTABLE + b"\n" + text % (b"=", b"=61")
+        self.assert_found(message.replace(b"y=-", b"y =-"), text % (b" =", b"a"))
+
+    def test_a_message_behind_a_separator_with_more_than_a_date_is_found(self):
+        for more in (b" +0000", b" remote from mx", b", words"):
+            separator = SEPARATOR.replace(b"2026", b"2026" + more)
+            encoded = HEADERS + b"Content-Transfer-Encoding: base64\n\n" + PAGE_IN_BASE64 + b"\n"
+            with self.subTest(separator):
+                self.assert_found(separator + HEADERS + b"\nwords\n\n" + separator + encoded, PAGE)
+
     def test_a_mailbox_is_read_as_one_message_too_as_far_as_the_padding_of_its_base64(self):
         behind = SEPARATOR + HEADERS + b"\n"
         quoted = SEPARATOR + HEADERS + QUOTED_PRINTABLE + b"\n=66irst\n\n" + behind + b"=73econd"
@@ -309,15 +385,18 @@ class FindsWhatAMailReaderFinds(unittest.TestCase):
         in_base64 = (
             SEPARATOR
             + HEADERS
-            + b"Content-Transfer-Encoding: base64\n\n"
-            + base64.encodebytes(b"word")
-            + b"\n"
+            + b"Content-Transfer-Encoding: base64\n\n%s\n"
             + behind
-            + b"".join(b"A" * place + PAGE_IN_BASE64.rstrip(b"=") + b"\n" for place in range(4))
+            + b"".join(
+                b"A" * place + base64.b64encode(PAGE + b" " * (-len(PAGE) % 3)) + b"A" * (4 - place)
+                for place in range(4)
+            )
         )
-        found = Extraction(in_base64).content
-        self.assertIn(b"word", found)
-        self.assertEqual([part for part in found if b"attached page" in part], [])
+        for first, goes_on in ((b"words.", True), (b"word", False)):
+            found = Extraction(in_base64 % base64.b64encode(first)).content
+            self.assertIn(first, found)
+            joined = [part for part in found if part.startswith(first) and PAGE in part]
+            self.assertEqual(bool(joined), goes_on)
 
     def test_a_block_or_an_undeclared_section_ends_at_a_declared_delimiter(self):
         begin, data, end = yencoded(PAGE).partition(b"name=page.html\n")
