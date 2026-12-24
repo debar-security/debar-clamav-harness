@@ -855,6 +855,50 @@ jobs:
           test ! -e "$RUNNER_TEMP/ole2-extracted/text/ole2-parts.stopped"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Credit only the ZIP members a directory behind other bytes surely lists, with the image's own Python
+        run: |
+          docker run --rm --network none \
+            --volume "$PWD/observer/test-independent-zip-members-listed-behind-bytes:/test:ro" \
+            --volume "$PWD/fixtures:/fixtures:ro" \
+            --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            -I /test /usr/local/bin/independent-zip-members-listed-behind-bytes /usr/local/bin/independent-zip-member-record /fixtures
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Find the members of a Java module file and what each holds, never in an archive whose end records do not agree
+        run: |
+          mkdir -p "$RUNNER_TEMP/behind-input" "$RUNNER_TEMP/behind-extracted"
+          chmod 777 "$RUNNER_TEMP/behind-extracted"
+          fixtures/build-zip-behind-bytes "$RUNNER_TEMP/behind-input"
+          fixtures/build-zip-behind-bytes-told-otherwise "$RUNNER_TEMP/behind-input"
+          extracted="$RUNNER_TEMP/behind-extracted"
+          members=zip-members-listed-behind-bytes
+          extract() {
+            docker run --rm --network none \
+              --volume "$RUNNER_TEMP/behind-input:/input:ro" \
+              --volume "$extracted:/extracted" \
+              --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
+          }
+          module=zip-behind-bytes-java-module.jmod
+          extract "/input/$module" "/extracted/$module"
+          test "$(find "$extracted/$module/$members" -type f | wc -l)" -eq 2
+          cp "$extracted/$module/$members/1" "$RUNNER_TEMP/behind-input/record"
+          extract /input/record /extracted/record
+          test ! -e "$extracted/record/$members.opened"
+          grep "$(sha256sum "$extracted/$module/$members/1" | cut -d ' ' -f 1)" debar-expected-zip-behind-bytes.jsonl \
+            | grep --quiet "$(sha256sum "$extracted/record/zip-member-record/1" | cut -d ' ' -f 1)"
+          for doubtful in zip-behind-bytes-end-records-that-disagree.jmod zip-behind-bytes-two-counts-of-members.jmod; do
+            extract "/input/$doubtful" "/extracted/$doubtful"
+            test -z "$(find "$extracted/$doubtful/$members" -type f)"
+            grep --quiet "damaged-structure" "$extracted/$doubtful/$members.failed"
+          done
+          for not_opened in zip-behind-bytes-none-at-the-first-byte.zip zip-behind-bytes-none-with-no-directory.jmod; do
+            extract "/input/$not_opened" "/extracted/$not_opened"
+            test -f "$extracted/$not_opened/extraction.finished"
+            test ! -e "$extracted/$not_opened/$members.opened"
+            test ! -e "$extracted/$not_opened/$members.stopped"
+          done
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
       - name: Log in to the GitHub container registry
         run: echo "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
         env:

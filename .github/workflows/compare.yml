@@ -86,9 +86,12 @@ on:
           packed-executables (32-bit Windows executables packed by UPX, and the reference's own
           samples of each packer it unpacks, decoded from its pinned source), own-types (archives
           before, beside and after the marks of an operator's own file types, to scan with the
-          databases fixtures/own-types-databases) and mail-links (messages with links for each
+          databases fixtures/own-types-databases), mail-links (messages with links for each
           kind of line in the lists of monitored and allowed addresses, and others no line
-          reports, to scan with the databases fixtures/mail-links-databases).
+          reports, to scan with the databases fixtures/mail-links-databases), zip-behind-bytes (ZIP
+          archives behind other bytes, such as Java module files, with members only the directory
+          tells of, and the look-alikes that hold none) and zip-behind-bytes-told-otherwise (such
+          archives whose end records do not agree).
         required: false
         type: string
         default: basic

@@ -58,7 +58,7 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Zip,
         Self::Zip64Entries,
         Self::PdfAttachments,
@@ -67,6 +67,8 @@ impl Extractor {
         Self::RarEndingAnUnsearchedObject,
         Self::MailParts,
         Self::Ole2Parts,
+        Self::ZipMembersListedBehindBytes,
+        Self::ZipMemberRecord,
     ];
 
     #[must_use]
@@ -80,6 +82,8 @@ impl Extractor {
             Self::RarEndingAnUnsearchedObject => "rar-ending-an-unsearched-object",
             Self::MailParts => "mail-parts",
             Self::Ole2Parts => "ole2-parts",
+            Self::ZipMembersListedBehindBytes => "zip-members-listed-behind-bytes",
+            Self::ZipMemberRecord => "zip-member-record",
         }
     }
 
@@ -90,8 +94,9 @@ impl Extractor {
             | Self::RarExtraContent
             | Self::RarEndingAnUnsearchedObject
             | Self::MailParts
-            | Self::Ole2Parts => true,
-            Self::Zip | Self::Rar => false,
+            | Self::Ole2Parts
+            | Self::ZipMembersListedBehindBytes => true,
+            Self::Zip | Self::Rar | Self::ZipMemberRecord => false,
         }
     }
 }
@@ -147,6 +152,8 @@ pub enum Extractor {
     RarEndingAnUnsearchedObject,
     MailParts,
     Ole2Parts,
+    ZipMembersListedBehindBytes,
+    ZipMemberRecord,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
