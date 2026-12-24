@@ -344,3 +344,29 @@ fn the_carrier_expectations_hold_every_fixture_with_no_known_difference() {
     assert!(refused.required_inputs().is_empty());
     assert_eq!(refused.refused_inputs().len(), 16);
 }
+
+#[test]
+fn every_tnef_fixture_is_held_to_what_debar_must_report_and_must_not_claim() {
+    let read = |lines: &str| Expectations::read(lines.as_bytes()).unwrap();
+    let required = read(include_str!("../../debar-expected-tnef-content.jsonl"));
+    let holding_none = read(include_str!("../../debar-refused-tnef-content.jsonl"));
+    let refused_in_a_normal_scan = read(include_str!(
+        "../../debar-refused-tnef-content-in-a-normal-scan.jsonl"
+    ));
+    let files = read(include_str!("../../debar-refused-tnef.jsonl"));
+
+    assert!(required.refused_inputs().is_empty());
+    assert_eq!(required.required_inputs().len(), 31);
+    assert_eq!(
+        required.required_inputs(),
+        refused_in_a_normal_scan.refused_inputs()
+    );
+    assert_eq!(holding_none.refused_inputs().len(), 6);
+    assert!(
+        holding_none
+            .refused_inputs()
+            .is_disjoint(&required.required_inputs())
+    );
+    assert_eq!(files.refused_inputs().len(), 41);
+    assert!(files.required_inputs().is_empty());
+}
