@@ -62,12 +62,13 @@ FIRST_AUTHOR, LAST_AUTHOR, AUTHOR_NAME = 0x20001D78, 0x20001D79, 0x1C001D75
 FILE_CONTAINER, FILE_NAME, FILE_EXTENSION = 0x20001D9B, 0x1C001D9C, 0x1C003424
 PICTURE = 0x20001C3F
 PAGE_TITLE = 0x1C001CF3
+HELD_VALUE, HELD_SETS, HELD_SET = 0x1C003001, 0x40003002, 0x44003003
 SCHEMA_IN_USE, SCHEMA_TO_READ = 0x14001D82, 0x1400348B
 FILE_IDENTITY, ANCESTOR_IDENTITY = 0x1C001D94, 0x1C001D95
 CODE_VERSION, NAME_CHECKSUM = 0x14001D99, 0x14001D93
 
 FIXED_WIDTHS = {3: 1, 4: 2, 5: 4, 6: 8}
-SIZED_BYTES, ONE_OBJECT, SEVERAL_OBJECTS, SEVERAL_SPACES = 7, 8, 9, 11
+SIZED_BYTES, ONE_OBJECT, SEVERAL_OBJECTS, SEVERAL_SPACES, SEVERAL_SETS, NESTED_SET = 7, 8, 9, 11, 16, 17
 
 
 def named_guid(name):
@@ -104,10 +105,37 @@ class Known(Identity):
 NOBODY = b"\x00"
 
 
+class Nobody:
+    def packed(self):
+        return NOBODY
+
+
+def set_of_properties(properties):
+    written = [struct.pack("<H", len(properties))]
+    written += [struct.pack("<I", name) for name, _ in properties]
+    for name, value in properties:
+        shape = name >> 26 & 0x1F
+        if shape in FIXED_WIDTHS:
+            written.append(value.to_bytes(FIXED_WIDTHS[shape], "little"))
+        elif shape == SIZED_BYTES:
+            written.append(struct.pack("<I", len(value)) + value)
+        elif shape in (SEVERAL_OBJECTS, SEVERAL_SPACES):
+            written.append(struct.pack("<I", len(value)))
+        elif shape == NESTED_SET:
+            written.append(set_of_properties(value))
+        elif shape == SEVERAL_SETS:
+            written.append(struct.pack("<I", len(value)))
+            if value:
+                written.append(struct.pack("<I", NESTED_SET << 26))
+            written += [set_of_properties(one) for one in value]
+    return b"".join(written)
+
+
 class Object:
-    def __init__(self, identity, kind, properties, file=None, after_properties=b""):
+    def __init__(self, identity, kind, properties, file=None, after_properties=b"", is_missing_its_file=False):
         self.identity, self.kind, self.properties = identity, kind, properties
         self.file, self.after_properties = file, after_properties
+        self.is_missing_its_file = is_missing_its_file
 
     def references(self):
         objects, spaces = [], []
@@ -128,23 +156,14 @@ class Object:
         if spaces:
             written.append(struct.pack("<I", len(spaces)))
             written += [struct.pack("<I", compact(number, one)) for number, one in enumerate(spaces)]
-        written.append(struct.pack("<H", len(self.properties)))
-        written += [struct.pack("<I", name) for name, _ in self.properties]
-        for name, value in self.properties:
-            shape = name >> 26 & 0x1F
-            if shape in FIXED_WIDTHS:
-                written.append(value.to_bytes(FIXED_WIDTHS[shape], "little"))
-            elif shape == SIZED_BYTES:
-                written.append(struct.pack("<I", len(value)) + value)
-            elif shape in (SEVERAL_OBJECTS, SEVERAL_SPACES):
-                written.append(struct.pack("<I", len(value)))
-        content = b"".join(written)
+        content = b"".join(written) + set_of_properties(self.properties)
         return content + bytes(-len(content) % 8)
 
 
 class Space:
-    def __init__(self, name, objects, content=None, metadata=None):
+    def __init__(self, name, objects, content=None, metadata=None, encryption_key=None):
         self.name, self.objects, self.content, self.metadata = name, objects, content, metadata
+        self.encryption_key = encryption_key
         self.cell = (Identity("the default context"), Identity(f"space {name}", 40))
 
 
@@ -167,6 +186,10 @@ def picture(name, content):
         Object(Identity(f"picture {name}", 90), IMAGE_NODE, [(LAST_MODIFIED, 1), (PICTURE, container)]),
         Object(container, PICTURE_CONTAINER, [(FILE_EXTENSION, utf16("png"))], file=content),
     ]
+
+
+def object_with_values(name, *properties):
+    return Object(Identity(f"values {name}", 8), PAGE_METADATA, list(properties))
 
 
 def paragraph(name, holding, below=()):
@@ -278,7 +301,7 @@ def compound(kind, *children):
     return opening(kind, 1, 0) + b"".join(children) + closing(kind)
 
 
-STORAGE_INDEX, STORAGE_MANIFEST, CELL_MANIFEST, REVISION_MANIFEST, OBJECT_GROUP, FILE_BLOB = 1, 2, 3, 4, 5, 10
+STORAGE_INDEX, STORAGE_MANIFEST, CELL_MANIFEST, REVISION_MANIFEST, OBJECT_GROUP, PIECE_OF_AN_ELEMENT, FILE_BLOB = 1, 2, 3, 4, 5, 6, 10
 STATIC_KIND, OBJECT_CONTENT, FILE_CONTENT = 4, 1, 2
 
 
@@ -289,6 +312,17 @@ def element(identity, number, kind, *children):
 
 def blob_element(identity, number, content):
     return element(identity, number, FILE_BLOB, simple(0x02, compact_number(len(content)), content))
+
+
+def pieces_of(name, number, content, *lengths):
+    start, pieces = 0, []
+    whole = Identity(f"the whole of {name}")
+    for at, length in enumerate(lengths):
+        head = whole.packed() + b"".join(map(compact_number, (len(content), start, length)))
+        piece = Identity(f"piece {at} of {name}")
+        pieces.append(element(piece, number + at, PIECE_OF_AN_ELEMENT, simple(0x6A, head, content[start : start + length])))
+        start += length
+    return pieces
 
 
 def counted(identities):
@@ -333,8 +367,8 @@ SECTION_ROOT = Known("84defab9-aaa3-4a0d-a3a8-520c77ac7073", 2)
 ROOT_ROLES = "4a3717f8-1c14-49e7-9526-81d942de1741"
 
 
-def packaged(elements, after=b""):
-    start = Identity("the storage index").packed() + CELL_SCHEMA
+def packaged(elements, after, index_identity):
+    start = index_identity.packed() + CELL_SCHEMA
     return b"".join(
         [
             SECTION_FILE_TYPE,
@@ -354,7 +388,7 @@ def packaged(elements, after=b""):
     )
 
 
-def section_saved_online(pages, more_elements=(), earlier=(), after=b"", with_change_frequencies=False):
+def section_saved_online(pages, first_elements=(), names_its_index=True, more_elements=(), earlier=(), after=b"", with_change_frequencies=False):
     section = section_space(pages)
     header = Space(
         "header",
@@ -384,12 +418,12 @@ def section_saved_online(pages, more_elements=(), earlier=(), after=b"", with_ch
             return Identity(f"blob of {space.name} {space.objects.index(one)}", 1000)
 
         for one in space.objects:
-            if one.file is not None:
+            if one.file is not None and not one.is_missing_its_file:
                 number += 1
                 elements.append(blob_element(blob_of(one), number, one.file))
         roots = [
             simple(0x0A, Known(ROOT_ROLES, role).packed(), root.packed())
-            for role, root in ((1, space.content), (2, space.metadata))
+            for role, root in ((1, space.content), (2, space.metadata), (3, space.encryption_key))
             if root is not None
         ]
         elements += [
@@ -408,6 +442,7 @@ def section_saved_online(pages, more_elements=(), earlier=(), after=b"", with_ch
             elements.append(element(cell_manifest, number + 3, CELL_MANIFEST, simple(0x0B, revision.packed())))
             mappings.append(simple(0x0E, cell_id(space.cell), cell_manifest.packed(), serial(number + 3)))
         number += 3
+    index_identity = Identity("the storage index") if names_its_index else Nobody()
     storage_manifest = element(
         manifest,
         1,
@@ -416,8 +451,8 @@ def section_saved_online(pages, more_elements=(), earlier=(), after=b"", with_ch
         simple(0x07, HEADER_ROOT.packed(), cell_id(header.cell)),
         simple(0x07, SECTION_ROOT.packed(), cell_id(section.cell)),
     )
-    index = element(Identity("the storage index"), number + 1, STORAGE_INDEX, *mappings)
-    return packaged([index, storage_manifest, *elements, *more_elements], after)
+    index = element(index_identity, number + 1, STORAGE_INDEX, *mappings)
+    return packaged([*first_elements, index, storage_manifest, *elements, *more_elements], after, index_identity)
 
 
 def file_data_object(content, declared=None, footer=FILE_DATA_FOOTER):
@@ -440,8 +475,9 @@ def file_node(kind, base=NO_REFERENCE, chunk=None, body=b""):
 
 
 class RevisionStore:
-    def __init__(self):
-        self.content = bytearray(HEADER_BYTES)
+    def __init__(self, start=b""):
+        self.start = start
+        self.content = bytearray(start or bytes(HEADER_BYTES))
         self.nodes_in = {}
 
     def place(self, chunk):
@@ -494,7 +530,12 @@ class RevisionStore:
                 struct.pack("<4I", *[0x4000] * 4),
             ]
         )
-        self.content[: len(header)] = header
+        if self.start:
+            written = [(0, 16), (48, 64), (96, 100), (148, 204)]
+        else:
+            written = [(0, len(header))]
+        for first, end in written:
+            self.content[first:end] = header[first:end]
         return bytes(self.content) + trailing
 
 
@@ -502,7 +543,7 @@ def file_identity(number):
     return named_guid(f"file data {number}")
 
 
-def objects_of_the_section(store, names):
+def objects_of_the_section(store, names, beside):
     guids = [named_guid(f"object {number}") for number in range(len(names) + 1)]
     nodes = [
         file_node(OBJECT_GROUP_START, body=Identity("the object group").fixed()),
@@ -546,21 +587,25 @@ def objects_of_the_section(store, names):
             struct.pack("<IIBB", 1, SECTION_METADATA, 0, 1),
         )
     )
+    for number, one in enumerate(beside, 2):
+        chunk = store.place(one.property_set(None) + one.after_properties)
+        body = struct.pack("<IIBB", number, one.kind, 0, 1)
+        nodes.append(file_node(OBJECT_DECLARATION, DATA_REFERENCE, chunk, body))
     nodes.append(file_node(OBJECT_GROUP_END))
     return store.place_list(nodes)
 
 
-def section_on_a_disk(files, unnamed=(), encrypted=False, after=b"", placed=file_data_object):
-    store = RevisionStore()
+def section_on_a_disk(files, unnamed=(), encrypted=False, after=b"", beside=(), start=b""):
+    store = RevisionStore(start)
     references = []
     for number, file in enumerate(files, 1):
-        chunk = store.place(file if isinstance(file, FileData) else placed(file))
+        chunk = store.place(file if isinstance(file, FileData) else file_data_object(file))
         references.append(
             file_node(FILE_DATA_STORE_OBJECT, DATA_REFERENCE, chunk, file_identity(number).bytes_le)
         )
     for file in unnamed:
-        store.place(placed(file))
-    group = objects_of_the_section(store, files)
+        store.place(file_data_object(file))
+    group = objects_of_the_section(store, files, beside)
     space, revision = Identity("the object space"), Identity("the revision")
     nothing_before = bytes(20)
     revision_nodes = [
@@ -592,6 +637,14 @@ def section_on_a_disk(files, unnamed=(), encrypted=False, after=b"", placed=file
     if references:
         root_nodes.append(file_node(FILE_DATA_STORE_LIST, LIST_REFERENCE, store.place_list(references)))
     return store.closed(store.place_list(root_nodes, room=64), after)
+
+
+def section_of_both_forms(pages, files):
+    room = Identity("room for the other form's header")
+    room.guid = room.guid[:1] + struct.pack("<I", 1) + room.guid[5:]
+    opening_element = blob_element(room, 1, bytes(HEADER_BYTES))
+    package = section_saved_online(pages, first_elements=[opening_element], names_its_index=False)
+    return section_on_a_disk(files, start=package)
 
 
 class FileData(bytes):

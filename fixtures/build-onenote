@@ -21,6 +21,7 @@ from onenote_files import (
     page,
     page_with,
     paragraph,
+    section_of_both_forms,
     section_on_a_disk,
     section_saved_online,
 )
@@ -101,6 +102,23 @@ first, second = attached_file("in a first paragraph", detected("one paragraph"))
 paragraphs = [paragraph("one", first[:1]), paragraph("two", second[:1])]
 write("onenote-online-several-paragraphs.one", section_saved_online([page("several", paragraphs, first + second)]))
 frequencies = section_saved_online([page_with("one", [detected("a file")])], with_change_frequencies=True)
+again = attached_file("attached again", detected("a file attached again"))
+between = attached_file("between", EICAR)
+order = [paragraph("one", again[:1]), paragraph("two", between[:1]), paragraph("three", again[:1])]
+write("onenote-online-file-attached-again-after-another.one", section_saved_online([page("order", order, again + between)]))
+once = [paragraph("one", again[:1]), paragraph("two", between[:1])]
+write("onenote-online-files-attached-once.one", section_saved_online([page("order", once, again + between)]))
+locked = page_with("one", [detected("a file beside a password")])
+locked.encryption_key = locked.metadata
+write("onenote-online-with-a-password.one", section_saved_online([locked]))
+missing = attached_file("missing", b"never written")
+missing[1].is_missing_its_file = True
+shown = attached_file("shown", detected("a file beside a missing one"))
+write(
+    "onenote-online-with-a-missing-file.one",
+    section_saved_online([page("one", [paragraph("one", missing[:1] + shown[:1])], missing + shown)]),
+)
+write("onenote-of-both-forms.one", section_of_both_forms([page_with("one", [detected("a file of the package")])], [notes(900, "a file")]))
 write("onenote-online-with-change-frequencies.one", frequencies)
 twice = [paragraph("one", first[:1]), paragraph("two", first[:1])]
 write("onenote-online-file-attached-twice.one", section_saved_online([page("repeated", twice, first)]))

@@ -14,6 +14,9 @@ destination, fixtures = sys.argv[1:]
 sys.dont_write_bytecode = True
 sys.path.insert(0, fixtures)
 from onenote_files import (
+    HELD_SET,
+    HELD_SETS,
+    HELD_VALUE,
     SECTION_FILE_TYPE,
     FileData,
     Identity,
@@ -21,10 +24,13 @@ from onenote_files import (
     blob_element,
     file_data_object,
     notes,
+    object_with_values,
     page,
     page_with,
     paragraph,
     picture,
+    pieces_of,
+    section_of_both_forms,
     section_on_a_disk,
     section_saved_online,
 )
@@ -79,7 +85,7 @@ write(
     "onenote-content-disk-files-after-one-that-does-not-fit.one",
     section_on_a_disk([does_not_fit, detected("a later file")], unnamed=[detected("a deleted file")]),
 )
-after_a_disk = section_on_a_disk([notes(900, "a file")], after=detected("what follows a section"))
+after_a_disk = section_on_a_disk([notes(900, "a file")], after=bytes(5) + detected("what follows a section"))
 write("onenote-content-disk-followed-by-other-bytes.one", after_a_disk)
 write(
     "onenote-content-disk-followed-by-a-zip.one",
@@ -117,8 +123,35 @@ write(
 )
 write(
     "onenote-content-online-followed-by-other-bytes.one",
-    section_saved_online([page_with("one", [notes(800, "a file")])], after=detected("what follows a package")),
+    section_saved_online([page_with("one", [notes(800, "a file")])], after=bytes(5) + detected("what follows a package")),
 )
+values = [
+    object_with_values("held", (HELD_VALUE, detected("a value"))),
+    object_with_values(
+        "nested",
+        (HELD_SETS, [[(HELD_VALUE, b"short")], [(HELD_VALUE, detected("a value in one of several sets"))]]),
+        (HELD_SET, [(HELD_SET, [(HELD_VALUE, detected("a value two sets deep"))])]),
+    ),
+    object_with_values("the shortest", (HELD_VALUE, detected("the shortest value", 40, 6))),
+    object_with_values("in another script", (HELD_VALUE, ("\u4e00\u4e8c\u4e09" * 30).encode("utf-16-le"))),
+]
+write("onenote-content-disk-values.one", section_on_a_disk([notes(900, "a file")], beside=values))
+write("onenote-content-online-values.one", section_saved_online([page("one", [], values)]))
+followed = attached_file("followed", notes(700, "a file"), after_properties=detected("what follows an object"))
+followed += attached_file("followed further on", notes(700, "a file"), after_properties=bytes(13) + detected("what follows zeros"))
+write("onenote-content-online-after-the-properties.one", section_saved_online([page("one", [paragraph("one", followed[:1])], followed)]))
+write(
+    "onenote-content-online-with-change-frequencies.one",
+    section_saved_online([page_with("one", [detected("a file beside frequencies")])], with_change_frequencies=True),
+)
+large = notes(3000, "the start of a large part") + detected("a large part", 1000, 900)
+write(
+    "onenote-content-online-in-pieces.one",
+    section_saved_online([page_with("one", [notes(800, "a file")])], more_elements=pieces_of("a large part", 950, large, 3000, len(large) - 3000)),
+)
+both = section_of_both_forms([page_with("one", [notes(800, "a file")])], [detected("a file of the other form")])
+write("onenote-content-of-both-forms.one", both)
+
 whole = section_saved_online([page_with("one", [detected("a file before the cut")])])
 write("onenote-content-online-cut-after-a-file.one", whole[:-900])
 
@@ -133,6 +166,20 @@ write(
     section_saved_online([page_with("one", [detected("a file")])], after=bytes(3000)),
 )
 write("onenote-content-none-in-a-section-with-text-only.one", section_saved_online([page_with("one", [])]))
+short_and_texts = [
+    object_with_values("too short", (HELD_VALUE, detected("a value", 40, 5)[:63])),
+    object_with_values("a text", (HELD_VALUE, notes(2000, "a text").decode().encode("utf-16-le"))),
+    object_with_values("the last of the scripts", (HELD_VALUE, ("\u20ff" * 100).encode("utf-16-le"))),
+]
+write("onenote-content-none-in-short-values-and-texts-on-a-disk.one", section_on_a_disk([notes(900, "a file")], beside=short_and_texts))
+write("onenote-content-none-in-short-values-and-texts-saved-online.one", section_saved_online([page("one", [], short_and_texts)]))
+locked = page_with("one", [detected("a file beside a password")])
+locked.encryption_key = locked.metadata
+write("onenote-content-none-beside-a-password-saved-online.one", section_saved_online([locked]))
+write("onenote-content-none-beside-a-password-on-a-disk.one", section_on_a_disk([detected("a file beside a password")], encrypted=True))
+missing = attached_file("missing", b"never written")
+missing[1].is_missing_its_file = True
+write("onenote-content-none-in-a-missing-file.one", section_saved_online([page("one", [paragraph("one", missing[:1])], missing)]))
 write("onenote-content-none-in-a-mark-and-text.one", SECTION_FILE_TYPE + notes(1500, "no section"))
 write("onenote-content-none-in-a-text.txt", notes(1500, "a text") + file_data_object(detected("a file in a text")))
 PYTHON

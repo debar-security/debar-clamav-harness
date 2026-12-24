@@ -12,6 +12,9 @@ from onenote_files import (
     EXPECTED_LENGTH_AT,
     FILE_DATA_FIELDS_BYTES,
     HEADER_BYTES,
+    HELD_SET,
+    HELD_SETS,
+    HELD_VALUE,
     SECTION_FILE_TYPE,
     FileData,
     Identity,
@@ -21,10 +24,13 @@ from onenote_files import (
     element,
     file_data_object,
     notes,
+    object_with_values,
     page,
     page_with,
     paragraph,
     picture,
+    pieces_of,
+    section_of_both_forms,
     section_on_a_disk,
     section_saved_online,
     simple,
@@ -99,8 +105,9 @@ class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
     def test_a_section_on_a_disk_cut_short_keeps_the_files_before_the_cut(self):
         whole = section_on_a_disk([FIRST, SECOND])
         cut_in_the_second = whole.index(SECOND) + 100
-        self.assert_credited(whole[:cut_in_the_second], [FIRST], ["damaged-file-data", "damaged-structure"])
-        self.assert_credited(whole[: whole.index(FIRST) - FILE_DATA_FIELDS_BYTES + 20], [], ["damaged-file-data", "damaged-structure"])
+        self.assert_credited(whole[:cut_in_the_second], [FIRST], ["damaged-file-data", "damaged-structure", "damaged-lists"])
+        cut_in_the_first = whole.index(FIRST) - FILE_DATA_FIELDS_BYTES + 20
+        self.assert_credited(whole[:cut_in_the_first], [], ["damaged-file-data", "damaged-structure", "damaged-lists"])
         self.assert_credited(whole[: HEADER_BYTES - 1], [], ["damaged-structure"])
 
     def test_every_file_of_a_package_is_credited_wherever_a_page_puts_it(self):
@@ -126,6 +133,60 @@ class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
             with self.subTest(length=length):
                 file = notes(length, "a length")
                 self.assert_credited(section_saved_online([page_with("one", [file])]), [file])
+
+    def in_both_forms(self, objects):
+        yield "on a disk", section_on_a_disk([FIRST], beside=objects)
+        yield "saved online", section_saved_online([page("one", [], [*attached_file("first", FIRST), *objects])])
+
+    def test_each_byte_value_of_an_object_is_credited_in_sets_below_it_too(self):
+        nested = object_with_values(
+            "nested",
+            (HELD_SETS, [[(HELD_VALUE, FIRST[:80])], [(HELD_VALUE, SECOND)]]),
+            (HELD_SETS, []),
+            (HELD_SET, [(HELD_SET, [(HELD_VALUE, THIRD)])]),
+        )
+        for form, section in self.in_both_forms([nested]):
+            with self.subTest(form=form):
+                self.assert_credited(section, [FIRST, FIRST[:80], SECOND, THIRD])
+
+    def test_a_short_value_and_a_text_are_not_credited(self):
+        for value, is_credited in (
+            (notes(63, "short"), False),
+            (notes(64, "short"), True),
+            (("\u20ff" * 40).encode("utf-16-le"), False),
+            (("\u20ff" * 40 + "\u2100").encode("utf-16-le"), True),
+            (("a" * 40).encode("utf-16-le") + b"a", True),
+        ):
+            for form, section in self.in_both_forms([object_with_values("one", (HELD_VALUE, value))]):
+                with self.subTest(form=form, value=value[-4:], length=len(value)):
+                    self.assert_credited(section, [FIRST, value] if is_credited else [FIRST])
+
+    def test_nothing_is_credited_of_properties_that_do_not_fit_and_the_other_objects_are(self):
+        misleading = object_with_values("misleading", (HELD_VALUE, SECOND))
+        whole = object_with_values("whole", (HELD_VALUE, THIRD))
+        for form, section in self.in_both_forms([misleading, whole]):
+            with self.subTest(form=form):
+                at = section.index(SECOND) - 4
+                section = section[:at] + (1 << 30).to_bytes(4, "little") + section[at + 4 :]
+                self.assert_credited(section, [FIRST, THIRD], ["damaged-properties"])
+
+    def test_what_follows_the_properties_of_an_object_is_credited_and_zeros_are_not(self):
+        for following, credited in ((SECOND, [SECOND]), (bytes(200), [])):
+            followed = attached_file("followed", FIRST, after_properties=following)
+            section = section_saved_online([page("one", [paragraph("one", followed[:1])], followed)])
+            with self.subTest(following=following[:4]):
+                self.assert_credited(section, [FIRST, *credited])
+
+    def test_each_piece_of_an_element_is_credited_by_itself(self):
+        pieces = pieces_of("a part", 950, SECOND, 500, len(SECOND) - 500)
+        section = section_saved_online([page_with("one", [FIRST])], more_elements=pieces)
+        self.assert_credited(section, [FIRST, SECOND[:500], SECOND[500:]])
+
+    def test_a_section_that_reads_as_both_forms_is_credited_with_the_files_of_both(self):
+        section = section_of_both_forms([page_with("one", [FIRST])], [SECOND])
+        credited = Extraction(section).credited
+        self.assertIn(FIRST, credited)
+        self.assertIn(SECOND, credited)
 
     def test_what_follows_a_package_is_credited_and_zeros_are_not(self):
         pages = [page_with("one", [FIRST])]
