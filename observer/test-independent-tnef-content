@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 import binascii
+import os
 import pathlib
 import struct
 import subprocess
@@ -26,6 +27,7 @@ from tnef_files import (
     STORED,
     SUBJECT,
     TEXT,
+    TITLE,
     attachment_properties,
     attribute,
     checksum_of,
@@ -51,6 +53,8 @@ LARGEST_PART = 1 << 20
 OPENED = 0
 NOT_A_TNEF_FILE = 3
 STOPPED_BY_A_LIMIT = 4
+MOST_PARTS = 100000
+MOST_KIB_FOR_A_SMALL_FILE = 128 << 10
 ONE, TWO, THREE = (message_text(400, f"file {number}") for number in (1, 2, 3))
 SUBJECT_TEXT = b"About the files\x00"
 TIME, SMALL_NUMBER = 0x0040, 0x0002
@@ -289,6 +293,42 @@ class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
         self.assertEqual(Extraction(file, largest=len(file) - 1).status, STOPPED_BY_A_LIMIT)
         growing = tnef_file(message_properties(self.rich(packed_rich_text(b"a" * 9000))))
         self.assertEqual(Extraction(growing, largest=len(growing)).status, STOPPED_BY_A_LIMIT)
+
+    def test_a_part_and_all_parts_together_are_bounded_each_by_itself(self):
+        text = self.rich(packed_rich_text(b"a" * 9000))
+        for texts, largest, status in ((1, 9000, OPENED), (1, 8999, STOPPED_BY_A_LIMIT), (2, 9000, OPENED), (3, 9000, STOPPED_BY_A_LIMIT)):
+            with self.subTest(texts=texts, largest=largest):
+                self.assertEqual(Extraction(tnef_file(message_properties(*[text] * texts)), largest).status, status)
+
+    def test_the_parts_of_a_file_are_counted(self):
+        for parts, status in ((MOST_PARTS, OPENED), (MOST_PARTS + 1, STOPPED_BY_A_LIMIT)):
+            with self.subTest(parts=parts):
+                file = tnef_file(of_the_message(SUBJECT, b"x") * parts)
+                self.assertEqual(Extraction(file, largest=len(file)).status, status)
+
+    def test_a_long_damaged_property_is_not_held_once_for_each_of_its_values(self):
+        values = 20000
+        damaged = struct.pack("<HHI", BINARY | SEVERAL_VALUES, 0x6FF0, values + 5) + bytes(4 * values) + b"\xff" * 4
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "file")
+            source.write_bytes(tnef_file(message_properties(damaged)))
+            found = pathlib.Path(scratch, "found")
+            found.mkdir()
+            run = subprocess.Popen([sys.executable, "-I", EXTRACTOR, source, found, str(LARGEST_PART)])
+            _, status, used = os.wait4(run.pid, 0)
+            run.returncode = os.waitstatus_to_exitcode(status)
+        self.assertEqual(run.returncode, STOPPED_BY_A_LIMIT)
+        self.assertLess(used.ru_maxrss, MOST_KIB_FOR_A_SMALL_FILE)
+
+    def test_only_the_data_of_attached_files_is_joined(self):
+        title = b"a title\x00"
+        self.assert_credited(
+            tnef_file(of_an_attachment(DATA, ONE), of_an_attachment(TITLE, title), of_an_attachment(DATA, TWO)),
+            [ONE, title, TWO, ONE + TWO],
+        )
+        self.assert_credited(
+            tnef_file(of_an_attachment(DATA, ONE), of_the_message(DATA, THREE), of_an_attachment(DATA, TWO)), [ONE, THREE, TWO]
+        )
 
     def test_hostile_files_are_read_in_time_that_grows_with_their_length(self):
         empty_attributes = of_the_message(SUBJECT, b"") * 90000

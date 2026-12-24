@@ -2562,3 +2562,14 @@ fn an_ole2_stream_the_reference_reaches_elsewhere_in_the_input_is_never_one_it_l
         Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
     ));
 }
+
+#[test]
+fn every_extractor_is_read_where_the_image_writes_what_it_finds() {
+    let written: BTreeSet<&str> = include_str!("../../observer/independent-extract")
+        .split(|character: char| !character.is_ascii_alphanumeric() && character != '-')
+        .collect();
+
+    for extractor in Extractor::ALL {
+        assert!(written.contains(extractor.name()), "{extractor:?}");
+    }
+}

@@ -124,11 +124,11 @@ class Properties:
         self.take(length)
         return b""
 
-    def what_is_left(self):
-        return [self.value[self.at :]]
+    def starts_that_could_not_be_read(self):
+        return dict.fromkeys([*self.fields_read_from, self.at])
 
-    def what_could_not_be_read(self):
-        return [self.value[start:] for start in dict.fromkeys([*self.fields_read_from, self.at])]
+    def starts_of_a_rest(self, starts):
+        return [start for start in starts if start < len(self.value)]
 
 
 class Contents:
@@ -204,12 +204,14 @@ class Contents:
         try:
             for value, (kind, is_rich_text) in read(properties):
                 yield from self.contents_of(value, kind, is_rich_text)
-            left = properties.what_is_left()
+            starts = [properties.at]
         except NotAsDefined:
-            left = properties.what_could_not_be_read()
-        if any(left):
+            starts = properties.starts_that_could_not_be_read()
+        starts = properties.starts_of_a_rest(starts)
+        if starts:
             self.not_sure_of.append("damaged-properties")
-        for rest in left:
+        for start in starts:
+            rest = properties.value[start:]
             yield rest
             if rest.startswith(INTERFACES):
                 yield rest[INTERFACE_BYTES:]
