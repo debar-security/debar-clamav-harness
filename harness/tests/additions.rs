@@ -2083,6 +2083,24 @@ fn the_committed_additions_admit_a_part_of_an_xml_document_or_a_xar_archive() {
 }
 
 #[test]
+fn the_committed_additions_admit_what_a_part_of_an_xml_document_or_a_xar_archive_holds() {
+    for container in CONTAINERS_OF_XML_AND_XAR_PARTS {
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions-xml-and-xar.jsonl")],
+                &[(&[7], Extractor::XmlAndXarParts), (&[7, 8], Extractor::Zip),],
+                vec![
+                    only_in_debar_at(&[7], "CL_TYPE_ZIP", container),
+                    only_in_debar_at(&[7, 8], "CL_TYPE_TEXT_ASCII", "CL_TYPE_ZIP"),
+                    detected_at(&[7, 8]),
+                ],
+            ),
+            []
+        );
+    }
+}
+
+#[test]
 fn a_detection_in_a_part_of_a_document_fails_while_only_another_extractor_found_the_part() {
     assert_eq!(
         judged(

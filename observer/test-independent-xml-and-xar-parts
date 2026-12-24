@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+import base64
 import pathlib
 import struct
 import subprocess
@@ -20,6 +21,7 @@ from xml_and_xar_documents import (
     lines,
     office_document,
     packed,
+    raw_deflate,
     table,
     xar,
     xar_of_members,
@@ -31,6 +33,27 @@ STOPPED_BY_A_LIMIT = 4
 FIRST = filler(700, "first")
 SECOND = filler(900, "second")
 THIRD = filler(1100, "third")
+PDF_SPACE = "http://ns.adobe.com/xdp/pdf/"
+TEMPLATE_SPACE = "http://www.xfa.org/schema/xfa-template/3.0/"
+
+
+def coded(content):
+    return base64.b64encode(content).decode()
+
+
+def word(inner):
+    return office_document(WORD).replace(b"</w:wordDocument>", inner.encode() + b"</w:wordDocument>")
+
+
+def package(inner):
+    return xdp([]).replace(b"</xdp:xdp>", inner.encode() + b"</xdp:xdp>")
+
+
+def entry(offset, length, size, style="application/octet-stream", name="data"):
+    return (
+        f"<{name}><offset>{offset}</offset><length>{length}</length><size>{size}</size>"
+        f'<encoding style="{style}"/></{name}>'
+    )
 
 
 class Extraction:
@@ -99,6 +122,119 @@ class IndependentXmlAndXarParts(unittest.TestCase):
         self.assert_credited(xar(described, stored[:20]), described, refused=["2\tdamaged-compression"])
         cut = struct.pack(">IHHQQI", 0x78617221, 28, 1, 9, 100, 1) + zlib.compress(described)[:9]
         self.assert_credited(cut, refused=["0\tdamaged-structure"])
+
+    def test_only_the_elements_and_attributes_of_the_format_are_credited(self):
+        for inner in (
+            f'<x:binData xmlns:x="u">{coded(FIRST)}</x:binData>',
+            f"<w:other>{coded(FIRST)}</w:other>",
+            f'<w:p gfxdata="{coded(FIRST)}"/>',
+            f'<w:p xmlns:o="urn:schemas-microsoft-com:office:office" o:other="{coded(FIRST)}"/>',
+        ):
+            with self.subTest(inner=inner[:40]):
+                self.assert_credited(word(inner))
+        for name, space, attributes in (
+            ("chunk", "u", ""),
+            ("image", "u", ""),
+            ("image", PDF_SPACE, ""),
+            ("chunk", TEMPLATE_SPACE, ""),
+            ("other", PDF_SPACE, ""),
+            ("other", TEMPLATE_SPACE, ""),
+            ("image", TEMPLATE_SPACE, 'transferEncoding="none"'),
+            ("image", TEMPLATE_SPACE, 'transferEncoding="package"'),
+        ):
+            with self.subTest(name=name, space=space, attributes=attributes):
+                self.assert_credited(package(f'<{name} xmlns="{space}" {attributes}>{coded(FIRST)}</{name}>'))
+        said = f'<image xmlns="{TEMPLATE_SPACE}" transferEncoding="base64">{coded(FIRST)}</image>'
+        self.assert_credited(package(said), FIRST)
+
+    def test_a_value_that_holds_elements_is_not_credited(self):
+        half = len(coded(FIRST)) // 8 * 4
+        value = f"{coded(FIRST)[:half]}<w:x/>{coded(FIRST)[half:]}"
+        self.assert_credited(word(f"<w:binData>{value}</w:binData>"), refused=["1\tholds-elements"])
+
+    def test_characters_beside_base64_are_refused_where_they_would_be_dropped(self):
+        for character in "!-_.":
+            with self.subTest(character=character):
+                value = coded(FIRST)[:8] + character + coded(FIRST)[8:]
+                self.assert_credited(word(f"<w:binData>{value}</w:binData>"), refused=["1\tdamaged-base64"])
+
+    def test_the_settings_of_hwpml_binary_data_are_followed(self):
+        plain = hwpml(FIRST)
+        deflated = raw_deflate(FIRST)
+        self.assert_credited(plain.replace(b'"Base64"', b'"Other"'))
+        self.assert_credited(plain.replace(b"BINDATA ", b"OTHER ").replace(b"/BINDATA>", b"/OTHER>"))
+        self.assert_credited(plain.replace(b'"true"', b'"false"'), deflated)
+        for unclear in b'Compress="yes"', b"":
+            with self.subTest(unclear=unclear):
+                document = plain.replace(b'Compress="true"', unclear)
+                self.assert_credited(document, refused=["1\tunclear-compression"])
+
+    def test_bytes_after_the_end_of_a_stream_refuse_the_part(self):
+        longer = hwpml(FIRST).replace(lines(raw_deflate(FIRST)), lines(raw_deflate(FIRST) + b"more"))
+        self.assert_credited(longer, refused=["1\tdamaged-compression"])
+        for how in "gzip", "lzma":
+            with self.subTest(how=how):
+                stored = packed(SECOND, how) + b"more"
+                described = table(file("longer", data(0, stored, SECOND, how)))
+                self.assert_credited(xar(described, stored), described, refused=["2\tdamaged-compression"])
+
+    def test_a_size_that_contradicts_the_content_refuses_the_file(self):
+        for how in None, "gzip", "lzma":
+            with self.subTest(how=how):
+                stored = packed(SECOND, how)
+                described = table(file("other", data(0, stored, SECOND + b"x", how)))
+                self.assert_credited(xar(described, stored), described, refused=["2\tcontradicting-size"])
+
+    def test_only_files_of_the_table_of_an_archive_are_described(self):
+        whole = entry(9, 9, 9)
+        inside = f"<other>{whole}</other>" + entry(9, 9, 9, name="other")
+        described = table(whole + file("a", inside))
+        self.assert_credited(xar(described, FIRST), described, FIRST)
+        for name in "data", "ea":
+            with self.subTest(name=name):
+                described = table(file("a", entry(9, 9, 9, name=name)))
+                self.assert_credited(xar(described, FIRST), described, FIRST[:9], FIRST[9:18], FIRST[18:])
+        other = b"<foo><toc>" + file("a", whole).encode() + b"</toc></foo>"
+        self.assert_credited(xar(other, FIRST), refused=["0\tdamaged-structure"])
+
+    def test_places_that_are_no_numbers_or_outside_of_the_heap_describe_nothing(self):
+        for offset, length in ((1, len(FIRST)), (-1, 9), ("9" * 5000, 9), ("\u0661", 9), (0, "nine"), (300, 0)):
+            with self.subTest(offset=str(offset)[:9], length=length):
+                described = f'<?xml version="1.0"?><xar><toc>{file("a", entry(offset, length, length))}</toc></xar>'.encode()
+                self.assert_credited(xar(described, FIRST), described, FIRST)
+
+    def test_bytes_that_only_begin_like_a_stream_are_credited_as_they_lie(self):
+        self.assert_credited(xar(table(""), b"xylophone"), table(""), b"xylophone")
+
+    def test_more_memory_than_the_bound_stops_the_extractor(self):
+        stored = b"\x5d" + b"\xff" * 12 + bytes(64)
+        described = table(file("a", entry(0, len(stored), 9, "application/x-lzma")))
+        self.assertEqual(Extraction(xar(described, stored)).status, STOPPED_BY_A_LIMIT)
+
+    def test_only_the_bytes_between_files_are_credited_as_not_described(self):
+        heap = FIRST[:400]
+        described = table(
+            file("a", entry(100, 100, 100)) + file("b", entry(120, 10, 10)) + file("c", entry(250, 50, 50))
+        )
+        self.assert_credited(
+            xar(described, heap), described, heap[100:200], heap[120:130], heap[250:300],
+            heap[:100], heap[200:250], heap[300:],
+        )
+
+    def test_a_table_that_declares_a_type_is_credited_with_nothing(self):
+        for encoding in "utf-8", "utf-16":
+            with self.subTest(encoding=encoding):
+                described = (
+                    f'<?xml version="1.0" encoding="{encoding}"?><!DOCTYPE xar [<!ENTITY l "4">]>'
+                    f'<xar><toc>{file("a", entry(0, "&l;", 4))}</toc></xar>'
+                ).encode(encoding)
+                self.assert_credited(xar(described, FIRST), refused=["0\tdamaged-structure"])
+
+    def test_more_elements_or_parts_than_the_bound_stop_the_extractor(self):
+        self.assertEqual(Extraction(xar(table("<a/>" * 2000001), b"")).status, STOPPED_BY_A_LIMIT)
+        many = table(file("a", entry(0, 1, 1) * 100001))
+        self.assertEqual(Extraction(xar(many, b"x")).status, STOPPED_BY_A_LIMIT)
+        self.assertEqual(Extraction(xar(table(file("a", entry(0, 900, 900) * 100)), SECOND), largest=50000).status, STOPPED_BY_A_LIMIT)
 
     def test_another_file_is_no_such_document(self):
         for content in (b"", b"words", b'<?xml version="1.0"?><html>' + lines(FIRST) + b"</html>", b"<a"):

@@ -4,6 +4,7 @@ import binascii
 import bz2
 import lzma
 import os
+import resource
 import struct
 import sys
 import xml.etree.ElementTree
@@ -12,16 +13,22 @@ import zlib
 NOT_SUCH_A_DOCUMENT = 3
 STOPPED_BY_A_LIMIT = 4
 MOST_PARTS = 100000
+MOST_ELEMENTS = 2000000
+MOST_MEMORY = 4 << 30
+MOST_DIGITS = 19
 XAR_MARK = b"xar!"
 XAR_HEADER = struct.Struct(">4sHHQQI")
 BYTE_ORDER_MARK = b"\xef\xbb\xbf"
 DECLARATION = b"<?xml"
-DOCUMENT_TYPE = b"<!DOCTYPE"
-WORD_ROOT = "{http://schemas.microsoft.com/office/word/2003/wordml}wordDocument"
-EXCEL_ROOT = "{urn:schemas-microsoft-com:office:spreadsheet}Workbook"
+WORD_SPACE = "{http://schemas.microsoft.com/office/word/2003/wordml}"
+EXCEL_SPACE = "{urn:schemas-microsoft-com:office:spreadsheet}"
+DRAWING = "{urn:schemas-microsoft-com:office:office}gfxdata"
+PDF_CHUNK = "{http://ns.adobe.com/xdp/pdf/}chunk"
+TEMPLATE_SPACES = "{http://www.xfa.org/schema/xfa-template/"
 HWPML_ROOT = "HWPML"
 XDP_ROOT = "{http://ns.adobe.com/xdp/}xdp"
 ROOT_MARKS = (b"wordDocument", b"Workbook", b"<HWPML", b"<xdp:xdp")
+PLAIN_STYLE = "application/octet-stream"
 GZIP_STYLE = "application/x-gzip"
 LZMA_STYLE = "application/x-lzma"
 GZIP_MARK, BZIP2_MARK, XZ_MARK = b"\x1f\x8b", b"BZh", b"\xfd7zXZ\x00"
@@ -39,17 +46,32 @@ class TooLarge(Exception):
     pass
 
 
-def local_name(name):
-    return name.rpartition("}")[2]
+class BoundedTree(xml.etree.ElementTree.TreeBuilder):
+    elements = 0
+
+    def start(self, name, attributes):
+        self.elements += 1
+        if self.elements > MOST_ELEMENTS:
+            raise TooLarge
+        return super().start(name, attributes)
+
+    def doctype(self, name, public, system):
+        raise NotSureOfTheDocument
 
 
 def parsed(content):
-    if DOCUMENT_TYPE in content:
-        raise NotSureOfTheDocument
+    parser = xml.etree.ElementTree.XMLParser(target=BoundedTree())
     try:
-        return xml.etree.ElementTree.fromstring(content)
+        parser.feed(content)
+        return parser.close()
     except (xml.etree.ElementTree.ParseError, LookupError, ValueError) as error:
         raise NotSureOfTheDocument from error
+
+
+def text_alone(element):
+    if len(element):
+        raise NotSureOfThePart("holds-elements")
+    return element.text
 
 
 def decoded(text):
@@ -66,41 +88,48 @@ def unpacked(decompressor, stored, largest):
         raise NotSureOfThePart("damaged-compression") from error
     if len(content) > largest:
         raise TooLarge
-    if not decompressor.eof:
+    if not decompressor.eof or decompressor.unused_data:
         raise NotSureOfThePart("damaged-compression")
     return content
 
 
-def binary_data_and_drawings(root, largest):
-    for element in root.iter():
-        if local_name(element.tag).lower() == "bindata":
-            yield lambda element=element: decoded(element.text)
-        for name, value in element.attrib.items():
-            if local_name(name) == "gfxdata":
-                yield lambda value=value: decoded(value)
+def binary_data_and_drawings(space):
+    def of(root, largest):
+        for element in root.iter():
+            if element.tag.lower() == f"{space}binData".lower():
+                yield lambda element=element: decoded(text_alone(element))
+            drawing = element.get(DRAWING)
+            if drawing is not None:
+                yield lambda drawing=drawing: decoded(drawing)
+
+    return of
 
 
 def hwpml_binary_data(root, largest):
     def of(element):
-        content = decoded(element.text)
-        if element.get("Compress") == "true":
+        content = decoded(text_alone(element))
+        compressed = element.get("Compress")
+        if compressed == "true":
             return unpacked(zlib.decompressobj(-zlib.MAX_WBITS), content, largest)
-        return content
+        if compressed == "false":
+            return content
+        raise NotSureOfThePart("unclear-compression")
 
-    for element in root.iter():
-        if element.tag == "BINDATA" and element.get("Encoding") == "Base64":
+    for element in root.iter("BINDATA"):
+        if element.get("Encoding") == "Base64":
             yield lambda element=element: of(element)
 
 
 def chunks_and_pictures(root, largest):
     for element in root.iter():
-        if local_name(element.tag) in ("chunk", "image"):
-            yield lambda element=element: decoded(element.text)
+        is_a_picture = element.tag.startswith(TEMPLATE_SPACES) and element.tag.endswith("}image")
+        if element.tag == PDF_CHUNK or (is_a_picture and element.get("transferEncoding", "base64") == "base64"):
+            yield lambda element=element: decoded(text_alone(element))
 
 
 PARTS_OF_A_ROOT = {
-    WORD_ROOT: binary_data_and_drawings,
-    EXCEL_ROOT: binary_data_and_drawings,
+    f"{WORD_SPACE}wordDocument": binary_data_and_drawings(WORD_SPACE),
+    f"{EXCEL_SPACE}Workbook": binary_data_and_drawings(EXCEL_SPACE),
     HWPML_ROOT: hwpml_binary_data,
     XDP_ROOT: chunks_and_pictures,
 }
@@ -117,26 +146,39 @@ def xml_parts(content, largest):
     return parts and parts(root, largest)
 
 
-def stored_members(table, heap, largest):
-    for element in table.iter():
-        if element.tag not in ("data", "ea"):
-            continue
-        fields = [element.findtext(name, "").strip() for name in ("offset", "length", "size")]
-        if not all(field.isascii() and field.isdecimal() for field in fields):
-            continue
-        offset, length, _ = map(int, fields)
-        if offset + length > len(heap):
-            continue
-        encoding = element.find("encoding")
-        yield offset, length, "" if encoding is None else encoding.get("style", "")
+def number(field):
+    return int(field) if field.isascii() and field.isdecimal() and len(field) <= MOST_DIGITS else None
 
 
-def member(stored, style, largest):
+def stored_members(table, heap_length):
+    if table.tag != "xar":
+        raise NotSureOfTheDocument
+    for file in (file for contents in table.findall("toc") for file in contents.iter("file")):
+        for element in file:
+            if element.tag not in ("data", "ea"):
+                continue
+            fields = [number(element.findtext(name, "").strip()) for name in ("offset", "length", "size")]
+            if None in fields:
+                continue
+            offset, length, size = fields
+            if length == 0 or offset + length > heap_length:
+                continue
+            encoding = element.find("encoding")
+            yield offset, length, size, PLAIN_STYLE if encoding is None else encoding.get("style", "")
+
+
+def member(stored, size, style, largest):
     if style == GZIP_STYLE:
-        return unpacked(zlib.decompressobj(), stored, largest)
-    if style == LZMA_STYLE:
-        return unpacked(lzma.LZMADecompressor(lzma.FORMAT_ALONE), stored, largest)
-    return stored
+        content = unpacked(zlib.decompressobj(), stored, largest)
+    elif style == LZMA_STYLE:
+        content = unpacked(lzma.LZMADecompressor(lzma.FORMAT_ALONE), stored, largest)
+    elif style == PLAIN_STYLE:
+        content = stored
+    else:
+        return stored
+    if len(content) != size:
+        raise NotSureOfThePart("contradicting-size")
+    return content
 
 
 def decompressor_of(stored):
@@ -153,7 +195,7 @@ def decompressor_of(stored):
 
 def between_the_members(members, heap_length):
     end = 0
-    for offset, length in sorted((offset, length) for offset, length, _ in members):
+    for offset, length in sorted((offset, length) for offset, length, *_ in members):
         if offset > end:
             yield end, offset
         end = max(end, offset + length)
@@ -171,12 +213,14 @@ def xar_parts(content, largest):
     except (struct.error, NotSureOfThePart) as error:
         raise NotSureOfTheDocument from error
     heap = content[heap_at:]
-    members = list(stored_members(parsed(plain), heap, largest))
+    members = list(stored_members(parsed(plain), len(heap)))
 
     def parts():
         yield lambda: plain
-        for offset, length, style in members:
-            yield lambda offset=offset, length=length, style=style: member(heap[offset : offset + length], style, largest)
+        for offset, length, size, style in members:
+            yield lambda offset=offset, length=length, size=size, style=style: member(
+                heap[offset : offset + length], size, style, largest
+            )
         for start, end in between_the_members(members, len(heap)):
             unlisted = heap[start:end]
             yield lambda unlisted=unlisted: unlisted
@@ -196,6 +240,7 @@ def parts_of(content, largest):
 
 
 def main():
+    resource.setrlimit(resource.RLIMIT_AS, (MOST_MEMORY, MOST_MEMORY))
     source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
     with open(source, "rb") as file:
         head = file.read(64).removeprefix(BYTE_ORDER_MARK).lstrip()
