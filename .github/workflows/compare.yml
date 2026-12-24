@@ -175,51 +175,16 @@ jobs:
         run: sh -c "$BUILD_COMMAND"
         env:
           BUILD_COMMAND: ${{ inputs.build-command }}
-      - name: Build the fixtures
-        if: inputs.inputs-directory == '' && inputs.built-target == ''
-        run: |
-          for set in $FIXTURE_SETS; do
-            case "$set" in
-              basic) harness/fixtures/build fixtures ;;
-              scan-core | containers | cpio | ole2 | ole2-parts | help-files | help-file-parts | szdd | szdd-content | onenote | onenote-content | rar | rar-carriers | packed-executables | own-types | mail-links) "harness/fixtures/build-$set" fixtures ;;
-              *) echo "unknown fixture set $set" >&2; exit 2 ;;
-            esac
-          done
-        env:
-          FIXTURE_SETS: ${{ inputs.fixture-sets }}
-      - name: Build inputs from the signatures
-        if: inputs.built-target != ''
-        run: harness/builder/build-inputs.sh built
-        env:
-          EXTENDED_SAMPLE: ${{ inputs.extended-sample }}
-          LOGICAL_SAMPLE: ${{ inputs.logical-sample }}
-          SAMPLE_TARGET: ${{ inputs.built-target }}
-          BOUNDARY_SAMPLE: ${{ inputs.boundary-sample }}
       - name: Compare Debar with the reference scanner
-        run: |
-          if [ -n "$BUILT_TARGET" ]; then
-            set -- --input built/sample/inputs --manifest built/sample/manifest.tsv
-          else
-            set -- --input "${INPUTS_DIRECTORY:-fixtures}"
-          fi
-          if [ -n "$ADDITIONS" ]; then
-            set -- "$@" --additions "harness/$ADDITIONS"
-          fi
-          if [ -n "$DATABASES" ]; then
-            set -- "$@" --databases "harness/$DATABASES"
-          fi
-          for expectations in $EXPECTATIONS; do
-            set -- "$@" --expectations "harness/$expectations"
-          done
-          harness/run-harness run "$@" \
-            --debar-command "$DEBAR_COMMAND" \
-            --known-differences "harness/$KNOWN_DIFFERENCES" \
-            --matching "$MATCHING" \
-            --scan-options "$SCAN_OPTIONS" \
-            --work-directory "$GITHUB_WORKSPACE/harness-work"
+        run: harness/comparison-job
         env:
+          COMPARISON_DIRECTORY: comparison
           INPUTS_DIRECTORY: ${{ inputs.inputs-directory }}
           BUILT_TARGET: ${{ inputs.built-target }}
+          EXTENDED_SAMPLE: ${{ inputs.extended-sample }}
+          LOGICAL_SAMPLE: ${{ inputs.logical-sample }}
+          BOUNDARY_SAMPLE: ${{ inputs.boundary-sample }}
+          FIXTURE_SETS: ${{ inputs.fixture-sets }}
           KNOWN_DIFFERENCES: ${{ inputs.known-differences }}
           ADDITIONS: ${{ inputs.additions }}
           DATABASES: ${{ inputs.databases }}
