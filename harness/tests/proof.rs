@@ -2458,3 +2458,35 @@ fn an_ole2_stream_the_reference_reaches_elsewhere_in_the_input_is_never_one_it_l
         Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
     ));
 }
+
+const XML_DOCUMENT: &[u8] = b"an XML document with a drawing the reference leaves out";
+const DRAWING_OF_THE_DOCUMENT: &[u8] = b"a part only the XML and XAR extractor finds";
+
+#[test]
+fn a_part_of_a_document_the_reference_leaves_out_is_proved_by_its_extractor_and_a_scan_alone() {
+    let scratch = Scratch::new("xml-and-xar-part");
+    let request = scratch.request(XML_DOCUMENT, &[DRAWING_OF_THE_DOCUMENT], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            XML_DOCUMENT,
+            sees(Verdict::NothingFound, &[(XML_DOCUMENT, None, &[])]),
+        )
+        .scanning(
+            DRAWING_OF_THE_DOCUMENT,
+            sees(
+                Verdict::StrongIndicator,
+                &[(DRAWING_OF_THE_DOCUMENT, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(
+            Extractor::XmlAndXarParts,
+            XML_DOCUMENT,
+            &[DRAWING_OF_THE_DOCUMENT],
+        );
+
+    scratch.export(DRAWING_OF_THE_DOCUMENT);
+
+    let proof = proof_of(&scratch, &request, &reference);
+
+    assert!(matches!(proof, Proof::Confirmed { .. }), "{proof:?}");
+}

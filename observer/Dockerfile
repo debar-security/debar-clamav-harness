@@ -35,10 +35,10 @@ RUN apt-get update \
     && apt-get install --yes --no-install-recommends "7zip=${SEVEN_ZIP_VERSION}" "qpdf=${QPDF_VERSION}" "python3=${PYTHON_VERSION}" "python3-olefile=${OLEFILE_VERSION}" \
     && rm -rf /var/lib/apt/lists/*
 LABEL org.opencontainers.image.source="https://github.com/debar-security/debar-clamav-harness" \
-      org.opencontainers.image.description="Records what libclamav 1.5.4 reaches and detects, object by object, with the official databases of the pinned clamav/clamav-debian image, and extracts objects independently with 7-Zip, qpdf, Python's email package and olefile" \
+      org.opencontainers.image.description="Records what libclamav 1.5.4 reaches and detects, object by object, with the official databases of the pinned clamav/clamav-debian image, and extracts objects independently with 7-Zip, qpdf, Python's email package, its XML parser and decompressors, and olefile" \
       org.opencontainers.image.licenses="GPL-2.0-only"
 COPY --from=observer /build/clamav-observer /usr/local/bin/clamav-observer
-COPY independent-extract independent-mail-parts independent-ole2-parts context-bound-signatures /usr/local/bin/
+COPY independent-extract independent-mail-parts independent-ole2-parts independent-xml-and-xar-parts context-bound-signatures /usr/local/bin/
 COPY reviewed-bytecode-names /usr/local/share/clamav-observer/
 USER clamav
 ENTRYPOINT ["/usr/local/bin/clamav-observer"]

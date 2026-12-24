@@ -1,0 +1,238 @@
+#!/usr/bin/python3 -I
+import base64
+import binascii
+import bz2
+import lzma
+import os
+import struct
+import sys
+import xml.etree.ElementTree
+import zlib
+
+NOT_SUCH_A_DOCUMENT = 3
+STOPPED_BY_A_LIMIT = 4
+MOST_PARTS = 100000
+XAR_MARK = b"xar!"
+XAR_HEADER = struct.Struct(">4sHHQQI")
+BYTE_ORDER_MARK = b"\xef\xbb\xbf"
+DECLARATION = b"<?xml"
+DOCUMENT_TYPE = b"<!DOCTYPE"
+WORD_ROOT = "{http://schemas.microsoft.com/office/word/2003/wordml}wordDocument"
+EXCEL_ROOT = "{urn:schemas-microsoft-com:office:spreadsheet}Workbook"
+HWPML_ROOT = "HWPML"
+XDP_ROOT = "{http://ns.adobe.com/xdp/}xdp"
+ROOT_MARKS = (b"wordDocument", b"Workbook", b"<HWPML", b"<xdp:xdp")
+GZIP_STYLE = "application/x-gzip"
+LZMA_STYLE = "application/x-lzma"
+GZIP_MARK, BZIP2_MARK, XZ_MARK = b"\x1f\x8b", b"BZh", b"\xfd7zXZ\x00"
+
+
+class NotSureOfThePart(Exception):
+    pass
+
+
+class NotSureOfTheDocument(Exception):
+    pass
+
+
+class TooLarge(Exception):
+    pass
+
+
+def local_name(name):
+    return name.rpartition("}")[2]
+
+
+def parsed(content):
+    if DOCUMENT_TYPE in content:
+        raise NotSureOfTheDocument
+    try:
+        return xml.etree.ElementTree.fromstring(content)
+    except (xml.etree.ElementTree.ParseError, LookupError, ValueError) as error:
+        raise NotSureOfTheDocument from error
+
+
+def decoded(text):
+    try:
+        return base64.b64decode("".join((text or "").split()), validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise NotSureOfThePart("damaged-base64") from error
+
+
+def unpacked(decompressor, stored, largest):
+    try:
+        content = decompressor.decompress(stored, largest + 1)
+    except (zlib.error, lzma.LZMAError, OSError) as error:
+        raise NotSureOfThePart("damaged-compression") from error
+    if len(content) > largest:
+        raise TooLarge
+    if not decompressor.eof:
+        raise NotSureOfThePart("damaged-compression")
+    return content
+
+
+def binary_data_and_drawings(root, largest):
+    for element in root.iter():
+        if local_name(element.tag).lower() == "bindata":
+            yield lambda element=element: decoded(element.text)
+        for name, value in element.attrib.items():
+            if local_name(name) == "gfxdata":
+                yield lambda value=value: decoded(value)
+
+
+def hwpml_binary_data(root, largest):
+    def of(element):
+        content = decoded(element.text)
+        if element.get("Compress") == "true":
+            return unpacked(zlib.decompressobj(-zlib.MAX_WBITS), content, largest)
+        return content
+
+    for element in root.iter():
+        if element.tag == "BINDATA" and element.get("Encoding") == "Base64":
+            yield lambda element=element: of(element)
+
+
+def chunks_and_pictures(root, largest):
+    for element in root.iter():
+        if local_name(element.tag) in ("chunk", "image"):
+            yield lambda element=element: decoded(element.text)
+
+
+PARTS_OF_A_ROOT = {
+    WORD_ROOT: binary_data_and_drawings,
+    EXCEL_ROOT: binary_data_and_drawings,
+    HWPML_ROOT: hwpml_binary_data,
+    XDP_ROOT: chunks_and_pictures,
+}
+
+
+def xml_parts(content, largest):
+    try:
+        root = parsed(content)
+    except NotSureOfTheDocument:
+        if not any(mark in content for mark in ROOT_MARKS):
+            return None
+        raise
+    parts = PARTS_OF_A_ROOT.get(root.tag)
+    return parts and parts(root, largest)
+
+
+def stored_members(table, heap, largest):
+    for element in table.iter():
+        if element.tag not in ("data", "ea"):
+            continue
+        fields = [element.findtext(name, "").strip() for name in ("offset", "length", "size")]
+        if not all(field.isascii() and field.isdecimal() for field in fields):
+            continue
+        offset, length, _ = map(int, fields)
+        if offset + length > len(heap):
+            continue
+        encoding = element.find("encoding")
+        yield offset, length, "" if encoding is None else encoding.get("style", "")
+
+
+def member(stored, style, largest):
+    if style == GZIP_STYLE:
+        return unpacked(zlib.decompressobj(), stored, largest)
+    if style == LZMA_STYLE:
+        return unpacked(lzma.LZMADecompressor(lzma.FORMAT_ALONE), stored, largest)
+    return stored
+
+
+def decompressor_of(stored):
+    if stored.startswith(GZIP_MARK):
+        return zlib.decompressobj(16 + zlib.MAX_WBITS)
+    if stored.startswith(BZIP2_MARK):
+        return bz2.BZ2Decompressor()
+    if stored.startswith(XZ_MARK):
+        return lzma.LZMADecompressor(lzma.FORMAT_XZ)
+    if len(stored) > 2 and stored[0] == 0x78 and int.from_bytes(stored[:2]) % 31 == 0:
+        return zlib.decompressobj()
+    return None
+
+
+def between_the_members(members, heap_length):
+    end = 0
+    for offset, length in sorted((offset, length) for offset, length, _ in members):
+        if offset > end:
+            yield end, offset
+        end = max(end, offset + length)
+    if end < heap_length:
+        yield end, heap_length
+
+
+def xar_parts(content, largest):
+    try:
+        _, header_length, _, packed_length, _, _ = XAR_HEADER.unpack_from(content)
+        heap_at = header_length + packed_length
+        if header_length < XAR_HEADER.size or heap_at > len(content):
+            raise NotSureOfTheDocument
+        plain = unpacked(zlib.decompressobj(), content[header_length:heap_at], largest)
+    except (struct.error, NotSureOfThePart) as error:
+        raise NotSureOfTheDocument from error
+    heap = content[heap_at:]
+    members = list(stored_members(parsed(plain), heap, largest))
+
+    def parts():
+        yield lambda: plain
+        for offset, length, style in members:
+            yield lambda offset=offset, length=length, style=style: member(heap[offset : offset + length], style, largest)
+        for start, end in between_the_members(members, len(heap)):
+            unlisted = heap[start:end]
+            yield lambda unlisted=unlisted: unlisted
+            decompressor = decompressor_of(unlisted)
+            if decompressor:
+                yield lambda unlisted=unlisted, decompressor=decompressor: unpacked(decompressor, unlisted, largest)
+
+    return parts()
+
+
+def parts_of(content, largest):
+    if content.startswith(XAR_MARK):
+        return xar_parts(content, largest)
+    if content.removeprefix(BYTE_ORDER_MARK).lstrip().startswith(DECLARATION):
+        return xml_parts(content, largest)
+    return None
+
+
+def main():
+    source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as file:
+        head = file.read(64).removeprefix(BYTE_ORDER_MARK).lstrip()
+    if not head.startswith((XAR_MARK, DECLARATION)):
+        return NOT_SUCH_A_DOCUMENT
+    if os.path.getsize(source) > largest:
+        return STOPPED_BY_A_LIMIT
+    with open(source, "rb") as file:
+        content = file.read()
+    try:
+        parts = parts_of(content, largest)
+    except NotSureOfTheDocument:
+        with open(directory + ".failed", "w", encoding="ascii") as not_sure:
+            not_sure.write("0\tdamaged-structure\n")
+        return 0
+    if parts is None:
+        return NOT_SUCH_A_DOCUMENT
+    written_bytes = 0
+    with open(directory + ".failed", "w", encoding="ascii") as not_sure:
+        for number, part in enumerate(parts, 1):
+            if number > MOST_PARTS:
+                raise TooLarge
+            try:
+                surely_the_part = part()
+            except NotSureOfThePart as reason:
+                not_sure.write(f"{number}\t{reason}\n")
+                continue
+            written_bytes += len(surely_the_part)
+            if written_bytes > largest:
+                raise TooLarge
+            if surely_the_part:
+                with open(f"{directory}/{number}", "wb") as file:
+                    file.write(surely_the_part)
+    return 0
+
+
+try:
+    sys.exit(main())
+except (MemoryError, RecursionError, TooLarge):
+    sys.exit(STOPPED_BY_A_LIMIT)

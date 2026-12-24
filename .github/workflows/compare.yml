@@ -88,7 +88,10 @@ on:
           before, beside and after the marks of an operator's own file types, to scan with the
           databases fixtures/own-types-databases) and mail-links (messages with links for each
           kind of line in the lists of monitored and allowed addresses, and others no line
-          reports, to scan with the databases fixtures/mail-links-databases).
+          reports, to scan with the databases fixtures/mail-links-databases) and xml-and-xar
+          (Word and Excel 2003 XML, HWPML and XDP documents and XAR archives with content the
+          reference leaves out, and those it reads whole, to scan with the databases
+          fixtures/xml-and-xar-databases).
         required: false
         type: string
         default: basic

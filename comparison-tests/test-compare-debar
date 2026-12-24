@@ -152,7 +152,7 @@ class CompareDebar(unittest.TestCase):
 
     def test_a_job_gets_its_own_settings_and_none_from_the_caller_s_environment(self):
         self.comparisons({"name": "One, with settings", "known-differences": "passes", "scan-options": "--raw-only --max-files 3",
-                          "debar-options": "--unproved-extra-content"},
+                          "debar-options": "--unproved-extra-content", "additions": "its-own.jsonl"},
                          {"name": "without", "known-differences": "passes"})
 
         compared = self.compare(MATCHING="first", DATABASES="elsewhere", INPUTS_DIRECTORY="elsewhere",
@@ -167,6 +167,7 @@ class CompareDebar(unittest.TestCase):
         for name in ("MATCHING=", "DATABASES=", "INPUTS_DIRECTORY=", "SCAN_OPTIONS=", "SAMPLE_SEED=", "BUILDER_TOOLCHAIN_IMAGE=",
                      "DEBAR_TOOLCHAIN_IMAGE=", "CARGO_TARGET_DIR="):
             self.assertFalse(any(line.startswith(name) for line in second), name)
+        self.assertIn("ADDITIONS=its-own.jsonl", first)
         self.assertIn("ADDITIONS=debar-additions.jsonl", second)
         for passed_on in ("DOCKER_HOST=unix:///its-own", "CARGO_HTTP_CAINFO=certificates", "SSH_AUTH_SOCK=agent"):
             self.assertIn(passed_on, second)
@@ -541,7 +542,7 @@ echo "2 inputs compared: 1 new"; exit 1
         rows = [json.loads(line) for line in (HARNESS / "debar-comparisons.jsonl").read_text().splitlines()]
         self.assertEqual(json.loads(listed.stdout), [row["name"] for row in rows])
         for row in rows:
-            files = [row["known-differences"], *row.get("expectations", "").split(), row.get("databases", ".")]
+            files = [row["known-differences"], *row.get("expectations", "").split(), row.get("databases", "."), row.get("additions", ".")]
             for file in files:
                 self.assertTrue((HARNESS / file).exists(), f"{row['name']}: {file}")
 

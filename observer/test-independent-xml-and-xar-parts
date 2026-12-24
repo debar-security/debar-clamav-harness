@@ -1,0 +1,116 @@
+#!/usr/bin/python3 -I
+import pathlib
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+
+EXTRACTOR, FIXTURES = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, FIXTURES)
+from xml_and_xar_documents import (
+    EXCEL,
+    WORD,
+    data,
+    file,
+    filler,
+    hwpml,
+    lines,
+    office_document,
+    packed,
+    table,
+    xar,
+    xar_of_members,
+    xdp,
+)
+
+NOT_SUCH_A_DOCUMENT = 3
+STOPPED_BY_A_LIMIT = 4
+FIRST = filler(700, "first")
+SECOND = filler(900, "second")
+THIRD = filler(1100, "third")
+
+
+class Extraction:
+    def __init__(self, content, largest=10**8):
+        with tempfile.TemporaryDirectory() as directory:
+            source = pathlib.Path(directory, "source")
+            source.write_bytes(content)
+            parts = pathlib.Path(directory, "parts")
+            parts.mkdir()
+            self.status = subprocess.run([EXTRACTOR, source, parts, str(largest)]).returncode
+            self.credited = sorted(part.read_bytes() for part in parts.iterdir())
+            failed = pathlib.Path(f"{parts}.failed")
+            self.refused = failed.read_text().splitlines() if failed.exists() else []
+
+
+class IndependentXmlAndXarParts(unittest.TestCase):
+    def assert_credited(self, content, *parts, refused=()):
+        extraction = Extraction(content)
+        self.assertEqual(extraction.status, 0)
+        self.assertEqual(extraction.credited, sorted(parts))
+        self.assertEqual(extraction.refused, list(refused))
+
+    def test_the_binary_data_and_drawings_of_word_and_excel_documents_are_credited(self):
+        for flavour in WORD, EXCEL:
+            with self.subTest(flavour=flavour[0]):
+                document = office_document(flavour, plain=[FIRST], in_cdata=[SECOND], drawings=[THIRD])
+                self.assert_credited(document, FIRST, SECOND, THIRD)
+
+    def test_the_binary_data_of_an_hwpml_document_is_inflated(self):
+        self.assert_credited(hwpml(FIRST), FIRST)
+
+    def test_the_pdfs_and_pictures_of_an_xdp_package_are_credited(self):
+        self.assert_credited(xdp([FIRST], [SECOND]), FIRST, SECOND)
+
+    def test_the_table_and_every_member_of_a_xar_archive_are_credited(self):
+        members = [(FIRST, None), (SECOND, "gzip"), (THIRD, "lzma"), (FIRST + SECOND, "bzip2")]
+        archive, plain_table = xar_of_members(members)
+        self.assert_credited(archive, plain_table, FIRST, SECOND, THIRD, packed(FIRST + SECOND, "bzip2"))
+
+    def test_members_described_after_an_incomplete_one_are_credited(self):
+        stored = packed(SECOND, "gzip")
+        described = file("broken", "<data><length>5</length></data>") + file("after", data(0, stored, SECOND, "gzip"))
+        self.assert_credited(xar(table(described), stored), table(described), SECOND)
+
+    def test_bytes_of_the_heap_the_table_does_not_mention_are_credited_and_unpacked(self):
+        stored = packed(SECOND, "gzip")
+        described = table(file("listed", data(0, FIRST, FIRST, None)))
+        archive = xar(described, FIRST + stored)
+        self.assert_credited(archive, described, FIRST, stored, SECOND)
+
+    def test_base64_that_holds_other_characters_is_not_credited(self):
+        document = office_document(WORD, plain=[FIRST, SECOND])
+        damaged = document.replace(lines(SECOND)[:8], b"!" + lines(SECOND)[1:8])
+        self.assert_credited(damaged, FIRST, refused=["2\tdamaged-base64"])
+
+    def test_a_document_that_is_damaged_or_declares_a_type_is_credited_with_nothing(self):
+        document = office_document(WORD, plain=[FIRST])
+        declared = document.replace(b"?>", b"?><!DOCTYPE w:wordDocument>", 1)
+        for damaged in document[:-30], declared:
+            with self.subTest(length=len(damaged)):
+                self.assert_credited(damaged, refused=["0\tdamaged-structure"])
+
+    def test_a_member_or_a_table_that_does_not_unpack_is_not_credited(self):
+        stored = packed(SECOND, "gzip")
+        described = table(file("short", data(0, stored[:20], SECOND, "gzip")))
+        self.assert_credited(xar(described, stored[:20]), described, refused=["2\tdamaged-compression"])
+        cut = struct.pack(">IHHQQI", 0x78617221, 28, 1, 9, 100, 1) + zlib.compress(described)[:9]
+        self.assert_credited(cut, refused=["0\tdamaged-structure"])
+
+    def test_another_file_is_no_such_document(self):
+        for content in (b"", b"words", b'<?xml version="1.0"?><html>' + lines(FIRST) + b"</html>", b"<a"):
+            with self.subTest(content=content[:20]):
+                extraction = Extraction(content)
+                self.assertEqual((extraction.status, extraction.credited), (NOT_SUCH_A_DOCUMENT, []))
+
+    def test_a_document_or_its_parts_past_the_bound_stop_the_extractor(self):
+        document = office_document(WORD, plain=[FIRST])
+        self.assertEqual(Extraction(document, largest=len(document) - 1).status, STOPPED_BY_A_LIMIT)
+        repeated, _ = xar_of_members([(bytes(100000), "gzip")])
+        self.assertEqual(Extraction(repeated, largest=50000).status, STOPPED_BY_A_LIMIT)
+
+
+unittest.main(argv=sys.argv[:1])
