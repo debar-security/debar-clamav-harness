@@ -110,6 +110,11 @@ def encoded_messages_that_state_a_boundary(name):
     return {
         "a bare name": stated + b"boundary=" + name + b"\n\n" + parts,
         "a name and a comment": stated + b"boundary=" + name + b" (words)\n\n" + parts,
+        "a bare name of two words": stated
+        + b"boundary="
+        + name
+        + b" words\n\n"
+        + two_parts_without_headers(name + b" words"),
         "a name in quotation marks": stated + b'boundary="' + name + b'"\n\n' + parts,
         "a name with an escaped letter": stated + b'boundary="\\' + name + b'"\n\n' + parts,
         "a name in pieces": in_pieces
@@ -174,9 +179,15 @@ def messages_with_two_parts(name):
         "undeclared, under lines ending in both": HEADERS
         + b"\nwords\n\n"
         + parts.replace(b"\n", b"\r\n"),
+        "undeclared, the delimiters ending in two returns": HEADERS
+        + b"\nwords\n\n"
+        + parts.replace(b"--" + name + b"\n", b"--" + name + b"\r\r\n"),
         "undeclared, with other headers first": HEADERS
         + b"\nwords\n\n"
         + parts.replace(b"Content-Type", b"X-Other: words\n that go on\nContent-Type"),
+        "undeclared, with no header but the encoding": HEADERS
+        + b"\nwords\n\n"
+        + parts.replace(b"Content-Type: text/plain\n", b""),
         "undeclared, in quoted-printable": HEADERS
         + b"\nwords\n\n"
         + two_quoted_printable_parts(name),
@@ -294,6 +305,10 @@ class FindsWhatAMailReaderFinds(unittest.TestCase):
         part = b"Content-Type: text/html\n" + QUOTED_PRINTABLE + b"\na=3Db=ZZ  \nc= \nd"
         self.assert_found(section(part), b"a=b=ZZ\ncd")
 
+    def test_a_line_that_only_goes_on_after_a_name_with_dashes_ends_no_text(self):
+        message = section(b"Content-Type: text/plain\n" + QUOTED_PRINTABLE + b"\n=61\n--q---\n=62")
+        self.assert_found(message, b"a\n--q---\nb")
+
     def test_a_part_is_read_in_the_encoding_the_section_around_it_states_and_in_no_other(self):
         plain = b"Content-Type: text/html\n\n=61b"
         inner = b"Content-Type: multipart/mixed; boundary=i\n%s\n--i\n" + plain + b"\n--i--\n"
@@ -332,6 +347,14 @@ class FindsWhatAMailReaderFinds(unittest.TestCase):
         for length in range(1, 5):
             name = b"B" * length
             messages = messages_with_two_parts(name) | encoded_messages_that_state_a_boundary(name)
+            messages |= {
+                f"{kind}, {where}": before + message + behind
+                for kind, message in messages.items()
+                for where, before, behind in (
+                    ("behind a separator", SEPARATOR, b""),
+                    ("before another message", SEPARATOR, b"\n" + SEPARATOR + HEADERS + b"\nwords"),
+                )
+            }
             for kind, message in messages.items():
                 with self.subTest(kind, length=length):
                     extraction = Extraction(message)
@@ -403,11 +426,63 @@ class FindsWhatAMailReaderFinds(unittest.TestCase):
                 for place in range(4)
             )
         )
-        for first, goes_on in ((b"words.", True), (b"word", False)):
-            found = Extraction(in_base64 % base64.b64encode(first)).content
-            self.assertIn(first, found)
+        for written, first, goes_on in (
+            (b"d29yZHMu", b"words.", True),
+            (b"d29yZHMu\n=", b"words.", True),
+            (b"d29yZHMuQQ=\nQUFB", b"words.", True),
+            (b"d29yZHMuQQ=\n=", b"words.", False),
+            (b"d29yZA==", b"word", False),
+        ):
+            found = Extraction(in_base64 % written).content
+            self.assertTrue(any(part.startswith(first) for part in found))
             joined = [part for part in found if part.startswith(first) and PAGE in part]
             self.assertEqual(bool(joined), goes_on)
+
+    def test_a_mailbox_read_as_one_message_is_decoded_as_each_reader_decodes_it(self):
+        behind = SEPARATOR + HEADERS + b"\n"
+        damaged = (
+            SEPARATOR + HEADERS + QUOTED_PRINTABLE + b"\n=61=ZZ \nb= \nc\n\n" + behind + b"=78"
+        )
+        read = b"a=ZZ\nbc\n\n" + behind + b"x"
+        self.assert_found(damaged, read)
+        self.assert_found(b"\xef\xbb\xbf" + damaged, read)
+        self.assert_found(damaged, b"a=ZZ \nb= \nc\n\n" + behind + b"x")
+        in_base64 = SEPARATOR + HEADERS + b"Content-Transfer-Encoding: base64\n\nQUFB\n\n" + behind
+        letters = b"QUFB" + bytes(byte for byte in behind if chr(byte).isalnum())
+        for more in range(4):
+            whole = letters + b"R" * more
+            decoded = base64.b64decode(whole + b"A" * (-len(whole) % 4))
+            in_whole_bytes = len(whole) * 3 // 4
+            readings = {decoded[:in_whole_bytes], decoded[: in_whole_bytes + 1].rstrip(b"\0")}
+            if len(whole) % 4 != 1:
+                self.assert_found(in_base64 + b"R" * more, *readings)
+        unencoded = Extraction(SEPARATOR + HEADERS + b"\nQUFB\n\n" + behind + b"=78").content
+        self.assertFalse(any(part.startswith(b"AAA") or part[-1:] == b"x" for part in unencoded))
+
+    def test_a_part_read_past_a_separator_ends_at_a_delimiter_of_its_own_message(self):
+        encoded = b"Content-Type: text/plain\n" + QUOTED_PRINTABLE + b"\n"
+        section_left_open = SEPARATOR + HEADERS + MIXED + b"q\n\n--q\n" + encoded + b"=66irst\n\n"
+        behind = SEPARATOR + HEADERS + b"\n=73econd\n"
+        for delimiter in (b"--q\n", b"--q--\n", b"--q \n"):
+            found = Extraction(section_left_open + behind + delimiter + encoded + b"=74hird")
+            self.assertTrue(any(b"first\n\nFrom" in part for part in found.content))
+            self.assertFalse(any(b"first" in part and b"third" in part for part in found.content))
+        in_base64 = (
+            SEPARATOR
+            + HEADERS
+            + b"Content-Transfer-Encoding: base64\n\n%s\n" % base64.b64encode(PAGE[:72])
+        )
+        parts = Extraction(
+            in_base64 + b"\n" + behind.replace(b"=", b"") + two_encoded_parts(b"b")
+        ).content
+        going_on = [part for part in parts if part.startswith(PAGE[:60]) and len(part) > 72]
+        self.assertTrue(going_on)
+        self.assertTrue(all(len(part) < 2 * len(PAGE) + 60 for part in going_on), going_on)
+        stated = QUOTED_PRINTABLE + b"Content-Type : multipart/mixed; boundary=b\n"
+        body = b"\n=66irst\n\n" + behind + b"--b\n\n=74hird"
+        found = Extraction(SEPARATOR + HEADERS + stated + body).content
+        self.assertTrue(any(b"first\n\nFrom" in part for part in found))
+        self.assertFalse(any(b"first" in part and b"third" in part for part in found))
 
     def test_a_block_or_an_undeclared_section_ends_at_a_declared_delimiter(self):
         begin, data, end = yencoded(PAGE).partition(b"name=page.html\n")
@@ -465,6 +540,8 @@ class FindsWhatAMailReaderFinds(unittest.TestCase):
             HEADERS + b"\n" + b"=ybegin line=1 size=1 name=a\n" * 30000,
             HEADERS + b"\n" + b"begin-base64 644 a\n" * 40000,
             HEADERS + b"\n" + b"begin 644 a\n#AAAA\n" * 40000,
+            HEADERS + b"\n" + b"BEGIN 644 A\n#AAAA\n" * 40000,
+            HEADERS + b"\n" + b"=YBEGIN line=1 a\nk\n" * 40000,
             HEADERS + b"\n" + b"--a\nContent-Type: a\n" * 40000,
             section(
                 b"Content-Type: text/plain\n" + QUOTED_PRINTABLE + b"\n" + b" " * 900000 + b"x"

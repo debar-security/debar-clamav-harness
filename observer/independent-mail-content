@@ -13,9 +13,11 @@ STOPPED_BY_A_LIMIT = 4
 MOST_CONTENTS = 100000
 BYTES_THAT_SHOW_MAIL = 1 << 20
 MOST_BYTES_SEARCHED = 64 << 20
+MOST_BYTES_FOUND = 1 << 30
 BASE64_LETTERS = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".ljust(
     256, b"A"
 )
+LETTERS_OF_BASE64 = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
 KNOWN_ENCODINGS = {
     "",
     "7bit",
@@ -43,7 +45,7 @@ START_OF_A_BLOCK = re.compile(
     re.MULTILINE | re.IGNORECASE,
 )
 MODE_OF_A_BLOCK = re.compile(rb"(?:-encoded)?[ \t]+[0-9]{1,6}(?:[ \t\r\n]|\Z)")
-LINE_OF_DASHES = re.compile(rb"(?:\A|(?<=[\r\n]))--([^\r\n]*)(?:\r\n|\r|\n|\Z)")
+LINE_OF_DASHES = re.compile(rb"(?:\A|(?<=[\r\n]))--([^\r\n]*)(?:\r+\n|\r|\n|\Z)")
 HEADERS_OF_A_PART = re.compile(
     rb"(?:(?!--)[!-9;-~]+[ \t]*:[^\r\n]*(?:\r\n|\r|\n)(?:[ \t][^\r\n]*(?:\r\n|\r|\n))*)*?"
     rb"content-(?:type|transfer-encoding)[ \t]*:",
@@ -77,8 +79,12 @@ class Contents:
     def __init__(self, directory):
         self.directory = directory
         self.seen = set()
+        self.bytes_left = MOST_BYTES_FOUND
 
     def add(self, content):
+        self.bytes_left -= len(content)
+        if self.bytes_left < 0:
+            raise TooMuch
         digest = hashlib.sha256(content).digest()
         if not content or digest in self.seen:
             return
@@ -270,20 +276,43 @@ def contents_of(message, declared, delimiters):
             yield from readings_of(without_its_last_line_end(written), encodings, delimiters)
 
 
-def read_as_one_message(mailbox):
+def up_to_its_padding(text):
+    letters_of_a_group = signs_of_padding = 0
+    for place, byte in enumerate(text):
+        if byte == ord("="):
+            signs_of_padding += 1
+            if letters_of_a_group >= 2 and letters_of_a_group + signs_of_padding >= 4:
+                return text[:place]
+        elif byte in LETTERS_OF_BASE64:
+            signs_of_padding = 0
+            letters_of_a_group = (letters_of_a_group + 1) % 4
+    return text
+
+
+def read_past_a_separator(mailbox):
+    second_message = LINE_THAT_MAY_SEPARATE_MESSAGES.search(mailbox, LINE.match(mailbox).end())
+    if second_message is None:
+        return
+    first_message = mailbox[: second_message.start()]
+    of_the_first_message = delimiters_of(first_message, parts_of(first_message))
+    of_every_message = of_the_first_message.and_those_in(mailbox)
     for part, _ in parts_of(mailbox):
         encoding = stated_encoding(part)
         if part.is_multipart() or encoding not in {"base64", "quoted-printable"}:
             continue
+        in_base64 = encoding == "base64"
         decoded = part.get_payload(decode=True) or b""
-        written = written_in(part)
-        if encoding == "quoted-printable":
-            yield decoded
-            yield quoted_printable_as_defined(written)
+        delimiters = of_every_message if in_base64 else of_the_first_message
+        text, *behind_a_delimiter = delimiters.pieces_of(written_in(part))
+        if LINE_THAT_MAY_SEPARATE_MESSAGES.search(text) is None:
+            continue
+        if in_base64:
+            yield base64_in_whole_bytes(up_to_its_padding(text))
+            yield base64_with_its_last_bits_as_a_byte(up_to_its_padding(text))
         else:
-            up_to_its_padding = written.partition(b"=")[0]
-            yield base64_in_whole_bytes(up_to_its_padding)
-            yield base64_with_its_last_bits_as_a_byte(up_to_its_padding)
+            if not behind_a_delimiter:
+                yield decoded
+            yield quoted_printable_as_defined(text)
 
 
 def uudecoded_whatever_its_letters(line):
@@ -299,11 +328,18 @@ def uudecoded_line(line):
         return uudecoded_whatever_its_letters(line)
 
 
+def starts_a_block(line):
+    start = START_OF_A_BLOCK.match(line)
+    return start is not None and (
+        start.group(1).startswith(b"=") or MODE_OF_A_BLOCK.match(line, start.end(1)) is not None
+    )
+
+
 def uudecoded(lines):
     decoded = []
     for line in lines:
         text = line.rstrip(b"\r\n")
-        if not text or not 32 < text[0] < 96 or text == b"end":
+        if not text or not 32 < text[0] < 96 or starts_a_block(line):
             break
         decoded.append(uudecoded_line(text))
     return b"".join(decoded)
@@ -320,7 +356,7 @@ def base64_lines(lines):
 def yenc_decoded(lines):
     data = []
     for number, line in enumerate(lines):
-        if line.startswith((b"=yend", b"=ybegin ")):
+        if line.startswith(b"=yend") or starts_a_block(line):
             break
         if number > 0 or not line.startswith(b"=ypart "):
             data.append(line.rstrip(b"\r\n"))
@@ -377,7 +413,7 @@ def main():
         for block in blocks_in(message, delimiters):
             blocks.add(block)
     if messages and content.removeprefix(BYTE_ORDER_MARK).startswith(b"From "):
-        for found in read_as_one_message(content.removeprefix(BYTE_ORDER_MARK)):
+        for found in read_past_a_separator(content.removeprefix(BYTE_ORDER_MARK)):
             contents.add(found)
     if not messages:
         for block in blocks_in(content, Delimiters()):
