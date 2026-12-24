@@ -329,6 +329,7 @@ impl ProvableIn {
             DifferenceKind::DetectionOnlyInDebar { .. }
             | DifferenceKind::DatabasesDiffer { .. }
             | DifferenceKind::VerdictDiffers { .. }
+            | DifferenceKind::VerdictWithoutItsDetection { .. }
             | DifferenceKind::LimitOnlyInDebar { .. }
             | DifferenceKind::ObjectOnlyInReference { .. }
             | DifferenceKind::ObjectOnlyInDebar { .. }

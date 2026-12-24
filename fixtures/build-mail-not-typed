@@ -60,6 +60,14 @@ RECORDS = "".join(f"Train: {number}\nFrom: Sydney\nTo: Perth\n\n" for number in 
 ATTACHING = "Name: a call\nContent-Type: message/rfc822\n\n"
 RULED = "--\n\nSTARTMARK of a text\n----\n\n" + "-" * 40 + "\n" + WORDS
 QUOTED = USUAL_FIELDS + in_parts(in_base64(held("quoted")))
+WORDS_LIKE_ESCAPES = "STARTMARK of a text, width=80 and height=60\n" + WORDS
+NAMES_OF_ENCODINGS_THAT_ARE_NOT_USED = (
+    ("uuencode", "uuencode"),
+    ("quoted-uuencode", '"x-uuencode"'),
+    ("quoted-base64", '"base64"'),
+    ("quoted-8bit", '"8bit"'),
+    ("quoted-binary", '"binary"'),
+)
 for name, content in (
     ("records-with-a-sender", RECORDS),
     ("table-under-a-sender", "Report: sales\nFrom: June\nTo: July\n\nSTARTMARK of a table\n" + WORDS * 4000),
@@ -89,6 +97,14 @@ for name, content in (
           ("encoding-of-words-attached", "Name: a\nContent-Transfer-Encoding: base64 or none\n\nSTARTMARK of a text\n" + WORDS),
           ("boundary-of-a-dash-attached", "Name: a\nContent-Type: multipart/x; boundary=-\n\n" + RULED),
           ("empty-boundary-attached", "Name: a\nContent-Type: multipart/x; boundary=\"\"\n\n" + RULED),
+      )),
+    *((f"{name}-over-words-like-escapes{place}", begins + f"Content-Transfer-Encoding: {encoding}\n\n" + WORDS_LIKE_ESCAPES)
+      for name, encoding in NAMES_OF_ENCODINGS_THAT_ARE_NOT_USED
+      for place, begins in (
+          ("", "Accept: a\n"),
+          ("-under-a-sender", "From: June\nTo: July\n"),
+          ("-attached", ATTACHING + "Name: a\n"),
+          ("-further-down", "From: June\nTo: July\n\nsome words\n"),
       )),
     ("text-quoting-mail", WORDS * 400 + "\n" + QUOTED),
 ):
