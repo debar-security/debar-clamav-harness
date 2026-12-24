@@ -140,7 +140,6 @@ write(
         hangul_header(HANGUL_COMPRESSED),
         Stream("DocInfo", hangul_deflated(filler(900, "the properties of a plain Hangul document"))),
         Storage("BodyText", Stream("Section0", hangul_deflated(detected(4000, "the text of a plain Hangul document")))),
-        Storage("BinData", Stream("BIN0001.bin", hangul_deflated(detected(700, "an item of a plain Hangul document")))),
         Stream("PrvText", filler(300, "a preview").decode().encode("utf-16-le")),
     ),
 )
