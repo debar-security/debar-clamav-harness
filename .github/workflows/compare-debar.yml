@@ -246,12 +246,12 @@ jobs:
             expectations: debar-refused-onenote.jsonl
             matching: first
           - name: what OneNote sections hold beside the files the reference scans, with the extra content no comparison has proved yet
-            known-differences: debar-known-differences-onenote.jsonl
+            known-differences: debar-known-differences-onenote-content.jsonl
             fixture-sets: onenote-content
             debar-options: --unproved-extra-content
             expectations: debar-expected-onenote-content.jsonl debar-refused-onenote-content.jsonl
           - name: what OneNote sections hold beside the files the reference scans, in a normal scan
-            known-differences: debar-known-differences-onenote.jsonl
+            known-differences: debar-known-differences-onenote-content.jsonl
             fixture-sets: onenote-content
             expectations: debar-refused-onenote-content-in-a-normal-scan.jsonl debar-refused-onenote-content.jsonl
           - name: the packed Windows executables

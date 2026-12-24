@@ -188,27 +188,31 @@ def sure_contents_of_an_object(reader, not_sure):
         return []
 
 
-def chunk_of(content, start, length):
-    if start + length > len(content):
-        raise NotSureOfTheSection
-    return Reader(content, start, start + length)
+class ChunksThatShareNoBytes:
+    def __init__(self, content):
+        self.content, self.bytes_left = content, len(content)
+
+    def chunk(self, start, length):
+        self.bytes_left -= length
+        if self.bytes_left < 0 or start + length > len(self.content):
+            raise NotSureOfTheSection
+        return Reader(self.content, start, start + length)
 
 
-def nodes_committed_in_each_list(content):
+def nodes_committed_in_each_list(content, chunks):
     transactions = struct.unpack_from("<I", content, TRANSACTION_COUNT_AT)[0]
     start, length = struct.unpack_from("<QI", content, TRANSACTION_LOG_AT)
-    committed, pending, seen = {}, {}, set()
+    committed, seen = {}, set()
     while transactions:
         if start in seen or length < NEXT_CHUNK_BYTES:
             raise NotSureOfTheSection
         seen.add(start)
-        log = chunk_of(content, start, length)
+        log = chunks.chunk(start, length)
         for _ in range((length - NEXT_CHUNK_BYTES) // TRANSACTION_ENTRY_BYTES):
             source, nodes = log.number(4), log.number(4)
             if source != LAST_ENTRY_OF_A_TRANSACTION:
-                pending[source] = nodes
+                committed[source] = nodes
                 continue
-            committed.update(pending)
             transactions -= 1
             if not transactions:
                 return committed
@@ -234,13 +238,13 @@ class Node:
             reader.take(start + size - reader.at)
 
 
-def nodes_of_a_list(content, start, length, committed, read):
+def nodes_of_a_list(chunks, start, length, committed, read):
     left = None
     while left is None or left:
         if start in read:
             raise NotSureOfTheSection
         read.add(start)
-        fragment = chunk_of(content, start, length)
+        fragment = chunks.chunk(start, length)
         magic, identity, _ = fragment.number(8), fragment.number(4), fragment.number(4)
         if left is None:
             if identity not in committed:
@@ -263,19 +267,20 @@ def nodes_of_a_list(content, start, length, committed, read):
 
 
 def values_of_a_revision_store(content, not_sure):
-    committed = nodes_committed_in_each_list(content)
+    chunks = ChunksThatShareNoBytes(content)
+    committed = nodes_committed_in_each_list(content, chunks)
     lists, read, objects = [struct.unpack_from("<QI", content, ROOT_LIST_AT)], set(), set()
     while lists:
         start, length = lists.pop()
         if start in read:
             continue
-        for node in nodes_of_a_list(content, start, length, committed, read):
+        for node in nodes_of_a_list(chunks, start, length, committed, read):
             if node.refers_to == REFERS_TO_A_LIST:
                 lists.append((node.start, node.length))
             elif node.refers_to == REFERS_TO_DATA and node.kind in NODES_WITH_PROPERTIES:
                 if node.start not in objects:
                     objects.add(node.start)
-                    yield from sure_contents_of_an_object(chunk_of(content, node.start, node.length), not_sure)
+                    yield from sure_contents_of_an_object(chunks.chunk(node.start, node.length), not_sure)
 
 
 def contents_of_a_revision_store(content, not_sure):
@@ -391,7 +396,7 @@ def piece_of_an_element(reader):
     body.compact_number()
     body.compact_number()
     length = body.compact_number()
-    content = body.take(length) if body.at != body.end else reader.take(length)
+    content = body.take(length)
     if body.at != body.end:
         raise NotSureOfTheSection
     closing = next_mark(reader)

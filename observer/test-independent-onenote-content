@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 import pathlib
+import struct
 import subprocess
 import sys
 import tempfile
@@ -9,21 +10,36 @@ EXTRACTOR, FIXTURES = sys.argv[1:]
 sys.dont_write_bytecode = True
 sys.path.insert(0, FIXTURES)
 from onenote_files import (
+    DATA_REFERENCE,
+    ENCRYPTION_KEY,
     EXPECTED_LENGTH_AT,
     FILE_DATA_FIELDS_BYTES,
+    FILE_DATA_STORE_OBJECT,
+    FRAGMENT_FOOTER,
+    FRAGMENT_MAGIC,
     HEADER_BYTES,
     HELD_SET,
     HELD_SETS,
     HELD_VALUE,
+    LIST_REFERENCE,
+    NESTED_SET,
+    NO_CHUNK,
+    OBJECT_DECLARATION,
+    OBJECT_GROUP_LIST,
     VALUE_OF_NO_DEFINED_TYPE,
     SECTION_FILE_TYPE,
     FileData,
     Identity,
+    RevisionStore,
     attached_file,
     blob_element,
     closing,
+    compact_number,
+    compound,
+    counted,
     element,
     file_data_object,
+    file_node,
     notes,
     object_with_values,
     page,
@@ -44,6 +60,49 @@ NOT_A_ONENOTE_SECTION = 3
 STOPPED_BY_A_LIMIT = 4
 FIRST, SECOND, THIRD = notes(1203, "a first file"), notes(900, "a second file"), notes(77, "a third file")
 FILE_BLOB, REVISION_MANIFEST, BLOB_CONTENT = 10, 4, 0x02
+OBJECT_GROUP, PIECE_OF_AN_ELEMENT = 5, 6
+TRANSACTION_COUNT_AT, TRANSACTION_LOG_AT = 96, 160
+THIS_LIST, NEXT_LIST, ROOT_LIST = 0x20, 0x21, 0x22
+FRAGMENT_END_NODE = 0x0FF
+EVERY_NODE_THAT_DECLARES_AN_OBJECT = (0x02D, 0x02E, 0x041, 0x042, 0x0A4, 0x0A5, 0x0C4, 0x0C5)
+
+
+def declared(store, value, kind=OBJECT_DECLARATION):
+    return file_node(kind, DATA_REFERENCE, store.place(object_with_values("one", (HELD_VALUE, value)).property_set(None)))
+
+
+def fragment(store, identity, nodes, following=NO_CHUNK, end=FRAGMENT_FOOTER):
+    start = struct.pack("<QII", FRAGMENT_MAGIC, identity, 0)
+    return store.place(start + b"".join(nodes) + following + struct.pack("<Q", end))
+
+
+def log_entries(*entries):
+    return b"".join(struct.pack("<II", *entry) for entry in entries)
+
+
+def closed(store, root, logs, transactions=1):
+    following = NO_CHUNK
+    for entries in reversed(logs):
+        chunk = struct.pack("<QI", *store.place(log_entries(*entries) + following))
+        following = chunk
+    section = bytearray(store.closed(root))
+    struct.pack_into("<I", section, TRANSACTION_COUNT_AT, transactions)
+    section[TRANSACTION_LOG_AT : TRANSACTION_LOG_AT + 12] = chunk
+    return bytes(section)
+
+
+def naming_a_list(store, first):
+    return fragment(store, ROOT_LIST, [file_node(OBJECT_GROUP_LIST, LIST_REFERENCE, first)])
+
+
+def with_one_list(store, nodes):
+    root = naming_a_list(store, fragment(store, THIS_LIST, nodes))
+    return closed(store, root, [[(THIS_LIST, len(nodes)), (ROOT_LIST, 1), (1, 0)]])
+
+
+def with_properties(properties, following=b""):
+    store = RevisionStore()
+    return with_one_list(store, [file_node(OBJECT_DECLARATION, DATA_REFERENCE, store.place(properties + following))])
 
 
 class Extraction:
@@ -193,6 +252,180 @@ class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
         pieces = pieces_of("a part", 950, SECOND, 500, len(SECOND) - 500)
         section = section_saved_online([page_with("one", [FIRST])], more_elements=pieces)
         self.assert_credited(section, [FIRST, SECOND[:500], SECOND[500:]])
+
+    def assert_damaged_after(self, bad, credited=(FIRST,)):
+        lone = blob_element(Identity("a lone file"), 77, THIRD)
+        section = section_saved_online([page_with("one", [FIRST])], more_elements=[bad, lone])
+        self.assert_credited(section, credited, ["damaged-structure"])
+
+    def test_a_piece_is_refused_unless_its_own_length_covers_its_fields_and_its_content_exactly(self):
+        fields = Identity("the whole").packed() + b"".join(map(compact_number, (5000, 0, len(SECOND))))
+        whole = simple(0x6A, fields, SECOND)
+        for name, parts in (
+            ("content after it", [simple(0x6A, fields), SECOND]),
+            ("part of the content after it", [simple(0x6A, fields, SECOND[:100]), SECOND[100:]]),
+            ("bytes after its content", [simple(0x6A, fields, SECOND, b"more")]),
+            ("another part after it", [whole, simple(0x6A, fields, SECOND)]),
+            ("the end of something else", [whole, closing(0x1E)]),
+        ):
+            with self.subTest(name=name):
+                self.assert_damaged_after(element(Identity("a piece"), 5, PIECE_OF_AN_ELEMENT, *parts))
+
+    def test_a_file_element_holding_two_contents_is_not_credited(self):
+        content = simple(BLOB_CONTENT, compact_number(len(SECOND)), SECOND)
+        self.assert_damaged_after(element(Identity("two contents"), 5, FILE_BLOB, content, content))
+
+    def test_an_object_group_with_bytes_after_the_properties_it_measures_is_not_credited(self):
+        properties = object_with_values("held", (HELD_VALUE, SECOND)).property_set(None)
+        name = Identity("an object").packed()
+        for following, credited in ((b"", [FIRST, SECOND, THIRD]), (b"more", None)):
+            held = simple(0x16, counted([]), counted([]), compact_number(len(properties)), properties, following)
+            group = element(
+                Identity("a group"),
+                5,
+                OBJECT_GROUP,
+                compound(0x1D, simple(0x18, name, *map(compact_number, (1, len(properties), 0, 0)))),
+                compound(0x1E, held),
+            )
+            with self.subTest(following=following):
+                if credited is None:
+                    self.assert_damaged_after(group)
+                else:
+                    lone = blob_element(Identity("a lone file"), 77, THIRD)
+                    section = section_saved_online([page_with("one", [FIRST])], more_elements=[group, lone])
+                    self.assert_credited(section, credited)
+
+    def test_the_zeros_a_content_ends_in_belong_to_it(self):
+        ending = SECOND + bytes(9)
+        followed = attached_file("followed", FIRST, after_properties=ending)
+        self.assert_credited(
+            section_saved_online([page("one", [paragraph("one", followed[:1])], followed)], after=ending[1:]),
+            [FIRST, ending, ending[1:]],
+        )
+        self.assert_credited(section_on_a_disk([FIRST], after=bytes(9) + ending), [FIRST, ending])
+
+    def test_a_list_of_two_fragments_is_read_whole(self):
+        for end_node in (b"", struct.pack("<I", FRAGMENT_END_NODE | 1 << 31) + bytes(40)):
+            store = RevisionStore()
+            second = fragment(store, THIS_LIST, [declared(store, SECOND)])
+            first = fragment(store, THIS_LIST, [declared(store, FIRST), end_node], struct.pack("<QI", *second))
+            root = naming_a_list(store, first)
+            section = closed(store, root, [[(THIS_LIST, 2), (ROOT_LIST, 1), (1, 0)]])
+            with self.subTest(end_node=end_node[:4]):
+                self.assert_credited(section, [FIRST, SECOND])
+
+    def test_a_list_is_not_read_past_a_fragment_of_another_list_or_with_another_end(self):
+        for name, identity, end_of_the_first, credited in (
+            ("another list", NEXT_LIST, FRAGMENT_FOOTER, [FIRST]),
+            ("another end", THIS_LIST, FRAGMENT_FOOTER ^ 1, [FIRST]),
+        ):
+            store = RevisionStore()
+            second = fragment(store, identity, [declared(store, SECOND)])
+            following = struct.pack("<QI", *second)
+            first = fragment(store, THIS_LIST, [declared(store, FIRST)], following, end_of_the_first)
+            root = naming_a_list(store, first)
+            section = closed(store, root, [[(THIS_LIST, 2), (NEXT_LIST, 1), (ROOT_LIST, 1), (1, 0)]])
+            with self.subTest(name=name):
+                self.assert_credited(section, credited, ["damaged-lists"])
+
+    def test_only_what_a_finished_transaction_adds_to_a_list_is_read(self):
+        first_transaction = [(THIS_LIST, 1), (ROOT_LIST, 1), (1, 0)]
+        for transactions, logs, credited in (
+            (1, [[*first_transaction, (THIS_LIST, 2)]], [FIRST]),
+            (1, [[*first_transaction, (THIS_LIST, 2), (1, 0)]], [FIRST]),
+            (2, [[*first_transaction, (THIS_LIST, 2), (1, 0)]], [FIRST, SECOND]),
+            (2, [first_transaction, [(THIS_LIST, 2), (1, 0)]], [FIRST, SECOND]),
+        ):
+            store = RevisionStore()
+            root = naming_a_list(store, fragment(store, THIS_LIST, [declared(store, FIRST), declared(store, SECOND)]))
+            with self.subTest(transactions=transactions, logs=logs):
+                self.assert_credited(closed(store, root, logs, transactions), credited)
+
+    def test_a_log_without_the_transactions_the_header_counts_credits_no_value(self):
+        store = RevisionStore()
+        root = naming_a_list(store, fragment(store, THIS_LIST, [declared(store, FIRST)]))
+        section = closed(store, root, [[(THIS_LIST, 1), (ROOT_LIST, 1), (1, 0), (THIS_LIST, 1)]], transactions=2)
+        self.assert_credited(section, [], ["damaged-lists"])
+
+    def test_a_list_no_transaction_names_is_not_read(self):
+        store = RevisionStore()
+        root = naming_a_list(store, fragment(store, THIS_LIST, [declared(store, FIRST)]))
+        self.assert_credited(closed(store, root, [[(ROOT_LIST, 1), (1, 0)]]), [], ["damaged-lists"])
+
+    def test_every_node_that_declares_an_object_is_followed_and_no_other(self):
+        for kind in (*EVERY_NODE_THAT_DECLARES_AN_OBJECT, FILE_DATA_STORE_OBJECT, ENCRYPTION_KEY):
+            store = RevisionStore()
+            section = with_one_list(store, [declared(store, FIRST, kind)])
+            with self.subTest(kind=hex(kind)):
+                self.assert_credited(section, [FIRST] if kind in EVERY_NODE_THAT_DECLARES_AN_OBJECT else [])
+
+    def test_a_reference_is_read_in_every_width_its_node_can_state(self):
+        for start_format, start_layout, start_unit in ((0, "<Q", 1), (1, "<I", 1), (2, "<H", 8), (3, "<I", 8)):
+            for length_format, length_layout, length_unit in ((0, "<I", 1), (1, "<Q", 1), (2, "<B", 8), (3, "<H", 8)):
+                store = RevisionStore()
+                start, length = store.place(object_with_values("one", (HELD_VALUE, FIRST)).property_set(None))
+                reference = struct.pack(start_layout, start // start_unit) + struct.pack(length_layout, length // length_unit)
+                header = OBJECT_DECLARATION | 4 + len(reference) << 10 | start_format << 23 | length_format << 25
+                section = with_one_list(store, [struct.pack("<I", header | DATA_REFERENCE << 27 | 1 << 31) + reference])
+                with self.subTest(start_format=start_format, length_format=length_format):
+                    self.assert_credited(section, [FIRST])
+
+    def test_the_streams_of_references_before_the_properties_are_passed_over(self):
+        value = struct.pack("<HII", 1, HELD_VALUE, len(FIRST)) + FIRST
+        two_references = struct.pack("<II", 7, 8)
+        for name, streams in (
+            ("objects only", struct.pack("<I", 2 | 1 << 31) + two_references),
+            ("spaces", struct.pack("<I", 2) + two_references + struct.pack("<I", 2) + two_references),
+            (
+                "contexts",
+                struct.pack("<I", 0) + struct.pack("<I", 2 | 1 << 30) + two_references + struct.pack("<I", 2) + two_references,
+            ),
+        ):
+            with self.subTest(name=name):
+                self.assert_credited(with_properties(streams + value), [FIRST])
+
+    def test_a_value_is_found_after_properties_of_every_type(self):
+        before = [
+            (1 << 26 | 1, 0),
+            (2 << 26 | 1 << 31 | 2, 0),
+            (3 << 26 | 3, 0xFF),
+            (4 << 26 | 4, 0xFFFF),
+            (5 << 26 | 5, 0xFFFFFFFF),
+            (6 << 26 | 6, 0xFFFFFFFFFFFFFFFF),
+            (12 << 26 | 7, 0),
+            (13 << 26 | 8, [None] * 3),
+            (HELD_SETS, []),
+        ]
+        for one in before:
+            with self.subTest(name=hex(one[0])):
+                object_with_one_before = object_with_values("one", one, (HELD_VALUE, FIRST))
+                self.assert_credited(with_properties(object_with_one_before.property_set(None)), [FIRST])
+
+    def test_property_sets_of_another_type_than_a_set_are_not_credited(self):
+        properties = object_with_values("one", (HELD_SETS, [[(HELD_VALUE, FIRST)]])).property_set(None)
+        of_sets, of_bytes = struct.pack("<II", 1, NESTED_SET << 26), struct.pack("<II", 1, HELD_VALUE)
+        self.assertEqual(properties.count(of_sets), 1)
+        self.assert_credited(with_properties(properties), [FIRST])
+        self.assert_credited(with_properties(properties.replace(of_sets, of_bytes)), [], ["damaged-properties"])
+
+    def test_objects_that_share_bytes_are_not_read_over_and_over(self):
+        for objects in (2000, 4000):
+            store = RevisionStore()
+            start, length = store.place(bytes(16 * objects))
+            nodes = [
+                file_node(OBJECT_DECLARATION, DATA_REFERENCE, (start + 8 * at, length - 8 * at)) for at in range(objects)
+            ]
+            with self.subTest(objects=objects):
+                self.assert_credited(with_one_list(store, nodes), [], ["damaged-lists"])
+
+    def test_a_section_whose_contents_are_longer_than_twice_the_bound_stops_the_extractor(self):
+        nested = file_data_object(notes(LARGEST_CONTENT * 4 // 5, "a long file"))
+        section = section_of_both_forms([page_with("one", [nested])], [])
+        self.assertLess(len(section), LARGEST_CONTENT)
+        self.assertEqual(Extraction(section).status, OPENED)
+        misleading = bytearray(section)
+        misleading[EXPECTED_LENGTH_AT : EXPECTED_LENGTH_AT + 8] = HEADER_BYTES.to_bytes(8, "little")
+        self.assertEqual(Extraction(bytes(misleading)).status, STOPPED_BY_A_LIMIT)
 
     def test_a_section_that_reads_as_both_forms_is_credited_with_the_files_of_both(self):
         section = section_of_both_forms([page_with("one", [FIRST])], [SECOND])

@@ -68,8 +68,8 @@ SCHEMA_IN_USE, SCHEMA_TO_READ = 0x14001D82, 0x1400348B
 FILE_IDENTITY, ANCESTOR_IDENTITY = 0x1C001D94, 0x1C001D95
 CODE_VERSION, NAME_CHECKSUM = 0x14001D99, 0x14001D93
 
-FIXED_WIDTHS = {3: 1, 4: 2, 5: 4, 6: 8}
-SIZED_BYTES, ONE_OBJECT, SEVERAL_OBJECTS, SEVERAL_SPACES, SEVERAL_SETS, NESTED_SET = 7, 8, 9, 11, 16, 17
+FIXED_WIDTHS = {1: 0, 2: 0, 3: 1, 4: 2, 5: 4, 6: 8, 12: 0}
+SIZED_BYTES, ONE_OBJECT, SEVERAL_OBJECTS, SEVERAL_SPACES, SEVERAL_CONTEXTS, SEVERAL_SETS, NESTED_SET = 7, 8, 9, 11, 13, 16, 17
 NO_DEFINED_TYPE = 31
 
 
@@ -121,7 +121,7 @@ def set_of_properties(properties):
             written.append(value.to_bytes(FIXED_WIDTHS[shape], "little"))
         elif shape in (SIZED_BYTES, NO_DEFINED_TYPE):
             written.append(struct.pack("<I", len(value)) + value)
-        elif shape in (SEVERAL_OBJECTS, SEVERAL_SPACES):
+        elif shape in (SEVERAL_OBJECTS, SEVERAL_SPACES, SEVERAL_CONTEXTS):
             written.append(struct.pack("<I", len(value)))
         elif shape == NESTED_SET:
             written.append(set_of_properties(value))
