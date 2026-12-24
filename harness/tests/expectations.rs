@@ -367,7 +367,7 @@ fn every_help_file_szdd_and_onenote_fixture_is_held_to_what_debar_must_report_an
             include_str!("../../debar-expected-onenote-content.jsonl"),
             include_str!("../../debar-refused-onenote-content.jsonl"),
             include_str!("../../debar-refused-onenote-content-in-a-normal-scan.jsonl"),
-            17,
+            20,
             12,
         ),
     ] {
@@ -390,7 +390,7 @@ fn every_help_file_szdd_and_onenote_fixture_is_held_to_what_debar_must_report_an
     for (refused, fixtures) in [
         (include_str!("../../debar-refused-help-files.jsonl"), 28),
         (include_str!("../../debar-refused-szdd.jsonl"), 19),
-        (include_str!("../../debar-refused-onenote.jsonl"), 42),
+        (include_str!("../../debar-refused-onenote.jsonl"), 45),
     ] {
         let refused = read(refused);
 

@@ -15,15 +15,18 @@ sys.path.insert(0, fixtures)
 from onenote_files import (
     SECTION_FILE_TYPE,
     FileData,
+    VALUE_OF_NO_DEFINED_TYPE,
     attached_file,
     file_data_object,
     notes,
+    object_with_values,
     page,
     page_with,
     paragraph,
     section_of_both_forms,
     section_on_a_disk,
     section_saved_online,
+    with_two_identities,
 )
 
 EICAR = rb"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
@@ -118,6 +121,10 @@ write(
     "onenote-online-with-a-missing-file.one",
     section_saved_online([page("one", [paragraph("one", missing[:1] + shown[:1])], missing + shown)]),
 )
+write("onenote-online-with-two-identities.one", with_two_identities(online(detected("a file under two identities"))))
+of_no_type = object_with_values("of no type", (VALUE_OF_NO_DEFINED_TYPE, detected("a value of no defined type")))
+write("onenote-disk-value-of-no-defined-type.one", section_on_a_disk([notes(900, "a file")], beside=[of_no_type]))
+write("onenote-online-value-of-no-defined-type.one", section_saved_online([page("one", [], [of_no_type])]))
 write("onenote-of-both-forms.one", section_of_both_forms([page_with("one", [detected("a file of the package")])], [notes(900, "a file")]))
 write("onenote-online-with-change-frequencies.one", frequencies)
 twice = [paragraph("one", first[:1]), paragraph("two", first[:1])]

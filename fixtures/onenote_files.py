@@ -63,12 +63,14 @@ FILE_CONTAINER, FILE_NAME, FILE_EXTENSION = 0x20001D9B, 0x1C001D9C, 0x1C003424
 PICTURE = 0x20001C3F
 PAGE_TITLE = 0x1C001CF3
 HELD_VALUE, HELD_SETS, HELD_SET = 0x1C003001, 0x40003002, 0x44003003
+VALUE_OF_NO_DEFINED_TYPE = 0x7C003004
 SCHEMA_IN_USE, SCHEMA_TO_READ = 0x14001D82, 0x1400348B
 FILE_IDENTITY, ANCESTOR_IDENTITY = 0x1C001D94, 0x1C001D95
 CODE_VERSION, NAME_CHECKSUM = 0x14001D99, 0x14001D93
 
 FIXED_WIDTHS = {3: 1, 4: 2, 5: 4, 6: 8}
 SIZED_BYTES, ONE_OBJECT, SEVERAL_OBJECTS, SEVERAL_SPACES, SEVERAL_SETS, NESTED_SET = 7, 8, 9, 11, 16, 17
+NO_DEFINED_TYPE = 31
 
 
 def named_guid(name):
@@ -117,7 +119,7 @@ def set_of_properties(properties):
         shape = name >> 26 & 0x1F
         if shape in FIXED_WIDTHS:
             written.append(value.to_bytes(FIXED_WIDTHS[shape], "little"))
-        elif shape == SIZED_BYTES:
+        elif shape in (SIZED_BYTES, NO_DEFINED_TYPE):
             written.append(struct.pack("<I", len(value)) + value)
         elif shape in (SEVERAL_OBJECTS, SEVERAL_SPACES):
             written.append(struct.pack("<I", len(value)))
@@ -386,6 +388,10 @@ def packaged(elements, after, index_identity):
             after,
         ]
     )
+
+
+def with_two_identities(section):
+    return section[:32] + named_guid("another section").bytes_le + section[48:]
 
 
 def section_saved_online(pages, first_elements=(), names_its_index=True, more_elements=(), earlier=(), after=b"", with_change_frequencies=False):

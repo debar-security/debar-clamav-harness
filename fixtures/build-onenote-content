@@ -20,6 +20,7 @@ from onenote_files import (
     SECTION_FILE_TYPE,
     FileData,
     Identity,
+    VALUE_OF_NO_DEFINED_TYPE,
     attached_file,
     blob_element,
     file_data_object,
@@ -33,6 +34,7 @@ from onenote_files import (
     section_of_both_forms,
     section_on_a_disk,
     section_saved_online,
+    with_two_identities,
 )
 
 GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
@@ -139,6 +141,11 @@ write("onenote-content-disk-values.one", section_on_a_disk([notes(900, "a file")
 write("onenote-content-online-values.one", section_saved_online([page("one", [], values)]))
 followed = attached_file("followed", notes(700, "a file"), after_properties=detected("what follows an object"))
 followed += attached_file("followed further on", notes(700, "a file"), after_properties=bytes(13) + detected("what follows zeros"))
+two_identities = section_saved_online([page_with("one", [detected("a file under two identities")])])
+write("onenote-content-online-with-two-identities.one", with_two_identities(two_identities))
+of_no_type = object_with_values("of no type", (VALUE_OF_NO_DEFINED_TYPE, notes(3000, "a value of no defined type")))
+write("onenote-content-disk-value-of-no-defined-type.one", section_on_a_disk([notes(900, "a file")], beside=[of_no_type]))
+write("onenote-content-online-value-of-no-defined-type.one", section_saved_online([page("one", [], [of_no_type])]))
 write("onenote-content-online-after-the-properties.one", section_saved_online([page("one", [paragraph("one", followed[:1])], followed)]))
 write(
     "onenote-content-online-with-change-frequencies.one",

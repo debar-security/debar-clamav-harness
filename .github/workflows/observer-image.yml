@@ -927,7 +927,7 @@ jobs:
             --volume "$RUNNER_TEMP/onenote-input:/input:ro" \
             --volume "$RUNNER_TEMP/onenote-extracted:/extracted" \
             --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
-          jq --raw-output 'select(.debar_path | length == 1) | [.input, .debar_path[0]] | @tsv' debar-expected-onenote-content.jsonl > "$RUNNER_TEMP/onenote-expected"
+          jq --raw-output 'select((.debar_path | length == 1) and .detections != []) | [.input, .debar_path[0]] | @tsv' debar-expected-onenote-content.jsonl > "$RUNNER_TEMP/onenote-expected"
           grep --quiet . "$RUNNER_TEMP/onenote-expected"
           while read -r input content; do
             name="$(cd "$RUNNER_TEMP/onenote-input" && sha256sum -- * | awk -v input="$input" '$1 == input { print $2 }')"

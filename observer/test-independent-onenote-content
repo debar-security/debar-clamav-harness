@@ -15,6 +15,7 @@ from onenote_files import (
     HELD_SET,
     HELD_SETS,
     HELD_VALUE,
+    VALUE_OF_NO_DEFINED_TYPE,
     SECTION_FILE_TYPE,
     FileData,
     Identity,
@@ -34,6 +35,7 @@ from onenote_files import (
     section_on_a_disk,
     section_saved_online,
     simple,
+    with_two_identities,
 )
 
 LARGEST_CONTENT = 1 << 20
@@ -169,6 +171,16 @@ class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
                 at = section.index(SECOND) - 4
                 section = section[:at] + (1 << 30).to_bytes(4, "little") + section[at + 4 :]
                 self.assert_credited(section, [FIRST, THIRD], ["damaged-properties"])
+
+    def test_nothing_is_credited_of_an_object_with_a_value_of_no_defined_type(self):
+        unread = object_with_values("unread", (HELD_VALUE, SECOND), (VALUE_OF_NO_DEFINED_TYPE, SECOND))
+        whole = object_with_values("whole", (HELD_VALUE, THIRD))
+        for form, section in self.in_both_forms([unread, whole]):
+            with self.subTest(form=form):
+                self.assert_credited(section, [FIRST, THIRD], ["damaged-properties"])
+
+    def test_a_package_with_two_identities_is_credited_with_its_files(self):
+        self.assert_credited(with_two_identities(section_saved_online([page_with("one", [FIRST])])), [FIRST])
 
     def test_what_follows_the_properties_of_an_object_is_credited_and_zeros_are_not(self):
         for following, credited in ((SECOND, [SECOND]), (bytes(200), [])):
