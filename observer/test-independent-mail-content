@@ -382,6 +382,17 @@ class FindsWhatAMailReaderFinds(unittest.TestCase):
         behind = SEPARATOR + HEADERS + b"\n"
         quoted = SEPARATOR + HEADERS + QUOTED_PRINTABLE + b"\n=66irst\n\n" + behind + b"=73econd"
         self.assert_found(quoted, b"first\n\n" + behind + b"second", b"=73econd")
+        in_a_section = (
+            SEPARATOR
+            + HEADERS
+            + MIXED
+            + b"q\n\n--q\n"
+            + QUOTED_PRINTABLE
+            + b"\n=66irst\n\n"
+            + behind
+            + b"=73econd\n--q\n\nanother part"
+        )
+        self.assert_found(in_a_section, b"first\n\n" + behind + b"second", b"first\n")
         in_base64 = (
             SEPARATOR
             + HEADERS

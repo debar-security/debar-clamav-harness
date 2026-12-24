@@ -271,15 +271,19 @@ def contents_of(message, declared, delimiters):
 
 
 def read_as_one_message(mailbox):
-    message = email.message_from_bytes(mailbox)
-    encoding = stated_encoding(message)
-    if encoding == "quoted-printable":
-        yield message.get_payload(decode=True) or b""
-        yield quoted_printable_as_defined(written_in(message))
-    if encoding == "base64":
-        up_to_its_padding = written_in(message).partition(b"=")[0]
-        yield base64_in_whole_bytes(up_to_its_padding)
-        yield base64_with_its_last_bits_as_a_byte(up_to_its_padding)
+    for part, _ in parts_of(mailbox):
+        encoding = stated_encoding(part)
+        if part.is_multipart() or encoding not in {"base64", "quoted-printable"}:
+            continue
+        decoded = part.get_payload(decode=True) or b""
+        written = written_in(part)
+        if encoding == "quoted-printable":
+            yield decoded
+            yield quoted_printable_as_defined(written)
+        else:
+            up_to_its_padding = written.partition(b"=")[0]
+            yield base64_in_whole_bytes(up_to_its_padding)
+            yield base64_with_its_last_bits_as_a_byte(up_to_its_padding)
 
 
 def uudecoded_whatever_its_letters(line):
