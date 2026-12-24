@@ -59,6 +59,88 @@ def yencoded(content):
 
 
 BLOCKS = (uuencoded(PAGE), in_base64_block(PAGE), yencoded(PAGE))
+FIRST_HALF = b"words of the first half.\r\n more\r\n"
+SECOND_HALF = b"words of the second half\r\n more\r\n"
+MIXED = b"Content-Type: multipart/mixed; boundary="
+
+
+def in_quoted_printable(content):
+    return b"".join(b"=%02X" % byte for byte in content[:-2]) + b"\n"
+
+
+def two_encoded_parts(boundary, line_end=b"\n", between=b""):
+    halves = [
+        b"--%s\nContent-Type: text/plain\nContent-Transfer-Encoding: base64\n\n%s"
+        % (boundary, base64.encodebytes(half))
+        for half in (FIRST_HALF, SECOND_HALF)
+    ]
+    closing = b"--" + boundary + b"--\n"
+    return between.join(halves).replace(b"\n", line_end) + closing
+
+
+def two_quoted_printable_parts(boundary):
+    halves = [
+        b"--%s\nContent-Type: text/plain\n%s\n%s"
+        % (boundary, QUOTED_PRINTABLE, in_quoted_printable(half))
+        for half in (FIRST_HALF, SECOND_HALF)
+    ]
+    return b"".join(halves) + b"--" + boundary + b"--\n"
+
+
+def a_block_across_two_parts(boundary):
+    begin, data, end = yencoded(FIRST_HALF + SECOND_HALF).partition(b"name=page.html\n")
+    middle = len(end) // 3
+    delimiter = b"--" + boundary + b"\n" + b"Content-Type: text/plain\n\n"
+    return delimiter + begin + data + end[:middle] + b"\n" + delimiter + end[middle:]
+
+
+def messages_with_two_parts(name):
+    parts = two_encoded_parts(name)
+    declared = HEADERS + MIXED + name + b"\n\n"
+    in_a_section_no_header_states = b"--Z\n" + MIXED + name + b"\n\n" + parts + b"--Z--\n"
+    encoded_message = base64.encodebytes(declared + a_block_across_two_parts(name))
+    return {
+        "declared": declared + parts,
+        "declared, in an attached message": section(
+            b"Content-Type: message/rfc822\n\n" + declared + parts
+        ),
+        "declared, with a blank behind the delimiter": declared
+        + parts.replace(name, name + b" \t"),
+        "declared, closed between the parts": declared
+        + two_encoded_parts(name, between=b"--" + name + b"--\n"),
+        "declared, a block across the parts": declared + a_block_across_two_parts(name),
+        "declared with a blank before the colon": declared.replace(b"Type:", b"Type :") + parts,
+        "declared after a line that is no header": HEADERS
+        + b"no header here\n"
+        + declared.removeprefix(HEADERS)
+        + parts,
+        "declared with an open quote": HEADERS + MIXED + b'"' + name + b"\n\n" + parts,
+        "declared with a comment": HEADERS + MIXED + name + b" (the boundary)\n\n" + parts,
+        "declared with a letter of 8 bits": HEADERS
+        + MIXED
+        + b'"\xe9'
+        + name
+        + b'"\n\n'
+        + two_encoded_parts(b"\xe9" + name),
+        "declared, the delimiters ending in carriage returns": declared
+        + two_encoded_parts(name, line_end=b"\r"),
+        "undeclared": HEADERS + b"\nwords\n\n" + parts,
+        "undeclared, under lines ending in both": HEADERS
+        + b"\nwords\n\n"
+        + parts.replace(b"\n", b"\r\n"),
+        "undeclared, in quoted-printable": HEADERS
+        + b"\nwords\n\n"
+        + two_quoted_printable_parts(name),
+        "undeclared, a block across the parts": HEADERS
+        + b"\nwords\n\n"
+        + a_block_across_two_parts(name),
+        "in a section no header states": HEADERS + b"\nwords\n\n" + in_a_section_no_header_states,
+        "in an encoded message": HEADERS
+        + b"Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\n"
+        + encoded_message,
+    }
+
+
 WORDS = b"Content-Type: text/plain\n\nwords"
 
 
@@ -129,9 +211,7 @@ class FindsWhatAMailReaderFinds(unittest.TestCase):
 
     def test_a_base64_block_that_goes_on_after_its_padding_is_read_as_a_part_is(self):
         going_on = base64.b64encode(b"first") + b"\n" + PAGE_IN_BASE64 + b"\n====\n"
-        self.assert_found(
-            HEADERS + b"\nbegin-base64 644 a\n" + going_on, b"first", b"first" + PAGE
-        )
+        self.assert_found(HEADERS + b"\nbegin-base64 644 a\n" + going_on, b"first", b"first" + PAGE)
 
     def test_a_block_is_found_behind_a_mark_and_under_an_encoded_name(self):
         for block in (
@@ -199,6 +279,46 @@ class FindsWhatAMailReaderFinds(unittest.TestCase):
         self.assertEqual([part for part in found if b"first" in part and b"second" in part], [])
         self.assertNotIn(b"".join(halves), found)
 
+    def test_no_content_goes_on_through_a_line_that_can_be_a_delimiter(self):
+        for length in range(1, 5):
+            for kind, message in messages_with_two_parts(b"B" * length).items():
+                with self.subTest(kind, length=length):
+                    extraction = Extraction(message)
+                    self.assertEqual(extraction.status, OPENED)
+                    joined = [
+                        found
+                        for found in extraction.content | extraction.blocks
+                        if b"first half" in found
+                        and b"second half" in found
+                        and found not in message
+                    ]
+                    self.assertEqual(joined, [])
+
+    def test_each_part_between_delimiters_no_header_states_is_found(self):
+        for kind, message in messages_with_two_parts(b"other").items():
+            if "a block" not in kind and "encoded message" not in kind:
+                with self.subTest(kind):
+                    found = Extraction(message).content
+                    for half in (FIRST_HALF, SECOND_HALF):
+                        self.assertTrue(any(part.startswith(half[:-2]) for part in found), found)
+
+    def test_a_mailbox_is_read_as_one_message_too_as_far_as_the_padding_of_its_base64(self):
+        behind = SEPARATOR + HEADERS + b"\n"
+        quoted = SEPARATOR + HEADERS + QUOTED_PRINTABLE + b"\n=66irst\n\n" + behind + b"=73econd"
+        self.assert_found(quoted, b"first\n\n" + behind + b"second", b"=73econd")
+        in_base64 = (
+            SEPARATOR
+            + HEADERS
+            + b"Content-Transfer-Encoding: base64\n\n"
+            + base64.encodebytes(b"word")
+            + b"\n"
+            + behind
+            + b"".join(b"A" * place + PAGE_IN_BASE64.rstrip(b"=") + b"\n" for place in range(4))
+        )
+        found = Extraction(in_base64).content
+        self.assertIn(b"word", found)
+        self.assertEqual([part for part in found if b"attached page" in part], [])
+
     def test_a_block_or_an_undeclared_section_ends_at_a_declared_delimiter(self):
         begin, data, end = yencoded(PAGE).partition(b"name=page.html\n")
         across = section(begin + data + end[:20] + b"\n--q\n" + end[20:])
@@ -241,10 +361,10 @@ class FindsWhatAMailReaderFinds(unittest.TestCase):
 
     def test_text_no_encoding_defines_ends_no_extraction(self):
         for message in (
-            section(WORDS).replace(b"boundary=q", b"boundary=\"\xff\xe9\""),
+            section(WORDS).replace(b"boundary=q", b'boundary="\xff\xe9"'),
             section(b"Content-Type: text/plain; charset=\xff\n\n\xff\xfe"),
             HEADERS + b"\n=ybegin line=1 size=99999999999999999999 name=a\nab\n=yend size=x\n",
-            HEADERS + b"\n--\\\"\nContent-Type: text/plain\n\nwords",
+            HEADERS + b'\n--\\"\nContent-Type: text/plain\n\nwords',
             b"\xef\xbb\xbf" + HEADERS + b"Content-Transfer-Encoding: \xe9\n\nwords",
         ):
             with self.subTest(message):
@@ -256,11 +376,17 @@ class FindsWhatAMailReaderFinds(unittest.TestCase):
             HEADERS + b"\n" + b"begin-base64 644 a\n" * 40000,
             HEADERS + b"\n" + b"begin 644 a\n#AAAA\n" * 40000,
             HEADERS + b"\n" + b"--a\nContent-Type: a\n" * 40000,
-            section(b"Content-Type: text/plain\n" + QUOTED_PRINTABLE + b"\n" + b" " * 900000 + b"x"),
             section(
-                b"Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\n" + b"QQ==" * 200000
+                b"Content-Type: text/plain\n" + QUOTED_PRINTABLE + b"\n" + b" " * 900000 + b"x"
+            ),
+            section(
+                b"Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\n"
+                + b"QQ==" * 200000
             ),
             SEPARATOR + HEADERS + b"\n" + SEPARATOR * 20000,
+            HEADERS + b"\n" + b"".join(b"--%d\nContent-Type: a\n\nx\n" % at for at in range(30000)),
+            HEADERS + MIXED + b"q\n\n" + b"--q\n\nx\n" * 100000,
+            section(*(b"\n=ybegin line=1 size=1 name=a\nk\n" for _ in range(20000))),
         ):
             started = time.monotonic()
             self.assertIn(Extraction(hostile).status, (OPENED, STOPPED_BY_A_LIMIT))
