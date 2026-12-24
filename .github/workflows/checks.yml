@@ -39,6 +39,17 @@ jobs:
           persist-credentials: false
       - run: poll-tests/run-tests
 
+  compare-debar-command:
+    name: test the comparison of a Debar commit against stand-in jobs
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: comparison-tests/run-tests
+
   mail-extractor:
     name: test the independent mail extractor
     runs-on: ubuntu-24.04

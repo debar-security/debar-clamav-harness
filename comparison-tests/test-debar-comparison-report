@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+REPORT = pathlib.Path(__file__).resolve().parent.parent / "debar-comparison-report"
+
+COMPILER = """#!/bin/sh
+set -eu
+[ "$1 $3 $5" = "--databases --image --account" ]
+echo compiled >> "$COMPILED"
+sleep 0.2
+[ ! -e "$2/broken" ]
+cat "$2"/* > "$4"
+echo account > "$6"
+"""
+DEBAR = """#!/bin/sh
+for argument in "$@"; do printf '%s\\n' "$argument"; done > "$HARNESS_REPORT"
+cat "$3" >> "$HARNESS_REPORT"
+"""
+
+
+class DebarComparisonReport(unittest.TestCase):
+    def setUp(self):
+        self.scratch = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.scratch)
+        for name, text in (("debar-compiler", COMPILER), ("debar", DEBAR)):
+            (self.scratch / name).write_text(text)
+            (self.scratch / name).chmod(0o755)
+        self.compiled = self.scratch / "compiled"
+
+    def databases(self, name, content):
+        directory = self.scratch / name
+        directory.mkdir()
+        (directory / "daily.cvd").write_text(content)
+        return directory
+
+    def start(self, databases, job, number=0, matching="every", scan_options="", options=()):
+        return subprocess.Popen(
+            [str(REPORT), str(self.scratch), str(self.scratch / "images"), str(self.scratch / f"{job}.image"), *options],
+            env={**os.environ, "COMPILED": str(self.compiled), "HARNESS_DATABASES": str(databases), "HARNESS_MATCHING": matching,
+                 "HARNESS_SCAN_OPTIONS": scan_options, "HARNESS_OBJECTS": str(self.scratch / "objects"),
+                 "HARNESS_STARTED_AT": "17", "HARNESS_INPUT": "input", "HARNESS_REPORT": str(self.scratch / f"{job}-{number}")})
+
+    def report(self, job, number=0):
+        return (self.scratch / f"{job}-{number}").read_text().splitlines()
+
+    def test_comparisons_with_the_same_databases_compile_one_image_between_them(self):
+        ours, theirs = self.databases("ours", "signatures"), self.databases("theirs", "signatures")
+
+        running = [self.start(databases, job, number) for databases, job in ((ours, "a"), (theirs, "b")) for number in range(4)]
+
+        self.assertEqual([each.wait() for each in running], [0] * 8)
+        self.assertEqual(self.compiled.read_text(), "compiled\n")
+        self.assertEqual(self.report("b", 3)[-1], "signatures")
+
+    def test_comparisons_with_other_databases_never_share_an_image(self):
+        running = [self.start(self.databases(name, name), name) for name in ("pinned", "own")]
+
+        self.assertEqual([each.wait() for each in running], [0, 0])
+        self.assertEqual([self.report(name)[-1] for name in ("pinned", "own")], ["pinned", "own"])
+
+    def test_an_image_that_does_not_compile_fails_the_scan_and_is_not_kept(self):
+        databases = self.databases("databases", "signatures")
+        (databases / "broken").touch()
+
+        self.assertNotEqual(self.start(databases, "a").wait(), 0)
+        self.assertNotEqual(self.start(databases, "a").wait(), 0)
+        self.assertEqual(self.compiled.read_text(), "compiled\n" * 2)
+
+    def test_debar_is_told_the_matching_the_options_and_the_settings_of_the_run(self):
+        databases = self.databases("databases", "signatures")
+
+        self.assertEqual(self.start(databases, "a", 0, options=["--unproved-extra-content"]).wait(), 0)
+        self.assertEqual(self.start(databases, "a", 1, "first", "--raw-only --max-files 3").wait(), 0)
+
+        common = ["comparison-report", "--image", str(self.scratch / "a.image"), "--objects", str(self.scratch / "objects"),
+                  "--certificate-validity-time", "17"]
+        ending = ["input", str(self.scratch / "a-0"), "signatures"]
+        self.assertEqual(self.report("a", 0), [*common, "--every-match", "--unproved-extra-content", *ending])
+        ending[1] = str(self.scratch / "a-1")
+        self.assertEqual(self.report("a", 1), [*common, "--raw-only", "--max-files", "3", *ending])
+
+
+if __name__ == "__main__":
+    unittest.main()
