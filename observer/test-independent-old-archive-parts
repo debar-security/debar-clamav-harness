@@ -1,0 +1,189 @@
+#!/usr/bin/python3 -I
+import pathlib
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+EXTRACTORS, FIXTURES = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, FIXTURES)
+from old_archives import (
+    LHA_CODERS,
+    LHA_COMMENT,
+    LHARK_SYSTEM,
+    LONGEST_PM1_RUN,
+    lha_archive,
+    lha_file,
+    lhark_coded,
+    with_its_last_byte_left_out,
+)
+from ole2_documents import filler
+
+LARGEST_PART = 1 << 20
+OPENED = 0
+NOT_SUCH_AN_ARCHIVE = 3
+STOPPED_BY_A_LIMIT = 4
+MORE_THAN_THE_BOUND = 0xFFFFFFF0
+
+FIRST = filler(700, "first")
+SECOND = filler(1500, "second")
+THIRD = filler(900, "third")
+COMMENT = b"a comment of some length"
+
+
+class Extraction:
+    def __init__(self, extractor, content):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "archive")
+            source.write_bytes(content)
+            parts = pathlib.Path(scratch, "parts")
+            parts.mkdir()
+            run = subprocess.run(
+                [sys.executable, "-I", f"{EXTRACTORS}/{extractor}", source, parts, str(LARGEST_PART)],
+                stderr=subprocess.PIPE,
+                timeout=60,
+            )
+            self.status = run.returncode
+            self.errors = run.stderr.decode()
+            self.credited = sorted(part.read_bytes() for part in parts.iterdir())
+            failed = pathlib.Path(scratch, "parts.failed")
+            refused = failed.read_text().splitlines() if failed.exists() else []
+            self.refused = [line.split("\t")[1] for line in refused]
+            self.written_beside = sorted(
+                path.name for path in pathlib.Path(scratch).iterdir() if not path.name.startswith(("archive", "parts"))
+            )
+
+
+def with_a_byte_changed(content, at):
+    return content[:at] + bytes([content[at] ^ 0xFF]) + content[at + 1 :]
+
+
+class ReadsArchives:
+    def assert_credited(self, content, *parts, refused=()):
+        extraction = Extraction(self.extractor, content)
+        self.assertEqual(extraction.status, OPENED, extraction.errors)
+        self.assertEqual(extraction.credited, sorted(parts))
+        self.assertEqual(extraction.refused, list(refused))
+        self.assertEqual(extraction.written_beside, [])
+
+    def assert_not_opened(self, content, status):
+        extraction = Extraction(self.extractor, content)
+        self.assertEqual(extraction.status, status, extraction.errors)
+        self.assertEqual(extraction.errors, "")
+
+    def test_a_file_of_another_kind_is_not_such_an_archive(self):
+        others = [
+            b"",
+            self.good[:1],
+            b"plain text that names " + self.good[:8],
+            b"PK\x03\x04" + bytes(40),
+            *(archive for name, archive in GOOD_ARCHIVES.items() if name != self.extractor),
+        ]
+        for other in others:
+            with self.subTest(start=other[:8]):
+                self.assert_not_opened(other, NOT_SUCH_AN_ARCHIVE)
+
+    def test_an_archive_larger_than_the_bound_is_not_read(self):
+        self.assert_not_opened(self.good + bytes(LARGEST_PART), STOPPED_BY_A_LIMIT)
+
+    def test_an_archive_cut_anywhere_credits_nothing_but_whole_files(self):
+        whole = Extraction(self.extractor, self.good).credited
+        for length in range(8, len(self.good), 41):
+            with self.subTest(length=length):
+                cut = Extraction(self.extractor, self.good[:length])
+                self.assertIn(cut.status, (OPENED, NOT_SUCH_AN_ARCHIVE))
+                self.assertEqual(cut.errors, "")
+                self.assertEqual([part for part in cut.credited if part not in whole], [])
+
+    def test_a_changed_byte_never_credits_other_content(self):
+        whole = Extraction(self.extractor, self.good).credited
+        for at in range(8, len(self.good), 41):
+            with self.subTest(at=at):
+                changed = Extraction(self.extractor, with_a_byte_changed(self.good, at))
+                self.assertIn(changed.status, (OPENED, STOPPED_BY_A_LIMIT))
+                self.assertEqual(changed.errors, "")
+                self.assertEqual([part for part in changed.credited if part not in whole], [])
+
+
+class LhaParts(ReadsArchives, unittest.TestCase):
+    extractor = "independent-lha-parts"
+    good = lha_archive(
+        lha_file(b"first", FIRST, level=1, with_check=True), lha_file(b"second", SECOND, b"-lh5-", 2, with_check=True)
+    )
+
+    def test_a_file_of_each_method_lhasa_reads_is_credited_at_each_header_level(self):
+        for method in sorted(set(LHA_CODERS) - {b"-lh2-", b"-lh3-", b"-lhd-"}):
+            content = {b"-pm1-": THIRD[:LONGEST_PM1_RUN]}.get(method, THIRD)
+            for level in range(4):
+                with self.subTest(method=method, level=level):
+                    self.assert_credited(lha_archive(lha_file(b"file", content, method, level)), content)
+
+    def test_a_file_lhark_packed_is_credited(self):
+        archive = lha_archive(lha_file(b"file", SECOND, b"-lh7-", 1, packed=lhark_coded(SECOND), system=LHARK_SYSTEM))
+        self.assert_credited(archive, SECOND)
+
+    def test_a_file_whose_packer_left_out_the_last_byte_is_credited(self):
+        content, packed = with_its_last_byte_left_out(
+            LHA_CODERS[b"-lh5-"], (filler(1000 + more, "left out") + bytes(2) for more in range(50))
+        )
+        self.assert_credited(lha_archive(lha_file(b"file", content, b"-lh5-", packed=packed)), content)
+
+    def test_a_file_of_a_method_no_reader_in_the_image_reads_is_refused(self):
+        for method in (b"-lh2-", b"-lh3-", b"-lh9-", b"-pm5-"):
+            packed = LHA_CODERS.get(method, bytes)(FIRST)
+            with self.subTest(method=method):
+                archive = lha_archive(lha_file(b"file", FIRST, method, packed=packed), lha_file(b"next", SECOND))
+                self.assert_credited(archive, SECOND, refused=["no-reader-for-its-method"])
+
+    def test_the_bytes_behind_the_system_in_a_header_the_header_fields_and_the_data_of_a_directory_are_credited(self):
+        archive = lha_archive(
+            lha_file(b"area", FIRST, area=b"U" + THIRD[:90]),
+            lha_file(b"area", FIRST, level=1, system=b"U", area=THIRD[:80]),
+            lha_file(b"fields", SECOND, level=2, extensions=[(LHA_COMMENT, COMMENT), (0x7A, THIRD[:50])]),
+            lha_file(b"folder", THIRD, b"-lhd-"),
+        )
+        self.assert_credited(archive, FIRST, THIRD[:90], FIRST, THIRD[:80], SECOND, COMMENT, THIRD[:50], THIRD)
+
+    def test_the_fields_of_a_header_nothing_vouches_for_are_refused(self):
+        lying = lha_file(b"file", FIRST, level=2, crc=1, extensions=[(LHA_COMMENT, COMMENT)])
+        self.assert_credited(lha_archive(lying), refused=["fails-its-check", "unchecked-header"])
+
+    def test_the_fields_of_a_header_whose_own_check_holds_are_credited_though_its_file_is_refused(self):
+        lying = lha_file(b"file", FIRST, level=2, crc=1, extensions=[(LHA_COMMENT, COMMENT)], with_check=True)
+        self.assert_credited(lha_archive(lying), COMMENT, refused=["fails-its-check"])
+
+    def test_a_header_whose_check_fails_is_refused_and_the_file_behind_it_credited(self):
+        for level, at in ((0, 1), (1, 1), (2, 13), (3, 13)):
+            with self.subTest(level=level):
+                damaged = with_a_byte_changed(lha_file(b"file", FIRST, level=level, with_check=level > 0), at)
+                self.assert_credited(
+                    lha_archive(damaged, lha_file(b"next", SECOND)), SECOND, refused=["damaged-header"]
+                )
+
+    def test_a_file_that_fails_its_check_or_is_cut_short_is_refused(self):
+        for method in (b"-lh0-", b"-lh1-", b"-lh5-", b"-lhx-"):
+            with self.subTest(method=method):
+                self.assert_credited(lha_archive(lha_file(b"file", SECOND, method, crc=1)), refused=["fails-its-check"])
+                self.assert_credited(lha_file(b"file", SECOND, method)[:-5], refused=["cut-short"])
+
+    def test_the_files_of_a_second_archive_are_credited(self):
+        self.assert_credited(self.good + lha_archive(lha_file(b"third", THIRD, b"-lh1-")), FIRST, SECOND, THIRD)
+
+    def test_a_name_with_a_path_or_an_option_in_it_is_never_used(self):
+        for name in (b"../../outside", b"/outside", b"-woutside"):
+            with self.subTest(name=name):
+                self.assert_credited(lha_archive(lha_file(name, SECOND, b"-lh5-", 2)), SECOND)
+
+    def test_a_file_that_says_it_is_larger_than_the_bound_stops_the_extraction(self):
+        lying = bytearray(lha_file(b"file", FIRST, b"-lh5-"))
+        lying[11:15] = struct.pack("<I", MORE_THAN_THE_BOUND)
+        lying[1] = sum(lying[2 : 2 + lying[0]]) & 0xFF
+        self.assert_not_opened(lha_archive(bytes(lying)), STOPPED_BY_A_LIMIT)
+
+
+GOOD_ARCHIVES = {kind.extractor: kind.good for kind in (LhaParts,)}
+
+if __name__ == "__main__":
+    unittest.main(argv=sys.argv[:1])

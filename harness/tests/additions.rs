@@ -2248,3 +2248,66 @@ fn the_additions_count_their_rules_with_the_lines_that_name_an_input() {
     assert_eq!(additions.len(), 1);
     assert!(!additions.is_empty());
 }
+
+const OLD_ARCHIVES: [(&str, Extractor); 1] = [("CL_TYPE_LHA_LZH", Extractor::LhaParts)];
+
+fn an_archive_in_an_old_archive_and_its_member(old_archive: &str) -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_ZIP", old_archive),
+        only_in_debar_at(&[7, 8], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+        detected_at(&[7, 8]),
+    ]
+}
+
+#[test]
+fn the_committed_additions_admit_a_part_of_an_old_archive_and_what_lies_in_it() {
+    for (old_archive, extractor) in OLD_ARCHIVES {
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions-old-archives.jsonl")],
+                &[(&[7], extractor), (&[7, 8], Extractor::Zip)],
+                an_archive_in_an_old_archive_and_its_member(old_archive),
+            ),
+            [],
+            "{old_archive}"
+        );
+    }
+}
+
+#[test]
+fn a_detection_in_a_part_of_an_old_archive_fails_while_only_another_extractor_found_the_part() {
+    let another = Extractor::Ole2Parts;
+    for (old_archive, _) in OLD_ARCHIVES {
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions-old-archives.jsonl")],
+                &[(&[7], another), (&[7, 8], Extractor::Zip)],
+                an_archive_in_an_old_archive_and_its_member(old_archive),
+            ),
+            [failing(
+                detected_at(&[7, 8]),
+                AdditionFailure::AdmittedCauseNotVerified {
+                    debar_path: ObjectPath(vec![sha(7)]),
+                    extractors: BTreeSet::from([another]),
+                }
+            )],
+            "{old_archive}"
+        );
+    }
+}
+
+#[test]
+fn an_object_only_debar_reached_in_an_old_archive_fails_every_job_but_the_one_over_old_archives() {
+    for (old_archive, extractor) in OLD_ARCHIVES {
+        let invented = only_in_debar_at(&[7], "CL_TYPE_BINARY_DATA", old_archive);
+
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions.jsonl")],
+                &[(&[7], extractor)],
+                vec![invented.clone()],
+            ),
+            [failing(invented, AdditionFailure::NotListed)]
+        );
+    }
+}
