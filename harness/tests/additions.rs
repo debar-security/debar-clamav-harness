@@ -2623,3 +2623,83 @@ fn an_object_only_debar_reached_in_a_disk_image_fails_every_job_but_the_one_over
         );
     }
 }
+
+const CONTAINERS_OF_XML_AND_XAR_PARTS: [&str; 4] = [
+    "CL_TYPE_XML_WORD",
+    "CL_TYPE_XML_XL",
+    "CL_TYPE_XDP",
+    "CL_TYPE_XAR",
+];
+
+fn a_part_of_a_document_or_an_archive(container: &str) -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_TEXT_ASCII", container),
+        detected_at(&[7]),
+    ]
+}
+
+#[test]
+fn the_committed_additions_admit_a_part_of_an_xml_document_or_a_xar_archive() {
+    for container in CONTAINERS_OF_XML_AND_XAR_PARTS {
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions-xml-and-xar.jsonl")],
+                &[(&[7], Extractor::XmlAndXarParts)],
+                a_part_of_a_document_or_an_archive(container),
+            ),
+            []
+        );
+    }
+}
+
+#[test]
+fn the_committed_additions_admit_what_a_part_of_an_xml_document_or_a_xar_archive_holds() {
+    for container in CONTAINERS_OF_XML_AND_XAR_PARTS {
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions-xml-and-xar.jsonl")],
+                &[(&[7], Extractor::XmlAndXarParts), (&[7, 8], Extractor::Zip),],
+                vec![
+                    only_in_debar_at(&[7], "CL_TYPE_ZIP", container),
+                    only_in_debar_at(&[7, 8], "CL_TYPE_TEXT_ASCII", "CL_TYPE_ZIP"),
+                    detected_at(&[7, 8]),
+                ],
+            ),
+            []
+        );
+    }
+}
+
+#[test]
+fn a_detection_in_a_part_of_a_document_fails_while_only_another_extractor_found_the_part() {
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions-xml-and-xar.jsonl")],
+            &[(&[7], Extractor::Zip)],
+            a_part_of_a_document_or_an_archive("CL_TYPE_XML_WORD"),
+        ),
+        [failing(
+            detected_at(&[7]),
+            AdditionFailure::AdmittedCauseNotVerified {
+                debar_path: ObjectPath(vec![sha(7)]),
+                extractors: BTreeSet::from([Extractor::Zip]),
+            }
+        )]
+    );
+}
+
+#[test]
+fn an_object_only_debar_reached_in_a_document_or_an_archive_fails_every_other_job() {
+    for container in CONTAINERS_OF_XML_AND_XAR_PARTS {
+        let invented = only_in_debar_at(&[7], "CL_TYPE_BINARY_DATA", container);
+
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions.jsonl")],
+                &[(&[7], Extractor::XmlAndXarParts)],
+                vec![invented.clone()],
+            ),
+            [failing(invented, AdditionFailure::NotListed)]
+        );
+    }
+}

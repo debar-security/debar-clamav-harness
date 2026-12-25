@@ -187,6 +187,17 @@ jobs:
           echo "$RUNNER_TEMP/7zz" >> "$GITHUB_PATH"
       - run: malware-coverage/test-scripts
 
+  xml-and-xar-extractor:
+    name: test the independent extractor of XML documents and XAR archives
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I observer/test-independent-xml-and-xar-parts observer/independent-xml-and-xar-parts fixtures
+
   compare-stand-in:
     name: compare the stand-in
     permissions:
