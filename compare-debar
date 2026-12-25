@@ -53,8 +53,11 @@ HARNESS_INDEX = "harness-index"
 HARNESS_ARCHIVE = "harness.tar"
 DEBAR_BUILD_LOG = "build-debar.txt"
 HARNESS_BUILD_LOG = "build-harness.txt"
+FETCH_REFERENCE_ANSWERS = "fetch-reference-answers"
+KEPT_ANSWERS = "kept-answers"
+ANSWERS_USED = "answers-used"
 MADE_BY_A_RUN = {
-    RESULT, UNFINISHED_RESULT, COMPARED, IMAGES, HARNESS_INDEX, f"{HARNESS_INDEX}.lock", HARNESS_ARCHIVE,
+    RESULT, UNFINISHED_RESULT, COMPARED, IMAGES, KEPT_ANSWERS, ANSWERS_USED, HARNESS_INDEX, f"{HARNESS_INDEX}.lock", HARNESS_ARCHIVE,
     DEBAR_BUILD_LOG, HARNESS_BUILD_LOG,
 }
 PASSED_STATUS = 0
@@ -64,6 +67,14 @@ NOT_COMPARED_STATUS = 2
 
 class CannotCompare(Exception):
     pass
+
+
+class Answers:
+    def __init__(self, kept, written_to, asked_again, asked_at):
+        self.kept = kept
+        self.written_to = written_to
+        self.asked_again = asked_again
+        self.asked_at = asked_at
 
 
 class Outcome(enum.Enum):
@@ -92,6 +103,9 @@ class Workspace:
 
     def comparison(self, comparison):
         return self.directory / COMPARED / directory_name(comparison)
+
+    def answers_used(self, comparison):
+        return self.directory / ANSWERS_USED / directory_name(comparison)
 
 
 def fields_given_once(pairs):
@@ -259,12 +273,61 @@ def last_lines(path):
     return "\n".join(path.read_text(errors="replace").splitlines()[-FAILURE_LINES_SHOWN:])
 
 
-def environment_of(comparison, directory, workspace, at_once):
+def keep_answers_to_use(workspace, asked):
+    kept = workspace.directory / KEPT_ANSWERS
+    kept.mkdir()
+    if asked.without_kept_answers:
+        print("Kept answers: none, as asked; the reference is asked everything", flush=True)
+    elif asked.kept_answers is not None:
+        for answers in asked.kept_answers.resolve(strict=True).glob("*.jsonl"):
+            shutil.copyfile(answers, kept / answers.name)
+        print(f"Kept answers: {asked.kept_answers}", flush=True)
+    else:
+        print(output_of([str(workspace.harness / FETCH_REFERENCE_ANSWERS), str(kept)], workspace.directory,
+                        environment_of_a_program()), flush=True)
+    return kept
+
+
+def merge_answers(parts, merged):
+    merged.mkdir(parents=True, exist_ok=True)
+    remove(merged.glob("*.jsonl"))
+    questions = sorted({answers.name for part in parts for answers in part.glob("*.jsonl")})
+    for question in questions:
+        asked = None
+        kept = {}
+        differing = set()
+        for part in parts:
+            if not (part / question).exists():
+                continue
+            with open(part / question, encoding="utf-8") as lines:
+                asked = next(lines)
+                for line in lines:
+                    fields = json.loads(line)
+                    about = json.dumps(fields["about"], sort_keys=True)
+                    known = kept.get(about)
+                    if known is not None and known[1]["answer"] != fields["answer"]:
+                        differing.add(about)
+                    if known is None or known[1]["asked_at"] < fields["asked_at"]:
+                        kept[about] = line, fields
+        for about in sorted(differing):
+            del kept[about]
+            print(f"The reference answered twice and otherwise the second time, so neither answer is kept: {about}", flush=True)
+        with open(merged / question, "w", encoding="utf-8") as answers:
+            answers.write(asked)
+            answers.writelines(kept[about][0] for about in sorted(kept))
+
+
+def environment_of(comparison, directory, workspace, at_once, answers):
     environment = environment_of_a_program()
     for setting in SETTINGS_OF_THE_JOB & comparison.keys():
         environment[setting.upper().replace("-", "_")] = comparison[setting]
     environment.setdefault("ADDITIONS", ADDITIONS)
     environment["AT_ONCE"] = str(at_once)
+    environment["KEPT_ANSWERS"] = str(answers.kept)
+    environment["ASKED_AT"] = str(answers.asked_at)
+    environment["ASK"] = "everything" if comparison["name"] in answers.asked_again else "what-is-not-kept"
+    if answers.written_to is not None:
+        environment["ANSWERS_WRITTEN_TO"] = str(workspace.answers_used(comparison))
     environment["COMPARISON_DIRECTORY"] = str(directory.relative_to(workspace.directory))
     report = [workspace.harness / "debar-comparison-report", workspace.debar / "target/release",
               workspace.directory / IMAGES, directory / "debar.image"]
@@ -277,7 +340,7 @@ def directory_name(comparison):
     return re.sub(r"[^a-z0-9]+", "-", comparison["name"].lower()).strip("-")
 
 
-def compare(comparison, workspace, at_once):
+def compare(comparison, workspace, at_once, answers):
     directory = workspace.comparison(comparison)
     directory.mkdir(parents=True)
     started = time.monotonic()
@@ -286,7 +349,7 @@ def compare(comparison, workspace, at_once):
         status = subprocess.run([str(workspace.harness / "comparison-job")], cwd=workspace.directory, stdin=subprocess.DEVNULL,
                                 stdout=output, stderr=subprocess.STDOUT, check=False,
                                 pass_fds=[workspace.lock.fileno()],
-                                env=environment_of(comparison, directory, workspace, at_once)).returncode
+                                env=environment_of(comparison, directory, workspace, at_once, answers)).returncode
     seconds = time.monotonic() - started
     lines = output_path.read_text(errors="replace").splitlines()
     summary = next((line for line in reversed(lines) if " inputs compared: " in line), "")
@@ -314,7 +377,7 @@ def remove(entries):
             entry.unlink()
 
 
-def compare_all(comparisons, workspace, processors, show_output):
+def compare_all(comparisons, workspace, processors, show_output, answers):
     large = collections.deque(comparison for comparison in comparisons if PROCESSORS in comparison)
     others = collections.deque(comparison for comparison in comparisons if PROCESSORS not in comparison)
     left_by_the_others = max(1, processors - 1) if others else processors
@@ -327,7 +390,7 @@ def compare_all(comparisons, workspace, processors, show_output):
                 comparison = waiting.popleft()
             except IndexError:
                 return
-            result = compare(comparison, workspace, at_once)
+            result = compare(comparison, workspace, at_once, answers)
             with reporting:
                 results[result.name] = result
                 if show_output:
@@ -384,6 +447,20 @@ def positive(text):
     return number
 
 
+def share(text):
+    part, whole = (positive(number) for number in text.split("/"))
+    if part > whole:
+        raise argparse.ArgumentTypeError("must be a share such as 1/7, or 1/1 for all")
+    return part, whole
+
+
+def in_share(comparisons, asked):
+    if asked is None:
+        return set()
+    part, whole = asked
+    return {comparison["name"] for number, comparison in enumerate(comparisons) if number % whole == part - 1}
+
+
 def arguments():
     parser = argparse.ArgumentParser(
         prog="compare-debar",
@@ -400,9 +477,21 @@ def arguments():
                         help="how many processors to use, each with about 1.5 GB of memory (every one)")
     parser.add_argument("--directory", type=pathlib.Path, default=HARNESS / "target/compare-debar",
                         help="where the checkouts, outputs and results go, a folder a commit (%(default)s)")
+    parser.add_argument("--without-kept-answers", action="store_true",
+                        help="throw the reference's kept answers away and ask it everything")
+    parser.add_argument("--kept-answers", metavar="DIRECTORY", type=pathlib.Path,
+                        help="use the reference's answers in this directory, not the published ones")
+    parser.add_argument("--ask-again", metavar="PART/WHOLE", type=share,
+                        help="in this share of the comparisons, such as 1/7, ask the reference everything all the same, and"
+                             " fail when it answers otherwise than it was kept")
+    parser.add_argument("--write-answers", metavar="DIRECTORY", type=pathlib.Path,
+                        help="write the reference's answers this run used to this directory, each new one scanned for twice")
     parser.add_argument("--show-output", action="store_true", help="print each comparison's whole output as it ends")
     parser.add_argument("--list", action="store_true", help="print the names of the comparisons as JSON, and stop")
-    return parser.parse_args()
+    asked = parser.parse_args()
+    if asked.without_kept_answers and (asked.kept_answers is not None or asked.ask_again is not None):
+        parser.error("--without-kept-answers leaves no kept answer to use or to check")
+    return asked
 
 
 def main():
@@ -421,8 +510,15 @@ def main():
     print(f"Debar {workspace.commit}: building it and harness {workspace.harness_name}", flush=True)
     prepare(workspace)
     print(f"Built in {time.monotonic() - started:.0f} s; running {len(to_run)} comparisons on {asked.processors} processors", flush=True)
-    results = compare_all(to_run, workspace, asked.processors, asked.show_output)
-    return write_result(workspace, results, len(comparisons), time.monotonic() - started)
+    answers = Answers(keep_answers_to_use(workspace, asked), asked.write_answers,
+                      in_share(comparisons, asked.ask_again), int(time.time()))
+    results = compare_all(to_run, workspace, asked.processors, asked.show_output, answers)
+    status = write_result(workspace, results, len(comparisons), time.monotonic() - started)
+    if asked.write_answers is not None:
+        if any(result.outcome is Outcome.NOT_COMPARED for result in results):
+            raise CannotCompare("a comparison was not made, so the answers are not written: they would not be all")
+        merge_answers([workspace.answers_used(comparison) for comparison in to_run], asked.write_answers)
+    return status
 
 
 if __name__ == "__main__":

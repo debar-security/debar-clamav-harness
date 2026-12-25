@@ -1,0 +1,134 @@
+name: Reference answers
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/reference-answers.yml
+      - publish-reference-answers
+      - fetch-reference-answers
+      - compare-debar
+      - comparison-job
+      - debar-comparisons.jsonl
+      - toolchain-image
+      - fixtures/**
+      - builder/**
+      - harness/**
+      - schema/**
+      - observer-image
+      - run-harness
+  schedule:
+    - cron: "17 3 * * 6"
+  workflow_dispatch:
+    inputs:
+      without-kept-answers:
+        description: Throw every kept answer away and make them again, as after a kept answer was found wrong.
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  ask:
+    name: ask the reference (${{ matrix.architecture }})
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            architecture: x86_64
+          - runner: ubuntu-24.04-arm
+            architecture: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the answers kept so far, made by main and nothing else
+        if: inputs.without-kept-answers != true
+        run: ./fetch-reference-answers "$RUNNER_TEMP/kept" --made-by-main
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Ask the reference what they do not answer, and everything once a week
+        run: |
+          answers=(--without-kept-answers)
+          if [ "$WITHOUT_KEPT_ANSWERS" != true ]; then
+              answers=(--kept-answers "$RUNNER_TEMP/kept")
+              if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+                  answers+=(--ask-again 1/1)
+              fi
+          fi
+          compared=0
+          ./compare-debar --debar main "${answers[@]}" --write-answers "$RUNNER_TEMP/answers" || compared=$?
+          if [ "$compared" -eq 1 ]; then
+              echo "Debar differs from the reference; its judgement is the comparison's, and the reference's answers stand." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$compared" -ne 0 ]; then
+              exit "$compared"
+          fi
+        env:
+          WITHOUT_KEPT_ANSWERS: ${{ inputs.without-kept-answers }}
+      - name: Pack them when they are other than those kept so far
+        id: pack
+        run: |
+          mkdir -p "$RUNNER_TEMP/kept"
+          if diff --recursive --brief "$RUNNER_TEMP/kept" "$RUNNER_TEMP/answers" > /dev/null; then
+              echo "No answer is new, gone or changed." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+          fi
+          tar --create --gzip --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
+              --file "$RUNNER_TEMP/reference-answers-$ARCHITECTURE.tar.gz" --directory "$RUNNER_TEMP/answers" .
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Hand them to the job that publishes them
+        if: steps.pack.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reference-answers-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/reference-answers-${{ matrix.architecture }}.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    name: publish the reference's answers
+    needs: ask
+    if: github.ref == 'refs/heads/main' && !cancelled()
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # replaces the archives of the release that holds the answers
+      id-token: write # names this workflow and main in the attestation
+      attestations: write # records that main's workflow made the archives
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: reference-answers-*
+          path: answers
+          merge-multiple: true
+      - name: See whether any answer changed
+        id: changed
+        run: |
+          if [ -n "$(find answers -name 'reference-answers-*.tar.gz' 2> /dev/null)" ]; then
+              echo "any=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.changed.outputs.any == 'true'
+        with:
+          subject-path: answers/reference-answers-*.tar.gz
+      - name: Publish them
+        if: steps.changed.outputs.any == 'true'
+        run: ./publish-reference-answers answers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

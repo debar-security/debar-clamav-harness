@@ -17,6 +17,8 @@ set -eu
 mkdir -p "$COMPARISON_DIRECTORY/harness-work"
 env > "$SEEN/$(basename "$COMPARISON_DIRECTORY")"
 echo "the whole output"
+answers="$SEEN/../answers-of-$(basename "$COMPARISON_DIRECTORY")"
+if [ -n "${ANSWERS_WRITTEN_TO:-}" ] && [ -d "$answers" ]; then mkdir -p "$ANSWERS_WRITTEN_TO"; cp "$answers"/* "$ANSWERS_WRITTEN_TO/"; fi
 case "$KNOWN_DIFFERENCES" in
     passes) : > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 0 new" ;;
     differs) echo "  lost.bin: Debar missed Win.Lost" > "$COMPARISON_DIRECTORY/failures.txt"; echo "2 inputs compared: 1 new"; exit 1 ;;
@@ -54,6 +56,8 @@ class CompareDebar(unittest.TestCase):
         self.program("harness/comparison-job", STAND_IN_JOB)
         for name in ("fetch-crates", "check-debar-limit-names", "in-toolchain"):
             self.program(f"harness/{name}", "#!/bin/sh\n")
+        self.program("harness/fetch-reference-answers",
+                     "#!/bin/sh\necho published > \"$1/published.jsonl\"\necho 'Kept answers: published'\n")
         (self.harness / ".gitignore").write_text("target/\n")
         (self.harness / "records").write_text("as committed")
         self.comparisons({"name": "the fixtures", "known-differences": "passes"})
@@ -563,6 +567,94 @@ echo "$1" >> "$SEEN/fetched"
 
         self.assertEqual(compared.returncode, 2)
         self.assertIn("unknown limit: new", compared.stderr)
+
+    def seen_by(self, name):
+        return dict(line.split("=", 1) for line in (self.seen / name).read_text().splitlines() if "=" in line)
+
+    def answers(self, comparison, question, *answers):
+        directory = self.scratch / f"answers-of-{comparison}"
+        directory.mkdir(exist_ok=True)
+        lines = [{"question": question}] + [{"about": about, "asked_at": at, "answer": answer} for about, at, answer in answers]
+        (directory / f"{question}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+    def test_the_published_answers_are_used_unless_others_or_none_are_asked_for(self):
+        own = self.scratch / "own"
+        own.mkdir()
+        (own / "mine.jsonl").write_text("mine")
+        kept = self.workspace() / "kept-answers"
+        for arguments, names in (((), ["published.jsonl"]), (("--kept-answers", str(own)), ["mine.jsonl"]),
+                                 (("--without-kept-answers",), [])):
+            with self.subTest(arguments):
+                compared = self.compare(*arguments)
+
+                self.assertEqual(compared.returncode, 0, compared.stderr)
+                self.assertIn("Kept answers: ", compared.stdout)
+                self.assertEqual([path.name for path in kept.iterdir()], names)
+                self.assertEqual(self.seen_by("the-fixtures")["KEPT_ANSWERS"], str(kept))
+                self.assertEqual(self.seen_by("the-fixtures")["ASK"], "what-is-not-kept")
+
+    def test_answers_that_could_not_be_checked_stop_the_run_before_any_comparison(self):
+        self.program("harness/fetch-reference-answers", "#!/bin/sh\necho 'not made by main' >&2\nexit 1\n")
+
+        compared = self.compare()
+
+        self.assertEqual(compared.returncode, 2)
+        self.assertIn("not made by main", compared.stderr)
+        self.assertEqual(list(self.seen.iterdir()), [])
+
+    def test_a_share_of_the_comparisons_asks_the_reference_again_and_every_share_together_is_all_of_them(self):
+        names = ["a", "b", "c", "d", "e"]
+        self.comparisons(*({"name": name, "known-differences": "passes"} for name in names))
+        asked_again = []
+        for part in (1, 2, 3):
+            self.assertEqual(self.compare("--ask-again", f"{part}/3").returncode, 0)
+            asked_again.append([name for name in names if self.seen_by(name)["ASK"] == "everything"])
+
+        self.assertEqual(asked_again, [["a", "d"], ["b", "e"], ["c"]])
+
+    def test_a_share_that_is_none_and_answers_asked_for_and_thrown_away_at_once_are_refused(self):
+        for arguments in (("--ask-again", "4/3"), ("--ask-again", "0/3"), ("--ask-again", "3"),
+                          ("--without-kept-answers", "--ask-again", "1/3"),
+                          ("--without-kept-answers", "--kept-answers", str(self.scratch))):
+            with self.subTest(arguments):
+                self.assertEqual(self.compare(*arguments).returncode, 2)
+                self.assertEqual(list(self.seen.iterdir()), [])
+
+    def test_every_comparison_of_a_run_asks_the_reference_as_of_one_moment(self):
+        self.comparisons({"name": "a", "known-differences": "passes"}, {"name": "b", "known-differences": "passes"})
+
+        self.assertEqual(self.compare().returncode, 0)
+
+        self.assertEqual(self.seen_by("a")["ASKED_AT"], self.seen_by("b")["ASKED_AT"])
+
+    def test_the_answers_every_comparison_used_are_written_together_without_those_that_differ(self):
+        self.comparisons({"name": "a", "known-differences": "passes"}, {"name": "b", "known-differences": "differs"})
+        self.answers("a", "one", ("x", 5, "clean"), ("y", 5, "found"), ("z", 5, "clean"))
+        self.answers("b", "one", ("x", 7, "clean"), ("y", 7, "clean"), ("w", 7, "clean"))
+        self.answers("b", "two", ("x", 7, "clean"))
+        written = self.scratch / "written"
+        written.mkdir()
+        (written / "earlier.jsonl").write_text("from an earlier run")
+
+        compared = self.compare("--write-answers", str(written))
+
+        self.assertEqual(compared.returncode, 1, compared.stderr)
+        read = {path.name: [json.loads(line) for line in path.read_text().splitlines()] for path in written.iterdir()}
+        self.assertEqual(sorted(read), ["one.jsonl", "two.jsonl"])
+        self.assertEqual(read["one.jsonl"], [{"question": "one"}, {"about": "w", "asked_at": 7, "answer": "clean"},
+                                             {"about": "x", "asked_at": 7, "answer": "clean"},
+                                             {"about": "z", "asked_at": 5, "answer": "clean"}])
+        self.assertIn('neither answer is kept: "y"', compared.stdout)
+
+    def test_no_answers_are_written_when_a_comparison_was_not_made(self):
+        self.comparisons({"name": "a", "known-differences": "passes"}, {"name": "b", "known-differences": "breaks"})
+        self.answers("a", "one", ("x", 5, "clean"))
+        written = self.scratch / "written"
+
+        compared = self.compare("--write-answers", str(written))
+
+        self.assertEqual(compared.returncode, 2)
+        self.assertFalse(written.exists())
 
     def test_every_row_of_the_table_is_accepted_and_names_files_that_exist(self):
         listed = subprocess.run([sys.executable, "-I", str(HARNESS / "compare-debar"), "--list"],
