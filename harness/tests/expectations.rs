@@ -524,3 +524,28 @@ fn every_compressed_stream_fixture_is_held_to_what_debar_must_report_and_must_no
             .is_disjoint(&required.required_inputs())
     );
 }
+
+#[test]
+fn every_nsis_fixture_is_held_to_what_debar_must_report_and_must_not_claim() {
+    let read = |lines: &str| Expectations::read(lines.as_bytes()).unwrap();
+    let required = read(include_str!("../../debar-expected-nsis.jsonl"));
+    let holding_no_installer = read(include_str!("../../debar-refused-nsis.jsonl"));
+    let refused_in_a_normal_scan = read(include_str!(
+        "../../debar-refused-nsis-in-a-normal-scan.jsonl"
+    ));
+
+    assert!(required.refused_inputs().is_empty());
+    assert_eq!(required.required_inputs().len(), 25);
+    assert_eq!(refused_in_a_normal_scan.refused_inputs().len(), 31);
+    assert!(
+        required
+            .required_inputs()
+            .is_subset(&refused_in_a_normal_scan.refused_inputs())
+    );
+    assert_eq!(holding_no_installer.refused_inputs().len(), 1);
+    assert!(
+        holding_no_installer
+            .refused_inputs()
+            .is_disjoint(&refused_in_a_normal_scan.refused_inputs())
+    );
+}
