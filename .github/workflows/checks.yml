@@ -129,6 +129,17 @@ jobs:
           persist-credentials: false
       - run: python3 -I observer/test-independent-symbian-content observer/independent-symbian-content fixtures
 
+  install-shield-extractor:
+    name: test the independent extractor of InstallShield setups
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I observer/test-independent-install-shield-content observer/independent-install-shield-content fixtures
+
   damaged-zip-extractor:
     name: test the independent extractor of damaged ZIP members
     runs-on: ubuntu-24.04

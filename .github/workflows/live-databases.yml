@@ -114,6 +114,8 @@ jobs:
             --expectations harness/debar-refused-binhex.jsonl
           FIXTURE_SETS=symbian judge symbian debar-known-differences-symbian.jsonl \
             --expectations harness/debar-refused-symbian.jsonl
+          FIXTURE_SETS=install-shield judge install-shield debar-known-differences-install-shield.jsonl \
+            --expectations harness/debar-refused-install-shield.jsonl
           FIXTURE_SETS=rar judge rar debar-known-differences-rar.jsonl
           FIXTURE_SETS="basic scan-core containers" judge raw-only debar-known-differences-scan-core.jsonl \
             --scan-options --raw-only

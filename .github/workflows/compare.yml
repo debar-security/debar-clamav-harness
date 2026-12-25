@@ -108,7 +108,9 @@ on:
           forks both scanners read), binhex-content (such files holding what the reference leaves
           out, and others that hold nothing of it), symbian (Symbian packages of the older
           form whose files both scanners read), symbian-content (packages of both forms holding what
-          the reference leaves out, and others that hold nothing of it), old-archives (ARJ,
+          the reference leaves out, and others that hold nothing of it), install-shield (InstallShield packages, records
+          and cabinets both scanners read), install-shield-content (setup streams, cabinets and
+          others holding what the reference leaves out, and some that hold nothing of it), old-archives (ARJ,
           LHA, EGG and ALZ archives, whole, damaged and with parts the reference leaves out) and
           switches (a file for each thing a line of a .cfg database turns off or changes, to scan
           with the databases fixtures/switches-off-databases or

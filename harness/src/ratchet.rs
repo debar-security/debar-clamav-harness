@@ -67,6 +67,7 @@ pub enum AdmittedCause {
     AlzPart,
     BinHexContent,
     SymbianContent,
+    InstallShieldContent,
 }
 
 struct VerifiedLink {
@@ -618,12 +619,12 @@ fn admitted_cause(
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, tnef-content, zip-member-listed-behind-bytes, binhex-content, symbian-content, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, tnef-content, zip-member-listed-behind-bytes, binhex-content, symbian-content, install-shield-content, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
             )
         }),
         _ => Err(malformed(
             line,
-            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, tnef-content, zip-member-listed-behind-bytes, binhex-content, symbian-content, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
+            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, tnef-content, zip-member-listed-behind-bytes, binhex-content, symbian-content, install-shield-content, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
         )),
     }
 }
@@ -645,7 +646,7 @@ fn refuse_an_unverified_cause_naming_no_content(
 }
 
 impl AdmittedCause {
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 20] = [
         Self::Zip64Entry,
         Self::PdfAttachment,
         Self::RarExtraContent,
@@ -665,6 +666,7 @@ impl AdmittedCause {
         Self::AlzPart,
         Self::BinHexContent,
         Self::SymbianContent,
+        Self::InstallShieldContent,
     ];
 
     #[must_use]
@@ -689,6 +691,7 @@ impl AdmittedCause {
             Self::AlzPart => "alz-part",
             Self::BinHexContent => "binhex-content",
             Self::SymbianContent => "symbian-content",
+            Self::InstallShieldContent => "install-shield-content",
         }
     }
 
@@ -718,6 +721,7 @@ impl AdmittedCause {
             Self::AlzPart => Some(Extractor::AlzParts),
             Self::BinHexContent => Some(Extractor::BinHexContent),
             Self::SymbianContent => Some(Extractor::SymbianContent),
+            Self::InstallShieldContent => Some(Extractor::InstallShieldContent),
             Self::UpxLzmaImage => None,
         }
     }
@@ -763,6 +767,7 @@ impl AdmittedCause {
             | Self::TnefContent
             | Self::BinHexContent
             | Self::SymbianContent
+            | Self::InstallShieldContent
             | Self::ZipMemberListedBehindBytes => {
                 inside.is_some_and(|container| container.verified_causes.contains(&self))
                     && !link.extractors.is_empty()
@@ -789,6 +794,7 @@ impl AdmittedCause {
             | Self::TnefContent
             | Self::BinHexContent
             | Self::SymbianContent
+            | Self::InstallShieldContent
             | Self::ZipMemberListedBehindBytes => true,
             Self::Zip64Entry
             | Self::PdfAttachment

@@ -1990,15 +1990,21 @@ const SZDD_TYPE: &str = "CL_TYPE_MSSZDD";
 const ONENOTE_TYPE: &str = "CL_TYPE_ONENOTE";
 const BINHEX_TYPE: &str = "CL_TYPE_BINHEX";
 const SYMBIAN_TYPE: &str = "CL_TYPE_SIS";
-const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor); 6] = [
+const INSTALL_SHIELD_TYPE: &str = "CL_TYPE_ISHIELD_MSI";
+const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor); 7] = [
     (TNEF_TYPE, "tnef-content", Extractor::TnefContent),
     (HELP_FILE_TYPE, "help-file-part", Extractor::HelpFileParts),
     (SZDD_TYPE, "szdd-content", Extractor::SzddContent),
     (ONENOTE_TYPE, "onenote-content", Extractor::OneNoteContent),
     (BINHEX_TYPE, "binhex-content", Extractor::BinHexContent),
     (SYMBIAN_TYPE, "symbian-content", Extractor::SymbianContent),
+    (
+        INSTALL_SHIELD_TYPE,
+        "install-shield-content",
+        Extractor::InstallShieldContent,
+    ),
 ];
-const ADDITIONS_OF_ONE_JOB: [(&str, &str); 2] = [
+const ADDITIONS_OF_ONE_JOB: [(&str, &str); 3] = [
     (
         BINHEX_TYPE,
         include_str!("../../debar-additions-binhex.jsonl"),
@@ -2006,6 +2012,10 @@ const ADDITIONS_OF_ONE_JOB: [(&str, &str); 2] = [
     (
         SYMBIAN_TYPE,
         include_str!("../../debar-additions-symbian.jsonl"),
+    ),
+    (
+        INSTALL_SHIELD_TYPE,
+        include_str!("../../debar-additions-install-shield.jsonl"),
     ),
 ];
 
