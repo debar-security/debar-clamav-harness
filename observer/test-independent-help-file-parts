@@ -91,6 +91,12 @@ class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
         file = HelpFile().compress(b"/1", ONE).compress(None, THREE).compress(b"/2", ONE)
         self.assert_holds(self.extraction_of(file.written()), THREE, ONE + THREE, THREE[-700:] + ONE)
 
+    def test_a_stretch_is_also_read_in_as_many_bytes_up_to_its_end_as_the_page_before_it_is_long(self):
+        file = HelpFile().compress(b"/1", ONE).compress(None, THREE).compress(b"/2", TWO)
+        self.assert_holds(self.extraction_of(file.written()), THREE[-len(ONE) :])
+        file = HelpFile().compress(b"/1", TWO).compress(None, HIDDEN).compress(b"/2", ONE)
+        self.assert_holds(self.extraction_of(file.written()), (TWO + HIDDEN)[-len(TWO) :])
+
     def test_calls_are_translated(self):
         calls = b"".join(b"\x90\xe8" + struct.pack("<i", number * 31 - 400) for number in range(3000))
         file = HelpFile(translation_size=1000000).compress(b"/calls", calls).compress(None, HIDDEN)
@@ -202,7 +208,7 @@ class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
 
     def test_a_file_without_a_compressed_section_is_read(self):
         credited = self.extraction_of(HelpFile().store(b"/s", STORED_PAGE).store(None, HIDDEN).written())
-        self.assertEqual(credited, {STORED_PAGE, HIDDEN, STORED_PAGE + HIDDEN})
+        self.assertEqual(credited, {STORED_PAGE, HIDDEN, STORED_PAGE + HIDDEN, (STORED_PAGE + HIDDEN)[-1500:]})
 
     def test_a_damaged_section_credits_only_what_is_stored(self):
         file = HelpFile().compress(b"/1", TWO).compress(None, HIDDEN).store(b"/s", STORED_PAGE)

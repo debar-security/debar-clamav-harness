@@ -183,6 +183,7 @@ def with_the_files_beside(stretch, places):
     for its_start, its_end in places:
         if its_end == start:
             yield its_start, end
+            yield end - (its_end - its_start), end
         if its_start == end:
             yield max(start, its_start - (its_end - its_start)), its_end
 
