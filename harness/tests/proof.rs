@@ -2418,7 +2418,9 @@ const BINHEX_FILE: &[u8] = b"(This file must be converted with BinHex 4.0) two s
 const BINHEX_PART: &[u8] = b"the data fork of the second stream";
 const SYMBIAN_FILE: &[u8] = b"\x7a\x1a\x20\x10 a package of Symbian 9";
 const SYMBIAN_PART: &[u8] = b"a file of the package of Symbian 9";
-const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 7] = [
+const INSTALL_SHIELD_FILE: &[u8] = b"ISSetupStream\0 the files of a setup";
+const INSTALL_SHIELD_PART: &[u8] = b"a file of the setup stream";
+const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 8] = [
     (Extractor::TnefContent, TNEF_FILE, TNEF_BODY),
     (Extractor::HelpFileParts, HELP_FILE, HELP_FILE_STRETCH),
     (Extractor::SzddContent, SZDD_FILE, SZDD_CONTENT),
@@ -2429,6 +2431,11 @@ const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 7] = [
         EVERY_STREAM,
     ),
     (Extractor::BinHexContent, BINHEX_FILE, BINHEX_PART),
+    (
+        Extractor::InstallShieldContent,
+        INSTALL_SHIELD_FILE,
+        INSTALL_SHIELD_PART,
+    ),
     (Extractor::SymbianContent, SYMBIAN_FILE, SYMBIAN_PART),
 ];
 
