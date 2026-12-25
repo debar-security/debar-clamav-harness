@@ -1987,10 +1987,12 @@ fn a_detection_in_an_ole2_part_fails_while_the_ole2_extractor_did_not_find_the_p
 const TNEF_TYPE: &str = "CL_TYPE_TNEF";
 const HELP_FILE_TYPE: &str = "CL_TYPE_MSCHM";
 const SZDD_TYPE: &str = "CL_TYPE_MSSZDD";
-const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor); 3] = [
+const ONENOTE_TYPE: &str = "CL_TYPE_ONENOTE";
+const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor); 4] = [
     (TNEF_TYPE, "tnef-content", Extractor::TnefContent),
     (HELP_FILE_TYPE, "help-file-part", Extractor::HelpFileParts),
     (SZDD_TYPE, "szdd-content", Extractor::SzddContent),
+    (ONENOTE_TYPE, "onenote-content", Extractor::OneNoteContent),
 ];
 
 fn admission_of(container_type: &str, verified_cause: &str) -> String {

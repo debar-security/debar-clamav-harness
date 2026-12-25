@@ -87,7 +87,10 @@ on:
           and with tables that mislead), help-file-parts (help files holding what no page
           covers, and look-alikes that hold none), szdd (files packed by COMPRESS.EXE, whole,
           damaged and cut), szdd-content (such files whose content only their format's own
-          reading gives, and others that hold none), rar (stored RAR 1.5-4 and RAR 5 archives:
+          reading gives, and others that hold none), onenote (OneNote
+          sections as a disk keeps them and as OneDrive hands them out, whole, damaged and cut),
+          onenote-content (such sections holding what the reference leaves out, and others that
+          hold none), rar (stored RAR 1.5-4 and RAR 5 archives:
           names, comments, encryption, compression, damage and a lone first volume),
           rar-carriers (a RAR 1.5-4 or RAR 5 archive ending a ZIP, gzip, tar, old CPIO, Office Open
           XML, Hangul or TNEF object, and the look-alikes that no archive ends),

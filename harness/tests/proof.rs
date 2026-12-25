@@ -2410,10 +2410,13 @@ const HELP_FILE: &[u8] = b"ITSF a help file with a stretch no listed page covers
 const HELP_FILE_STRETCH: &[u8] = b"a stretch no listed page covers";
 const SZDD_FILE: &[u8] = b"SZDD a file that keeps a letter of its name";
 const SZDD_CONTENT: &[u8] = b"what the file that keeps a letter holds";
-const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 3] = [
+const ONENOTE_SECTION: &[u8] = b"\xe4\x52\x5c\x7b a section with a picture";
+const ONENOTE_PICTURE: &[u8] = b"the picture of the section";
+const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 4] = [
     (Extractor::TnefContent, TNEF_FILE, TNEF_BODY),
     (Extractor::HelpFileParts, HELP_FILE, HELP_FILE_STRETCH),
     (Extractor::SzddContent, SZDD_FILE, SZDD_CONTENT),
+    (Extractor::OneNoteContent, ONENOTE_SECTION, ONENOTE_PICTURE),
 ];
 
 #[test]
