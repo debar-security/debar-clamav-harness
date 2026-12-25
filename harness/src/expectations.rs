@@ -76,17 +76,17 @@ enum Line {
         archive: Sha256,
         files: Vec<Sha256>,
     },
-    #[serde(rename = "detection_required")]
-    DetectionRequired {
-        input: Sha256,
-        path: ObjectPath,
-        signature: String,
-    },
     #[serde(rename = "extra_object_required")]
     ObjectRequired {
         input: Sha256,
         debar_path: ObjectPath,
         detections: BTreeSet<String>,
+    },
+    #[serde(rename = "detection_required")]
+    DetectionRequired {
+        input: Sha256,
+        path: ObjectPath,
+        signature: String,
     },
     #[serde(rename = "extra_content_refused")]
     ContentRefused { input: Sha256 },
@@ -208,11 +208,10 @@ impl Expectations {
             .difference(inputs_compared)
             .map(|input| Unmet::InputNotCompared { input: *input })
             .collect();
-        for (input, required) in self
-            .required
-            .iter()
-            .filter(|(input, _)| inputs_compared.contains(input))
-        {
+        for (input, required) in &self.required {
+            if !inputs_compared.contains(input) {
+                continue;
+            }
             for required in required {
                 required.check(*input, &reported, &mut unmet);
             }

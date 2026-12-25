@@ -35,23 +35,6 @@ fn required(input: u8, archive: u8, files: &[u8]) -> String {
     )
 }
 
-fn object_required(input: u8, path: &[u8], detections: &[&str]) -> String {
-    let path: Vec<String> = path
-        .iter()
-        .map(|object| format!("\"{}\"", hex(*object)))
-        .collect();
-    let detections: Vec<String> = detections
-        .iter()
-        .map(|signature| format!("\"{signature}\""))
-        .collect();
-    format!(
-        r#"{{"kind":"extra_object_required","input":"{}","debar_path":[{}],"detections":[{}]}}"#,
-        hex(input),
-        path.join(","),
-        detections.join(",")
-    )
-}
-
 fn detection_required(input: u8, path: &[u8], signature: &str) -> String {
     let path: Vec<String> = path
         .iter()
@@ -69,6 +52,23 @@ fn detected_as(names: &[&str], mut reported: Difference) -> Difference {
         *detections = names.iter().map(|name| (*name).to_owned()).collect();
     }
     reported
+}
+
+fn object_required(input: u8, path: &[u8], detections: &[&str]) -> String {
+    let path: Vec<String> = path
+        .iter()
+        .map(|object| format!("\"{}\"", hex(*object)))
+        .collect();
+    let detections: Vec<String> = detections
+        .iter()
+        .map(|signature| format!("\"{signature}\""))
+        .collect();
+    format!(
+        r#"{{"kind":"extra_object_required","input":"{}","debar_path":[{}],"detections":[{}]}}"#,
+        hex(input),
+        path.join(","),
+        detections.join(",")
+    )
 }
 
 fn refused(input: u8) -> String {
@@ -464,4 +464,30 @@ fn every_help_file_and_szdd_fixture_is_held_to_what_debar_must_report_and_must_n
         assert_eq!(refused.refused_inputs().len(), fixtures);
         assert!(refused.required_inputs().is_empty());
     }
+}
+
+#[test]
+fn every_tnef_fixture_is_held_to_what_debar_must_report_and_must_not_claim() {
+    let read = |lines: &str| Expectations::read(lines.as_bytes()).unwrap();
+    let required = read(include_str!("../../debar-expected-tnef-content.jsonl"));
+    let holding_none = read(include_str!("../../debar-refused-tnef-content.jsonl"));
+    let refused_in_a_normal_scan = read(include_str!(
+        "../../debar-refused-tnef-content-in-a-normal-scan.jsonl"
+    ));
+    let files = read(include_str!("../../debar-refused-tnef.jsonl"));
+
+    assert!(required.refused_inputs().is_empty());
+    assert_eq!(required.required_inputs().len(), 31);
+    assert_eq!(
+        required.required_inputs(),
+        refused_in_a_normal_scan.refused_inputs()
+    );
+    assert_eq!(holding_none.refused_inputs().len(), 6);
+    assert!(
+        holding_none
+            .refused_inputs()
+            .is_disjoint(&required.required_inputs())
+    );
+    assert_eq!(files.refused_inputs().len(), 41);
+    assert!(files.required_inputs().is_empty());
 }

@@ -13,6 +13,12 @@ UNUSED_ENTRY = bytes(68) + b"\xff" * 12 + bytes(48)
 POWERPOINT_SLIDES = 0x03E8
 POWERPOINT_STORAGE = 0x1011
 WORKBOOK_BEGINNING, WORKBOOK_END = 0x0809, 0x000A
+HANGUL_HEADER_BYTES = 256
+HANGUL_STORED_BLOCK = 3
+HANGUL_COMPRESSED, HANGUL_PASSWORD, HANGUL_DISTRIBUTION_COPY = 1, 2, 4
+HANGUL_KEY_SEED = 0x12345678
+CIPHER_BLOCK_BYTES = 16
+CIPHER_ROUNDS = 10
 
 
 class Stream:
@@ -125,13 +131,18 @@ def filler(length, seed):
     return (line * (length // len(line) + 1))[:length]
 
 
-def compressed(contents):
+def deflated(contents, block_bytes=LONGEST_STORED_BLOCK):
     blocks = b""
-    for at in range(0, max(len(contents), 1), LONGEST_STORED_BLOCK):
-        block = contents[at : at + LONGEST_STORED_BLOCK]
-        is_last = at + LONGEST_STORED_BLOCK >= len(contents)
+    for at in range(0, max(len(contents), 1), block_bytes):
+        block = contents[at : at + block_bytes]
+        is_last = at + block_bytes >= len(contents)
         blocks += struct.pack("<BHH", is_last, len(block), len(block) ^ 0xFFFF) + block
-    return struct.pack("<I", len(contents)) + ZLIB_HEADER + blocks + struct.pack(">I", zlib.adler32(contents))
+    return blocks
+
+
+def compressed(contents):
+    checksum = struct.pack(">I", zlib.adler32(contents))
+    return struct.pack("<I", len(contents)) + ZLIB_HEADER + deflated(contents) + checksum
 
 
 def package(label, contents, declared=None):
@@ -174,3 +185,91 @@ def workbook_record(kind, contents):
 def workbook_stream(*records):
     beginning = workbook_record(WORKBOOK_BEGINNING, bytes.fromhex("0006050000000000") + bytes(8))
     return Stream("Workbook", beginning + b"".join(records) + workbook_record(WORKBOOK_END, b""))
+
+
+def hangul_header(flags):
+    header = b"HWP Document File".ljust(32, b"\x00") + struct.pack("<II", 0x05010000, flags)
+    return Stream("FileHeader", header.ljust(HANGUL_HEADER_BYTES, b"\x00"))
+
+
+def hangul_deflated(contents):
+    return deflated(contents, HANGUL_STORED_BLOCK)
+
+
+def hangul_compressed(contents):
+    return hangul_deflated(contents) + struct.pack("<II", zlib.crc32(contents), len(contents))
+
+
+def doubled(value):
+    return value << 1 ^ (0x11B if value & 0x80 else 0)
+
+
+def cipher_substitutions():
+    substitutions = [0] * 256
+    value = inverse = 1
+    while not substitutions[1]:
+        value ^= doubled(value)
+        for bits in (1, 2, 4):
+            inverse ^= inverse << bits & 0xFF
+        inverse ^= 0x09 if inverse & 0x80 else 0
+        mixed = inverse
+        for bits in (1, 2, 3, 4):
+            mixed ^= (inverse << bits | inverse >> 8 - bits) & 0xFF
+        substitutions[value] = mixed ^ 0x63
+    substitutions[0] = 0x63
+    return substitutions
+
+
+def enciphered(contents, key):
+    substitutions = cipher_substitutions()
+    words = [key[at : at + 4] for at in range(0, len(key), 4)]
+    constant = 1
+    while len(words) < 4 * (CIPHER_ROUNDS + 1):
+        word = words[-1]
+        if len(words) % 4 == 0:
+            word = [substitutions[value] for value in (*word[1:], word[0])]
+            word[0] ^= constant
+            constant = doubled(constant)
+        words.append(bytes(one ^ other for one, other in zip(words[-4], word)))
+    keys = [b"".join(words[at : at + 4]) for at in range(0, len(words), 4)]
+    result = b""
+    for at in range(0, len(contents), CIPHER_BLOCK_BYTES):
+        state = [one ^ other for one, other in zip(contents[at : at + CIPHER_BLOCK_BYTES], keys[0])]
+        for number, round_key in enumerate(keys[1:], 1):
+            state = [substitutions[state[index * 5 % 16]] for index in range(16)]
+            if number < CIPHER_ROUNDS:
+                state = [
+                    value
+                    for column in range(0, 16, 4)
+                    for value in mixed_column(state[column : column + 4])
+                ]
+            state = [one ^ other for one, other in zip(state, round_key)]
+        result += bytes(state)
+    return result
+
+
+def mixed_column(column):
+    every = column[0] ^ column[1] ^ column[2] ^ column[3]
+    following = (*column[1:], column[0])
+    return [value ^ every ^ doubled(value ^ after) for value, after in zip(column, following)]
+
+
+def hangul_key_record(key, seed=HANGUL_KEY_SEED):
+    key_at = 4 + (seed & 0xF)
+    record = bytearray((struct.pack("<I", seed).ljust(key_at, b"\x00") + key).ljust(256, b"\x00"))
+    state = seed
+    masked = 0
+    while masked < len(record):
+        state = (state * 214013 + 2531011) & 0xFFFFFFFF
+        value = state >> 16 & 0xFF
+        state = (state * 214013 + 2531011) & 0xFFFFFFFF
+        for at in range(masked, min(masked + (state >> 16 & 0xF) + 1, len(record))):
+            if at >= 4:
+                record[at] ^= value
+        masked += (state >> 16 & 0xF) + 1
+    return b"\x1c\x00\x00\x10" + record
+
+
+def hangul_enciphered(contents, key):
+    whole = contents.ljust(-(-len(contents) // CIPHER_BLOCK_BYTES) * CIPHER_BLOCK_BYTES, b"\x00")
+    return hangul_key_record(key) + enciphered(whole, key)

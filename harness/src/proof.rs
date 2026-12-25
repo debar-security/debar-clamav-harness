@@ -58,7 +58,7 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 15] = [
         Self::Zip,
         Self::Zip64Entries,
         Self::PdfAttachments,
@@ -71,6 +71,9 @@ impl Extractor {
         Self::SzddContent,
         Self::ZipContentBeforeDamage,
         Self::LhaParts,
+        Self::TnefContent,
+        Self::ZipMembersListedBehindBytes,
+        Self::ZipMemberRecord,
     ];
 
     #[must_use]
@@ -88,6 +91,9 @@ impl Extractor {
             Self::SzddContent => "szdd-content",
             Self::ZipContentBeforeDamage => "zip-content-before-damage",
             Self::LhaParts => "lha-parts",
+            Self::TnefContent => "tnef-content",
+            Self::ZipMembersListedBehindBytes => "zip-members-listed-behind-bytes",
+            Self::ZipMemberRecord => "zip-member-record",
         }
     }
 
@@ -102,8 +108,31 @@ impl Extractor {
             | Self::HelpFileParts
             | Self::SzddContent
             | Self::ZipContentBeforeDamage
-            | Self::LhaParts => true,
-            Self::Zip | Self::Rar => false,
+            | Self::LhaParts
+            | Self::TnefContent
+            | Self::ZipMembersListedBehindBytes => true,
+            Self::Zip | Self::Rar | Self::ZipMemberRecord => false,
+        }
+    }
+
+    fn counts_directly_below(self, link_to_the_container: Option<&ExtractedLink>) -> bool {
+        match self {
+            Self::ZipMemberRecord => link_to_the_container
+                .is_some_and(|link| link.extractors.contains(&Self::ZipMembersListedBehindBytes)),
+            Self::Zip
+            | Self::Zip64Entries
+            | Self::PdfAttachments
+            | Self::Rar
+            | Self::RarExtraContent
+            | Self::RarEndingAnUnsearchedObject
+            | Self::MailParts
+            | Self::Ole2Parts
+            | Self::HelpFileParts
+            | Self::SzddContent
+            | Self::ZipContentBeforeDamage
+            | Self::LhaParts
+            | Self::TnefContent
+            | Self::ZipMembersListedBehindBytes => true,
         }
     }
 }
@@ -163,6 +192,9 @@ pub enum Extractor {
     SzddContent,
     ZipContentBeforeDamage,
     LhaParts,
+    TnefContent,
+    ZipMembersListedBehindBytes,
+    ZipMemberRecord,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -783,6 +815,7 @@ impl LoneProofs {
                 .iter()
                 .filter(|(_, members)| members.contains(object))
                 .map(|(extractor, _)| *extractor)
+                .filter(|extractor| extractor.counts_directly_below(links.last()))
                 .collect();
             if extractors.is_empty() {
                 let opened = self
