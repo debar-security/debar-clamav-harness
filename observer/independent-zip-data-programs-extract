@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+import collections
 import contextlib
 import io
 import json
@@ -26,6 +27,7 @@ MOST_SEARCHED = 32 << 20
 MOST_PRINTED_BY_ALL_PROGRAMS = 512 << 20
 MOST_COMPLAINTS_KEPT = 1 << 20
 MOST_MEMBERS = 5000
+MOST_MEMBERS_ASKED_FOR_ALONE = 200
 MOST_STRETCHES = 10000
 MOST_WRITTEN = 512 << 20
 MOST_DECODED = 4 << 30
@@ -41,8 +43,8 @@ ANOTHER_CHUNK = struct.Struct("<I")
 WHOLE, IN_ERROR, ENCRYPTED, EMPTY = 0, 1, 2, 3
 REFUSED_AS = {IN_ERROR: "in-error", ENCRYPTED: "encrypted", EMPTY: "empty"}
 NO_PASSWORD_OF_ANYONE = "independent-extract:no-entry-is-ever-decrypted:7f3c9a1e5b2d4086"
-LISTED_BY_UNZIP = re.compile(rb"^ *(\d+) +\S+ +\d+ +-?\d+% \S+ \S+ ([0-9a-f]{8})  ", re.MULTILINE)
-CHECKSUM_COMPLAINED_OF = re.compile(rb"bad CRC:? (?:0x)?([0-9a-f]{1,8})\b")
+LISTED_BY_UNZIP = re.compile(rb"^ *(\d+) +\S+ +\d+ +-?\d+% \S+ \S+ ([0-9a-f]{8})  (.*)$", re.MULTILINE)
+NAME_TAKEN_LITERALLY = re.compile(rb"[A-Za-z0-9_.][A-Za-z0-9_./ +=,()-]*")
 READ_AS_ZIP_BY_UNAR = ("Zip", "Self-extracting Zip")
 READ_AS_ZIP_BY_BSDTAR = re.compile(rb"^Archive Format: ZIP [^\n]*,  Compression: none$")
 
@@ -99,7 +101,7 @@ class PastABound(Exception):
     pass
 
 
-class TooSlow(Exception):
+class GaveUpOnAProgram(Exception):
     pass
 
 
@@ -122,12 +124,20 @@ class Extracted:
 
 
 class Listed:
-    def __init__(self, size, checksum, encrypted=False, in_error=False):
-        self.size, self.checksum, self.encrypted, self.in_error = size, checksum, encrypted, in_error
+    def __init__(self, size, checksum, encrypted, asked_for_as):
+        self.size = size if isinstance(size, int) and size >= 0 else None
+        self.checksum, self.encrypted, self.asked_for_as = checksum, encrypted, asked_for_as
 
-    def is_at(self, printed, start):
-        end = start + self.size
-        return end <= len(printed) and zlib.crc32(memoryview(printed)[start:end]) == self.checksum
+    def is_all_of(self, content):
+        return len(content) == self.size and (self.size == 0 or zlib.crc32(content) == self.checksum)
+
+
+class Ended:
+    def __init__(self, status, printed, complaints):
+        self.status, self.printed, self.complaints = status, printed, complaints
+
+    def without_complaint(self):
+        return self.status == 0 and not self.complaints
 
 
 class Programs:
@@ -158,7 +168,7 @@ class Programs:
                 while ready.get_map():
                     heard = ready.select(max(0, ends_at - time.monotonic()))
                     if time.monotonic() >= ends_at:
-                        raise TooSlow
+                        raise GaveUpOnAProgram
                     for key, _ in heard:
                         chunk = os.read(key.fd, READ_AT_ONCE)
                         if not chunk:
@@ -172,14 +182,14 @@ class Programs:
                             complaints += chunk
             status = running.wait(max(0, ends_at - time.monotonic()))
         except subprocess.TimeoutExpired as expired:
-            raise TooSlow from expired
+            raise GaveUpOnAProgram from expired
         finally:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(running.pid, signal.SIGKILL)
             running.wait()
             running.stdout.close()
             running.stderr.close()
-        return status, bytes(printed), bytes(complaints)
+        return Ended(status, bytes(printed), bytes(complaints))
 
 
 def hold_to_the_bounds_of_a_program():
@@ -193,114 +203,155 @@ def refuse_too_many(members):
     return members
 
 
-def pieces_of(printed, listed):
-    pieces = {}
-    start, end = 0, len(printed)
-    for number, member in enumerate(listed):
-        if member.size and member.is_at(printed, start):
-            pieces[number] = printed[start : start + member.size]
-            start += member.size
-    for number, member in reversed(list(enumerate(listed))):
-        if number not in pieces and member.size and end - member.size >= start and member.is_at(printed, end - member.size):
-            pieces[number] = printed[end - member.size : end]
-            end -= member.size
-    return pieces
+def contents_that_make_up(printed, listed):
+    contents, start = [], 0
+    for member in listed:
+        if member.size is None or member.encrypted:
+            return None
+        content = printed[start : start + member.size]
+        if not member.is_all_of(content):
+            return None
+        contents.append(content)
+        start += member.size
+    return contents if start == len(printed) else None
 
 
-def take_what_was_printed_together(extracted, program, printed, complaints, listed):
+def take_what_is_listed(extracted, program, listed, extract):
     refuse_too_many(listed)
-    pieces = pieces_of(printed, listed)
-    wrong = checksums_complained_of(complaints)
-    for number, member in enumerate(listed):
+    together = extract()
+    contents = contents_that_make_up(together.printed, listed) if together.without_complaint() else None
+    if contents is not None:
+        for number, content in enumerate(contents, 1):
+            extracted.take(f"{program}.{number}", content)
+        return
+    asked = 0
+    for number, member in enumerate(listed, 1):
+        place = f"{program}.{number}"
         if member.encrypted:
-            how = ENCRYPTED
+            extracted.take(place, None, ENCRYPTED)
         elif member.size == 0:
-            how = EMPTY
-        elif number not in pieces or member.in_error or member.checksum in wrong:
-            how = IN_ERROR
+            extracted.take(place, None, EMPTY)
+        elif member.size is None or member.asked_for_as is None:
+            extracted.take(place, None, IN_ERROR)
         else:
-            how = WHOLE
-        extracted.take(f"{program}.{number + 1}", pieces.get(number), how)
+            asked += 1
+            if asked > MOST_MEMBERS_ASKED_FOR_ALONE:
+                raise GaveUpOnAProgram
+            alone = extract(member.asked_for_as)
+            whole = alone.without_complaint() and member.is_all_of(alone.printed)
+            extracted.take(place, alone.printed, WHOLE if whole else IN_ERROR)
 
 
-def checksums_complained_of(complaints):
-    return {int(checksum, 16) for checksum in CHECKSUM_COMPLAINED_OF.findall(complaints)}
+def names_of_one_member_alone(names):
+    folded = [name.lower() for name in names]
+    times = collections.Counter(folded)
+    folders = {b"/".join(parts[:end]) for parts in (name.split(b"/") for name in folded) for end in range(1, len(parts))}
+    return [
+        name if NAME_TAKEN_LITERALLY.fullmatch(name) and times[alike] == 1 and alike not in folders else None
+        for name, alike in zip(names, folded)
+    ]
 
 
 def take_from_7_zip(programs, extracted):
-    reading = ("-tzip", "-p" + NO_PASSWORD_OF_ANYONE, "-bsp0", "--", programs.archive)
-    _, listing, _ = programs.run("7z", "l", "-slt", "-ba", *reading)
-    _, printed, complaints = programs.run("7z", "x", "-so", "-bso0", *reading)
-    errors = [line for line in complaints.splitlines() if line.startswith(b"ERROR: ")]
-    listed = []
+    reading = ("-tzip", "-p" + NO_PASSWORD_OF_ANYONE, "-bsp0")
+    listing = programs.run("7z", "l", "-slt", "-ba", *reading, "--", programs.archive).printed
+    names, told = [], []
     for described in filter(None, re.split(rb"(?:\A|\n\n)Path = ", listing.strip(b"\n"))):
         path, *lines = described.split(b"\n")
-        told = dict(line.split(b" = ", 1) for line in lines if b" = " in line)
-        size, checksum = told.get(b"Size", b""), told.get(b"CRC", b"")
-        listed.append(
-            Listed(
-                int(size) if size.isdigit() else None,
-                int(checksum, 16) if checksum else None,
-                told.get(b"Encrypted") != b"-",
-                any(line.endswith(b" : " + path) for line in errors),
-            )
+        names.append(path)
+        told.append(dict(line.split(b" = ", 1) for line in lines if b" = " in line))
+    listed = [
+        Listed(
+            int(each[b"Size"]) if each.get(b"Size", b"").isdigit() else None,
+            int(each[b"CRC"], 16) if each.get(b"CRC") else None,
+            each.get(b"Encrypted") != b"-",
+            name,
         )
-    take_what_was_printed_together(extracted, "7-zip", printed, b"", listed)
+        for each, name in zip(told, names_of_one_member_alone(names))
+    ]
+    take_what_is_listed(
+        extracted,
+        "7-zip",
+        listed,
+        lambda *names: programs.run("7z", "x", "-so", "-bso0", "-spd", *reading, "--", programs.archive, *names),
+    )
 
 
 def take_from_unzip(programs, extracted):
-    _, listing, _ = programs.run("unzip", "-qqv", programs.archive)
-    _, printed, complaints = programs.run("unzip", "-p", programs.archive)
-    listed = [Listed(int(size), int(checksum, 16)) for size, checksum in LISTED_BY_UNZIP.findall(listing)]
-    take_what_was_printed_together(extracted, "unzip", printed, complaints, listed)
+    listing = LISTED_BY_UNZIP.findall(programs.run("unzip", "-qqv", programs.archive).printed)
+    names = names_of_one_member_alone([name for _, _, name in listing])
+    listed = [Listed(int(size), int(checksum, 16), False, name) for (size, checksum, _), name in zip(listing, names)]
+    take_what_is_listed(
+        extracted, "unzip", listed, lambda *names: programs.run("unzip", "-p", programs.archive, *names)
+    )
 
 
 def take_from_unar(programs, extracted):
-    _, listing, _ = programs.run("lsar", "-json", programs.archive)
     try:
-        told = json.loads(listing)
+        listing = programs.run("lsar", "-json", programs.archive).printed
+        told = json.loads(listing.decode(errors="replace"), strict=False)
     except ValueError:
         return
     if told.get("lsarFormatName") not in READ_AS_ZIP_BY_UNAR:
         return
-    _, printed, _ = programs.run("unar", "-quiet", "-no-recursion", "-output-directory", "-", programs.archive)
     listed = [
-        Listed(member.get("XADFileSize"), member.get("ZipCRC32"), bool(member.get("XADIsEncrypted")))
+        Listed(
+            member.get("XADFileSize"),
+            member.get("ZipCRC32"),
+            bool(member.get("XADIsEncrypted")),
+            str(member["XADIndex"]) if "XADIndex" in member else None,
+        )
         for member in told.get("lsarContents", [])
     ]
-    take_what_was_printed_together(extracted, "unar", printed, b"", listed)
+    take_what_is_listed(
+        extracted,
+        "unar",
+        listed,
+        lambda *indexes: programs.run(
+            "unar", "-quiet", "-no-recursion", "-indexes", "-output-directory", "-", programs.archive, *indexes
+        ),
+    )
 
 
-def take_from_bsdtar(programs, extracted):
-    _, listing, _ = programs.run("bsdtar", "-tvvf", programs.archive)
-    if not READ_AS_ZIP_BY_BSDTAR.match(listing.rstrip(b"\n").rpartition(b"\n")[2]):
-        return
-    _, together, complaints = programs.run("bsdtar", "--passphrase", NO_PASSWORD_OF_ANYONE, "-xOf", programs.archive)
-    _, printed, _ = programs.run("bsdtar", "-cf", "-", "--format=pax", "@" + programs.archive)
-    wrong, start = checksums_complained_of(complaints), 0
+def regular_files_in(converted):
+    contents = []
     try:
-        with tarfile.open(fileobj=io.BytesIO(printed)) as archive:
+        with tarfile.open(fileobj=io.BytesIO(converted)) as archive:
             for number, member in enumerate(archive, 1):
                 if number > MOST_MEMBERS:
                     raise PastABound
                 if member.isreg():
-                    content = archive.extractfile(member).read()
-                    at = together.find(content, start)
-                    how = IN_ERROR if at == -1 or zlib.crc32(content) in wrong else WHOLE
-                    if at != -1:
-                        start = at + len(content)
-                    extracted.take(f"bsdtar.{number}", content, how)
+                    contents.append((number, archive.extractfile(member).read()))
     except tarfile.TarError:
+        return []
+    return contents
+
+
+def take_from_bsdtar(programs, extracted):
+    listing = programs.run("bsdtar", "-tvvf", programs.archive)
+    if not READ_AS_ZIP_BY_BSDTAR.match(listing.printed.rstrip(b"\n").rpartition(b"\n")[2]):
         return
+    together = programs.run("bsdtar", "--passphrase", NO_PASSWORD_OF_ANYONE, "-xOf", programs.archive)
+    converted = programs.run("bsdtar", "-cf", "-", "--format=pax", "@" + programs.archive)
+    contents = regular_files_in(converted.printed)
+    if not (
+        together.without_complaint()
+        and converted.without_complaint()
+        and b"".join(content for _, content in contents) == together.printed
+    ):
+        extracted.refused.append(("bsdtar", REFUSED_AS[IN_ERROR]))
+        return
+    for number, content in contents:
+        extracted.take(f"bsdtar.{number}", content)
 
 
 def take_from_ziptool(programs, extracted):
-    _, printed, _ = programs.run("ziptool", programs.archive, "get_num_entries", "0")
-    count = re.match(rb"(\d+) entr", printed)
+    count = re.match(rb"(\d+) entr", programs.run("ziptool", programs.archive, "get_num_entries", "0").printed)
     for number in refuse_too_many(range(int(count[1]) if count else 0)):
-        status, content, complaints = programs.run("ziptool", programs.archive, "cat", str(number))
-        how = WHOLE if status == 0 else ENCRYPTED if b"No password provided" in complaints else IN_ERROR
-        extracted.take(f"ziptool.{number + 1}", content, how)
+        ended = programs.run("ziptool", programs.archive, "cat", str(number))
+        encrypted = b"No password provided" in ended.complaints
+        how = WHOLE if ended.without_complaint() else ENCRYPTED if encrypted else IN_ERROR
+        extracted.take(f"ziptool.{number + 1}", ended.printed, how)
 
 
 def take_each_member_told(extracted, program, printed):
@@ -319,13 +370,13 @@ def take_each_member_told(extracted, program, printed):
 
 
 def take_from_python(programs, extracted):
-    _, printed, _ = programs.run("python3", "-I", "-c", EACH_MEMBER_BY_PYTHON, programs.archive)
-    take_each_member_told(extracted, "python", printed)
+    ended = programs.run("python3", "-I", "-c", EACH_MEMBER_BY_PYTHON, programs.archive)
+    take_each_member_told(extracted, "python", ended.printed)
 
 
 def take_from_perl(programs, extracted):
-    _, printed, _ = programs.run("perl", "-e", EACH_MEMBER_BY_PERL, programs.archive)
-    take_each_member_told(extracted, "perl", printed)
+    ended = programs.run("perl", "-e", EACH_MEMBER_BY_PERL, programs.archive)
+    take_each_member_told(extracted, "perl", ended.printed)
 
 
 TAKE_FROM_EACH_PROGRAM = (
@@ -459,7 +510,7 @@ def extracted_by_each_program(source):
         for program, take_from_it in TAKE_FROM_EACH_PROGRAM:
             try:
                 take_from_it(programs, extracted)
-            except TooSlow:
+            except GaveUpOnAProgram:
                 extracted.refused.append((program, "stopped"))
     if not extracted.contents and any(reason == "stopped" for _, reason in extracted.refused):
         raise PastABound

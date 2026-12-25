@@ -254,6 +254,9 @@ pub enum Unconfirmed {
         object: Sha256,
         elsewhere: Vec<ReachedElsewhere>,
     },
+    ContentOfPackedDataUnknown {
+        packed_data: Sha256,
+    },
     ObjectNotExported {
         object: Sha256,
     },
@@ -427,7 +430,13 @@ pub fn prove(
     let mut proofs = BTreeMap::new();
     let mut unreached = Vec::new();
     for request in requests {
-        let whole = whole_inputs.get(&request.detection.input);
+        let Some(whole) = whole_inputs.get(&request.detection.input) else {
+            proofs.insert(
+                request.detection.clone(),
+                Proof::NotConfirmed(Unconfirmed::NoProofScan),
+            );
+            continue;
+        };
         match judge_in_whole_input(&request.detection, whole) {
             WholeInputRun::Judged(proof) => {
                 proofs.insert(request.detection.clone(), proof);
@@ -448,6 +457,7 @@ pub fn prove(
                 beyond_the_reach_reached_elsewhere,
             } => unreached.push(LoneRequest {
                 request,
+                whole_input_run: whole,
                 deepest_reached: deepest,
                 reached_elsewhere_without_it,
                 beyond_the_reach_reached_elsewhere,
@@ -470,10 +480,7 @@ enum WholeInputRun {
     },
 }
 
-fn judge_in_whole_input(detection: &AddedDetection, whole: Option<&Report>) -> WholeInputRun {
-    let Some(whole) = whole else {
-        return WholeInputRun::Judged(Proof::NotConfirmed(Unconfirmed::NoProofScan));
-    };
+fn judge_in_whole_input(detection: &AddedDetection, whole: &Report) -> WholeInputRun {
     if whole.verdict() == Verdict::Trusted {
         return WholeInputRun::Judged(Proof::NotConfirmed(Unconfirmed::InputTrusted {
             input: detection.input,
@@ -612,6 +619,7 @@ fn reach_along<'report>(report: &'report Report, path: &[Sha256]) -> Option<Reac
 
 struct LoneRequest<'request> {
     request: &'request ProofRequest,
+    whole_input_run: &'request Report,
     deepest_reached: usize,
     reached_elsewhere_without_it: Vec<ReachedElsewhere>,
     beyond_the_reach_reached_elsewhere: BTreeMap<Sha256, Vec<ReachedElsewhere>>,
@@ -721,7 +729,12 @@ impl LoneProofs {
             for unreached in requests {
                 let chain = unreached.chain();
                 let shown = self.shown_prefix(unreached);
-                for container in chain.iter().take(shown.min(chain.len().saturating_sub(1))) {
+                let containers_on_the_path = shown.min(chain.len().saturating_sub(1));
+                for container in chain
+                    .iter()
+                    .take(containers_on_the_path)
+                    .chain(self.packed_data_detected(&chain))
+                {
                     if self.extracted.contains_key(container) {
                         continue;
                     }
@@ -791,6 +804,15 @@ impl LoneProofs {
         taken
     }
 
+    fn packed_data_detected<'chain>(&self, chain: &'chain [Sha256]) -> Option<&'chain Sha256> {
+        let (detected, containers) = chain.split_last()?;
+        self.extracted
+            .get(containers.last()?)?
+            .get(&Extractor::ZipDataProgramsExtract)?
+            .contains(detected)
+            .then_some(detected)
+    }
+
     fn shown_prefix(&self, unreached: &LoneRequest<'_>) -> usize {
         let chain = unreached.chain();
         (0..chain.len())
@@ -830,6 +852,7 @@ impl LoneProofs {
             Err(_) => &[],
         };
         Self::no_link_reached_elsewhere(unreached, verified)?;
+        self.no_packed_data_unpacked_elsewhere(unreached, verified)?;
         found
     }
 
@@ -966,6 +989,37 @@ impl LoneProofs {
                     })
                 })
         })
+    }
+
+    fn no_packed_data_unpacked_elsewhere(
+        &self,
+        unreached: &LoneRequest<'_>,
+        links: &[ExtractedLink],
+    ) -> Result<(), Unconfirmed> {
+        let packed = links
+            .iter()
+            .filter(|link| link.extractors.contains(&Extractor::ZipDataProgramsExtract))
+            .filter_map(|link| link.debar_path.0.last());
+        for packed_data in packed {
+            let contents = self
+                .extracted
+                .get(packed_data)
+                .and_then(|by_extractor| by_extractor.get(&Extractor::ZipPackedData))
+                .filter(|contents| !contents.is_empty())
+                .ok_or(Unconfirmed::ContentOfPackedDataUnknown {
+                    packed_data: *packed_data,
+                })?;
+            for content in contents {
+                let elsewhere = reached_anywhere(unreached.whole_input_run, *content);
+                if !elsewhere.is_empty() {
+                    return Err(Unconfirmed::LinkReachedElsewhere {
+                        object: *content,
+                        elsewhere,
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     fn is_bound_to_context(&self, signature: &str) -> bool {
@@ -1439,6 +1493,30 @@ fn reached_elsewhere(
     )
 }
 
+fn write_proof_scan_reached_a_limit(
+    formatter: &mut fmt::Formatter<'_>,
+    scanned: &Sha256,
+    limits: &BTreeSet<String>,
+) -> fmt::Result {
+    write!(
+        formatter,
+        "the reference's proof scan of {} reached a limit ({}), so it did not finish and proves nothing",
+        short_hash(scanned),
+        names_text(limits)
+    )
+}
+
+fn write_content_of_packed_data_unknown(
+    formatter: &mut fmt::Formatter<'_>,
+    packed_data: &Sha256,
+) -> fmt::Result {
+    write!(
+        formatter,
+        "no independent extractor said what the packed data {} holds, so whether the reference reaches that content elsewhere in the input is unknown",
+        short_hash(packed_data)
+    )
+}
+
 impl fmt::Display for Unconfirmed {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1448,17 +1526,17 @@ impl fmt::Display for Unconfirmed {
             Self::ProofScanCannotShowItFinished => formatter.write_str(
                 "no proof was made: a raw-only scan raises no alert when it reaches a limit, so a proof scan with the run's raw-only setting cannot show that it finished",
             ),
-            Self::ProofScanReachedALimit { scanned, limits } => write!(
-                formatter,
-                "the reference's proof scan of {} reached a limit ({}), so it did not finish and proves nothing",
-                short_hash(scanned),
-                names_text(limits)
-            ),
+            Self::ProofScanReachedALimit { scanned, limits } => {
+                write_proof_scan_reached_a_limit(formatter, scanned, limits)
+            }
             Self::ReachedElsewhereWithoutIt { object, elsewhere } => {
                 reached_elsewhere(formatter, object, elsewhere, WITHOUT_THE_DETECTION)
             }
             Self::LinkReachedElsewhere { object, elsewhere } => {
                 reached_elsewhere(formatter, object, elsewhere, SO_THE_REFERENCE_READS_IT)
+            }
+            Self::ContentOfPackedDataUnknown { packed_data } => {
+                write_content_of_packed_data_unknown(formatter, packed_data)
             }
             Self::ObjectTrusted { object } => write!(
                 formatter,

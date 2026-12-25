@@ -2898,6 +2898,93 @@ fn what_a_program_extracts_is_never_left_out_when_the_reference_reaches_it_elsew
     }
 }
 
+fn a_detection_on_packed_data_itself(whole: Seen, name: &str, packed: &'static [u8]) -> Proof {
+    let scratch = Scratch::new(name);
+    let request = scratch.request(ARCHIVE_READ_IN_ANOTHER_WAY, &[packed], "Html.Big");
+    let reference = a_reference_that_detects_what_a_program_extracts_alone(whole).scanning(
+        packed,
+        sees(Verdict::StrongIndicator, &[(packed, None, &["Html.Big"])]),
+    );
+    proof_of(&scratch, &request, &reference)
+}
+
+#[test]
+fn a_detection_on_packed_data_is_proved_only_while_the_reference_never_reaches_what_the_data_holds()
+{
+    for packed in [PACKED_BYTES, STORED_BYTES] {
+        assert_eq!(
+            a_detection_on_packed_data_itself(
+                an_archive_whose_member_the_reference_leaves_out(),
+                &format!("detected-as-packed-{}", packed.len()),
+                packed,
+            ),
+            Proof::Confirmed(Confirmation::ExtractedAndScanned {
+                object: content_of(packed),
+                scanned_in: content_of(packed),
+                links: vec![link(Extractor::ZipDataProgramsExtract, &[packed])],
+                reached_elsewhere_without_it: vec![],
+            })
+        );
+    }
+
+    let detected_there: [&[&str]; 2] = [&[], &["Html.Big"]];
+    for detections in detected_there {
+        let proof = a_detection_on_packed_data_itself(
+            sees(
+                Verdict::StrongIndicator,
+                &[
+                    (ARCHIVE_READ_IN_ANOTHER_WAY, None, &[]),
+                    (WHAT_THEY_UNPACK_TO, Some(0), detections),
+                ],
+            ),
+            &format!("detected-as-packed-unpacked-elsewhere-{}", detections.len()),
+            PACKED_BYTES,
+        );
+
+        assert!(matches!(
+            proof,
+            Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { object, .. })
+                if object == content_of(WHAT_THEY_UNPACK_TO)
+        ));
+    }
+}
+
+#[test]
+fn a_detection_on_packed_data_fails_while_what_the_data_holds_is_unknown() {
+    let scratch = Scratch::new("detected-as-packed-content-unknown");
+    let request = scratch.request(ARCHIVE_READ_IN_ANOTHER_WAY, &[MEMBER], "Html.Big");
+    let nothing_said_of_its_content = || {
+        ReferenceStandIn::default()
+            .scanning(
+                ARCHIVE_READ_IN_ANOTHER_WAY,
+                an_archive_whose_member_the_reference_leaves_out(),
+            )
+            .scanning(
+                MEMBER,
+                sees(Verdict::StrongIndicator, &[(MEMBER, None, &["Html.Big"])]),
+            )
+            .extracting_with(
+                Extractor::ZipDataProgramsExtract,
+                ARCHIVE_READ_IN_ANOTHER_WAY,
+                &[MEMBER],
+            )
+    };
+
+    for reference in [
+        nothing_said_of_its_content(),
+        nothing_said_of_its_content().stopped_by_a_limit(MEMBER, Extractor::ZipPackedData),
+    ] {
+        let proof = proof_of(&scratch, &request, &reference);
+        assert_eq!(
+            proof,
+            Proof::NotConfirmed(Unconfirmed::ContentOfPackedDataUnknown {
+                packed_data: content_of(MEMBER),
+            })
+        );
+        assert!(judged_with_an_admission_and_a_decision(&request, proof).fails());
+    }
+}
+
 #[test]
 fn bytes_that_unpack_count_for_nothing_below_a_link_that_does_not_show_a_program_extracts_them() {
     let found_by_another = Extractor::ALL
@@ -2927,6 +3014,7 @@ fn bytes_that_unpack_count_for_nothing_below_a_link_that_does_not_show_a_program
             ARCHIVE,
             &[VERIFIED_ENTRY],
         )
+        .extracting_with(Extractor::ZipPackedData, VERIFIED_ENTRY, &[VERIFIED_ENTRY])
         .extracting_with(another, VERIFIED_ENTRY, &[PACKED_BYTES]);
 
         assert_eq!(
