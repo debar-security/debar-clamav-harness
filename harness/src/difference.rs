@@ -190,6 +190,13 @@ impl ObjectPath {
     pub fn is_within(&self, ancestor: &Self) -> bool {
         self.0.starts_with(&ancestor.0)
     }
+
+    #[must_use]
+    pub fn reading_each_object_once(&self) -> Self {
+        let mut steps = self.0.clone();
+        steps.dedup();
+        Self(steps)
+    }
 }
 
 impl fmt::Display for ObjectPath {
