@@ -77,7 +77,8 @@ on:
           by spaces: basic (the harness's own fixtures), scan-core (binary data, compiled Python,
           AI models, ignored kinds, objects at offsets and handler-type rescans), containers
           (archives, documents and executables), cpio (CPIO archives of every variant, with
-          damaged headers, nested archives and large entries), ole2 (Word, Excel and PowerPoint
+          damaged headers, nested archives and large entries), autoit (compiled AutoIt scripts of
+          both formats, whole, damaged, nested and in a program), ole2 (Word, Excel and PowerPoint
           documents with packaged files, whole and damaged), ole2-parts (OLE2 documents holding
           parts the reference leaves out, and two that hold none), rar (stored RAR 1.5-4 and RAR 5
           archives: names, comments, encryption, compression, damage and a lone first volume),
@@ -91,7 +92,8 @@ on:
             reports, to scan with the databases fixtures/mail-links-databases), disk-images (ISO 9660 and
             UDF disk images with files the reference leaves out, and those it reads whole), zip-damage (ZIP and
           Office Open XML archives with a member whose compressed data is damaged part way, and
-          the look-alikes the reference scans or that hold nothing to scan) and switches (a file
+          the look-alikes the reference scans or that hold nothing to scan), old-archives (LHA
+          archives, whole, damaged and with parts the reference leaves out) and switches (a file
           for each thing a line of a .cfg database turns off or changes, to scan with the databases
           fixtures/switches-off-databases or fixtures/switches-changed-databases).
         required: false

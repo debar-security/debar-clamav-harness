@@ -57,6 +57,7 @@ pub enum AdmittedCause {
     Ole2Part,
     DiskImageFile,
     ZipContentBeforeDamage,
+    LhaPart,
 }
 
 struct VerifiedLink {
@@ -608,12 +609,12 @@ fn admitted_cause(
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, disk-image-file, zip-content-before-damage, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, disk-image-file, zip-content-before-damage, lha-part, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
             )
         }),
         _ => Err(malformed(
             line,
-            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, disk-image-file, zip-content-before-damage, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
+            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, disk-image-file, zip-content-before-damage, lha-part, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
         )),
     }
 }
@@ -635,7 +636,7 @@ fn refuse_an_unverified_cause_naming_no_content(
 }
 
 impl AdmittedCause {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Zip64Entry,
         Self::PdfAttachment,
         Self::RarExtraContent,
@@ -645,6 +646,7 @@ impl AdmittedCause {
         Self::Ole2Part,
         Self::DiskImageFile,
         Self::ZipContentBeforeDamage,
+        Self::LhaPart,
     ];
 
     #[must_use]
@@ -659,6 +661,7 @@ impl AdmittedCause {
             Self::Ole2Part => "ole2-part",
             Self::DiskImageFile => "disk-image-file",
             Self::ZipContentBeforeDamage => "zip-content-before-damage",
+            Self::LhaPart => "lha-part",
         }
     }
 
@@ -678,6 +681,7 @@ impl AdmittedCause {
             Self::Ole2Part => Some(Extractor::Ole2Parts),
             Self::DiskImageFile => Some(Extractor::DiskImageFiles),
             Self::ZipContentBeforeDamage => Some(Extractor::ZipContentBeforeDamage),
+            Self::LhaPart => Some(Extractor::LhaParts),
             Self::UpxLzmaImage => None,
         }
     }
@@ -709,7 +713,8 @@ impl AdmittedCause {
             Self::MailPart
             | Self::Ole2Part
             | Self::DiskImageFile
-            | Self::ZipContentBeforeDamage => {
+            | Self::ZipContentBeforeDamage
+            | Self::LhaPart => {
                 inside.is_some_and(|container| container.verified_causes.contains(&self))
                     && !link.extractors.is_empty()
             }
@@ -725,7 +730,8 @@ impl AdmittedCause {
             Self::MailPart
             | Self::Ole2Part
             | Self::DiskImageFile
-            | Self::ZipContentBeforeDamage => true,
+            | Self::ZipContentBeforeDamage
+            | Self::LhaPart => true,
             Self::Zip64Entry
             | Self::PdfAttachment
             | Self::RarExtraContent
