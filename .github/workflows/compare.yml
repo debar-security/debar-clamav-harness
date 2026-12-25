@@ -117,9 +117,10 @@ on:
           LHA, EGG and ALZ archives, whole, damaged and with parts the reference leaves out), xml-and-xar (Word and
           Excel 2003 XML, HWPML and XDP documents and XAR archives with content the reference
           leaves out, and those it reads whole, to scan with the databases
-          fixtures/xml-and-xar-databases) and
-          switches (a file for each thing a line of a .cfg database turns off or changes, to scan
-          with the databases fixtures/switches-off-databases or
+          fixtures/xml-and-xar-databases),
+          behind-an-end (archives and documents with an object directly behind their end, and the
+          look-alikes that hold none) and switches (a file for each thing a line of a .cfg database
+          turns off or changes, to scan with the databases fixtures/switches-off-databases or
           fixtures/switches-changed-databases).
         required: false
         type: string

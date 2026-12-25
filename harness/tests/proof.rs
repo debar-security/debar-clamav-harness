@@ -3052,6 +3052,68 @@ fn a_part_of_a_document_the_reference_leaves_out_is_proved_by_its_extractor_and_
     );
 }
 
+const FILE_THAT_GOES_ON: &[u8] = b"an archive, its end, zeros and an object behind them";
+const OBJECT_BEHIND_THE_END: &[u8] = b"an object behind the end";
+
+fn a_reference_that_detects_the_object_behind_the_end_alone(whole: Seen) -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .scanning(FILE_THAT_GOES_ON, whole)
+        .scanning(
+            OBJECT_BEHIND_THE_END,
+            sees(
+                Verdict::StrongIndicator,
+                &[(OBJECT_BEHIND_THE_END, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(
+            Extractor::ObjectsBehindAnEnd,
+            FILE_THAT_GOES_ON,
+            &[OBJECT_BEHIND_THE_END],
+        )
+}
+
+#[test]
+fn an_object_behind_an_end_is_proved_by_its_extractor_and_a_scan_alone() {
+    let scratch = Scratch::new("behind-an-end");
+    let request = scratch.request(FILE_THAT_GOES_ON, &[OBJECT_BEHIND_THE_END], "Html.Big");
+    let reference = a_reference_that_detects_the_object_behind_the_end_alone(sees(
+        Verdict::NothingFound,
+        &[(FILE_THAT_GOES_ON, None, &[])],
+    ));
+
+    assert_eq!(
+        proof_of(&scratch, &request, &reference),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(OBJECT_BEHIND_THE_END),
+            scanned_in: content_of(OBJECT_BEHIND_THE_END),
+            links: vec![link(
+                Extractor::ObjectsBehindAnEnd,
+                &[OBJECT_BEHIND_THE_END]
+            )],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+#[test]
+fn an_object_behind_an_end_the_reference_reads_elsewhere_is_never_one_it_leaves_out() {
+    let scratch = Scratch::new("behind-an-end-read-elsewhere");
+    let request = scratch.request(FILE_THAT_GOES_ON, &[OBJECT_BEHIND_THE_END], "Html.Big");
+    let reference = a_reference_that_detects_the_object_behind_the_end_alone(sees(
+        Verdict::StrongIndicator,
+        &[
+            (FILE_THAT_GOES_ON, None, &[]),
+            (NESTED, Some(0), &[]),
+            (OBJECT_BEHIND_THE_END, Some(1), &["Html.Big"]),
+        ],
+    ));
+
+    assert!(matches!(
+        proof_of(&scratch, &request, &reference),
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
+    ));
+}
+
 #[test]
 fn every_extractor_is_read_where_the_image_writes_what_it_finds() {
     let written: BTreeSet<&str> = include_str!("../../observer/independent-extract")

@@ -63,6 +63,7 @@ pub enum AdmittedCause {
     ArjPart,
     LhaPart,
     XmlOrXarPart,
+    ObjectBehindAnEnd,
     TnefContent,
     ZipMemberListedBehindBytes,
     EggPart,
@@ -623,12 +624,12 @@ fn admitted_cause(
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, tnef-content, zip-member-listed-behind-bytes, compressed-streams, binhex-content, symbian-content, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, object-behind-an-end, tnef-content, zip-member-listed-behind-bytes, compressed-streams, binhex-content, symbian-content, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
             )
         }),
         _ => Err(malformed(
             line,
-            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, tnef-content, zip-member-listed-behind-bytes, compressed-streams, binhex-content, symbian-content, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
+            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, object-behind-an-end, tnef-content, zip-member-listed-behind-bytes, compressed-streams, binhex-content, symbian-content, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
         )),
     }
 }
@@ -650,7 +651,7 @@ fn refuse_an_unverified_cause_naming_no_content(
 }
 
 impl AdmittedCause {
-    const ALL: [Self; 24] = [
+    const ALL: [Self; 25] = [
         Self::Zip64Entry,
         Self::PdfAttachment,
         Self::RarExtraContent,
@@ -666,6 +667,7 @@ impl AdmittedCause {
         Self::ArjPart,
         Self::LhaPart,
         Self::XmlOrXarPart,
+        Self::ObjectBehindAnEnd,
         Self::TnefContent,
         Self::ZipMemberListedBehindBytes,
         Self::EggPart,
@@ -695,6 +697,7 @@ impl AdmittedCause {
             Self::ArjPart => "arj-part",
             Self::LhaPart => "lha-part",
             Self::XmlOrXarPart => "xml-or-xar-part",
+            Self::ObjectBehindAnEnd => "object-behind-an-end",
             Self::TnefContent => "tnef-content",
             Self::ZipMemberListedBehindBytes => "zip-member-listed-behind-bytes",
             Self::EggPart => "egg-part",
@@ -729,6 +732,7 @@ impl AdmittedCause {
             Self::ArjPart => Some(Extractor::ArjParts),
             Self::LhaPart => Some(Extractor::LhaParts),
             Self::XmlOrXarPart => Some(Extractor::XmlAndXarParts),
+            Self::ObjectBehindAnEnd => Some(Extractor::ObjectsBehindAnEnd),
             Self::TnefContent => Some(Extractor::TnefContent),
             Self::ZipMemberListedBehindBytes => Some(Extractor::ZipMembersListedBehindBytes),
             Self::EggPart => Some(Extractor::EggParts),
@@ -779,6 +783,7 @@ impl AdmittedCause {
             | Self::ZipContentBeforeDamage
             | Self::ArjPart
             | Self::LhaPart
+            | Self::ObjectBehindAnEnd
             | Self::EggPart
             | Self::AlzPart
             | Self::CompressedStreams
@@ -810,6 +815,7 @@ impl AdmittedCause {
             | Self::ZipContentBeforeDamage
             | Self::ArjPart
             | Self::LhaPart
+            | Self::ObjectBehindAnEnd
             | Self::EggPart
             | Self::AlzPart
             | Self::CompressedStreams

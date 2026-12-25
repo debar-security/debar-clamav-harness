@@ -58,7 +58,7 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::Zip,
         Self::Zip64Entries,
         Self::PdfAttachments,
@@ -75,6 +75,7 @@ impl Extractor {
         Self::ArjParts,
         Self::LhaParts,
         Self::XmlAndXarParts,
+        Self::ObjectsBehindAnEnd,
         Self::TnefContent,
         Self::ZipMembersListedBehindBytes,
         Self::ZipMemberRecord,
@@ -106,6 +107,7 @@ impl Extractor {
             Self::ArjParts => "arj-parts",
             Self::LhaParts => "lha-parts",
             Self::XmlAndXarParts => "xml-and-xar-parts",
+            Self::ObjectsBehindAnEnd => "objects-behind-an-end",
             Self::TnefContent => "tnef-content",
             Self::ZipMembersListedBehindBytes => "zip-members-listed-behind-bytes",
             Self::ZipMemberRecord => "zip-member-record",
@@ -134,6 +136,7 @@ impl Extractor {
             | Self::ZipContentBeforeDamage
             | Self::ArjParts
             | Self::LhaParts
+            | Self::ObjectsBehindAnEnd
             | Self::EggParts
             | Self::AlzParts
             | Self::CompressedStreams
@@ -167,6 +170,7 @@ impl Extractor {
             | Self::ZipContentBeforeDamage
             | Self::ArjParts
             | Self::LhaParts
+            | Self::ObjectsBehindAnEnd
             | Self::EggParts
             | Self::AlzParts
             | Self::CompressedStreams
@@ -240,6 +244,7 @@ pub enum Extractor {
     ArjParts,
     LhaParts,
     XmlAndXarParts,
+    ObjectsBehindAnEnd,
     TnefContent,
     ZipMembersListedBehindBytes,
     ZipMemberRecord,
