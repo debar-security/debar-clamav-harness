@@ -81,10 +81,17 @@ on:
           both formats, whole, damaged, nested and in a program), ole2 (Word, Excel and PowerPoint
           documents with packaged files, whole and damaged), ole2-parts (OLE2 documents holding
           parts the reference leaves out, and three that hold none), tnef (TNEF files whose attached
-          files the reference takes out, joins, throws away or gives up), tnef-content (TNEF files
-          holding what the reference leaves out, and others that hold nothing of it), rar (stored
-          RAR 1.5-4 and RAR 5 archives: names, comments, encryption, compression, damage and a lone
-          first volume),
+          files the reference takes out, joins, throws away or gives up), tnef-content (TNEF
+          files holding what the reference leaves out, and others that hold nothing of it),
+          help-files (Windows help files with stored and compressed pages, whole, damaged, cut
+          and with tables that mislead), help-file-parts (help files holding what no page
+          covers, and look-alikes that hold none), szdd (files packed by COMPRESS.EXE, whole,
+          damaged and cut), szdd-content (such files whose content only their format's own
+          reading gives, and others that hold none), onenote (OneNote
+          sections as a disk keeps them and as OneDrive hands them out, whole, damaged and cut),
+          onenote-content (such sections holding what the reference leaves out, and others that
+          hold none), rar (stored RAR 1.5-4 and RAR 5 archives:
+          names, comments, encryption, compression, damage and a lone first volume),
           rar-carriers (a RAR 1.5-4 or RAR 5 archive ending a ZIP, gzip, tar, old CPIO, Office Open
           XML, Hangul or TNEF object, and the look-alikes that no archive ends),
           packed-executables (32-bit Windows executables packed by UPX, and the reference's own
@@ -97,12 +104,12 @@ on:
           the look-alikes the reference scans or that hold nothing to scan), zip-behind-bytes (ZIP
           archives behind other bytes, such as Java module files, with members only the directory
           tells of, and the look-alikes that hold none), zip-behind-bytes-told-otherwise (such
-          archives whose end records do not agree), old-archives (LHA
-          archives, whole, damaged and with parts the reference leaves out), xml-and-xar (Word and
-          Excel 2003 XML, HWPML and XDP documents and XAR archives with content the reference
-          leaves out, and those it reads whole, to scan with the databases
-          fixtures/xml-and-xar-databases) and switches (a file
-          for each thing a line of a .cfg database turns off or changes, to scan with the databases
+          archives whose end records do not agree), old-archives (ARJ,
+          LHA, EGG and ALZ archives, whole, damaged and with parts the reference leaves out),
+          xml-and-xar (Word and Excel 2003 XML, HWPML and XDP documents and XAR archives with
+          content the reference leaves out, and those it reads whole, to scan with the databases
+          fixtures/xml-and-xar-databases) and switches (a file for each thing a line of a .cfg
+          database turns off or changes, to scan with the databases
           fixtures/switches-off-databases or fixtures/switches-changed-databases).
         required: false
         type: string

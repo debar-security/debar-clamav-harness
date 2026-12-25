@@ -1,0 +1,485 @@
+#!/usr/bin/python3 -I
+import struct
+import sys
+import uuid
+
+NOT_A_ONENOTE_SECTION = 3
+STOPPED_BY_A_LIMIT = 4
+MOST_CONTENTS = 100000
+SECTION_FILE_TYPE = uuid.UUID("7b5c52e4-d88c-4da7-aeb1-5378d02996d3").bytes_le
+REVISION_STORE_FORMAT = uuid.UUID("109add3f-911b-49f5-a5d0-1791edc8aed8").bytes_le
+PACKAGE_FORMAT = uuid.UUID("638de92f-a6d4-4bc1-9a36-b3fc2511a5b7").bytes_le
+FORMAT_AT = 48
+STORE_HEADER_BYTES = 1024
+TRANSACTION_COUNT_AT, TRANSACTION_LOG_AT, ROOT_LIST_AT = 96, 160, 172
+EXPECTED_FILE_LENGTH_AT = 196
+TRANSACTION_ENTRY_BYTES, NEXT_CHUNK_BYTES = 8, 12
+LAST_ENTRY_OF_A_TRANSACTION = 1
+NO_CHUNK_AT = 0xFFFFFFFFFFFFFFFF
+FRAGMENT_START, FRAGMENT_END = 0xA4567AB1F5F7F4C4, 0x8BC215C38233BA4B
+FRAGMENT_TAIL_BYTES = 20
+END_OF_A_FRAGMENT_S_NODES = 0x0FF
+REFERS_TO_DATA, REFERS_TO_A_LIST = 1, 2
+START_WIDTHS, LENGTH_WIDTHS = ((8, 1), (4, 1), (2, 8), (4, 8)), ((4, 1), (8, 1), (1, 8), (2, 8))
+NODES_WITH_PROPERTIES = (0x02D, 0x02E, 0x041, 0x042, 0x0A4, 0x0A5, 0x0C4, 0x0C5)
+FILE_DATA_HEADER = uuid.UUID("bde316e7-2665-4511-a4c4-8d4d0b7a9eac").bytes_le
+FILE_DATA_FOOTER = uuid.UUID("71fba722-0f79-4a0b-bb13-899256426b24").bytes_le
+FILE_DATA_FIELDS_BYTES = 36
+PACKAGE_AT = 68
+PACKAGING_START = 0x7A << 3 | 0b110
+PACKAGING, ELEMENT_PACKAGE, ELEMENT = 0x7A, 0x15, 0x01
+FILE_BLOB, FILE_BLOB_CONTENT = 0x0A, 0x02
+OBJECT_GROUP, DECLARATIONS, GROUP_DATA = 0x05, 0x1D, 0x1E
+OBJECT_DECLARED, OBJECT_DATA, PROPERTIES_PARTITION = 0x18, 0x16, 1
+ELEMENT_PIECE, PIECE = 0x06, 0x6A
+VALUE_WIDTHS = {0x1: 0, 0x2: 0, 0x3: 1, 0x4: 2, 0x5: 4, 0x6: 8, 0x8: 0, 0xA: 0, 0xC: 0}
+SIZED_BYTES, COUNTED_REFERENCES, SETS_OF_ONE_KIND, NESTED_SET = 0x7, (0x9, 0xB, 0xD), 0x10, 0x11
+SMALLEST_VALUE_THAT_MAY_BE_A_FILE = 64
+HIGHEST_HIGH_BYTE_OF_A_TEXT = 0x20
+SHORT_START, SHORT_END, LONG_START, LONG_END = range(4)
+LENGTH_FOLLOWS = 0x7FFF
+SERIAL_NUMBER_BYTES = 24
+GUID_BYTES = 16
+
+
+class NotSureOfTheSection(Exception):
+    pass
+
+
+class NotSureOfTheProperties(Exception):
+    pass
+
+
+class TooMany(Exception):
+    pass
+
+
+class Refusals:
+    def __init__(self, file):
+        self.file = file
+
+    def add(self, at, reason):
+        self.file.write(f"{at}\t{reason}\n")
+
+
+def files_of_a_revision_store(content, not_sure):
+    at = content.find(FILE_DATA_HEADER, STORE_HEADER_BYTES)
+    while at >= 0:
+        start = at + FILE_DATA_FIELDS_BYTES
+        resume_at = at + len(FILE_DATA_HEADER)
+        if start <= len(content):
+            length = struct.unpack_from("<Q", content, at + len(FILE_DATA_HEADER))[0]
+            end = start + length
+            footer_at = end + -(end - at) % 8
+            if content[footer_at : footer_at + GUID_BYTES] == FILE_DATA_FOOTER:
+                yield f"file-{at}", content[start:end]
+                at = content.find(FILE_DATA_HEADER, footer_at + GUID_BYTES)
+                continue
+        not_sure.add(at, "damaged-file-data")
+        at = content.find(FILE_DATA_HEADER, resume_at)
+
+
+class Reader:
+    def __init__(self, content, at=0, end=None):
+        self.content, self.at = content, at
+        self.end = len(content) if end is None else end
+
+    def take(self, length):
+        start = self.at
+        if length > self.end - start:
+            raise NotSureOfTheSection
+        self.at = start + length
+        return self.content[start : self.at]
+
+    def number(self, width):
+        return int.from_bytes(self.take(width), "little")
+
+    def compact_number(self):
+        first = self.number(1)
+        if first == 0:
+            return 0
+        more = (first & -first).bit_length() - 1
+        if more == 7:
+            if first != 0x80:
+                raise NotSureOfTheSection
+            return self.number(8)
+        return (first | self.number(more) << 8) >> more + 1
+
+    def skip_identity(self):
+        first = self.number(1)
+        if first == 0:
+            return
+        shapes = {0x04: (0x07, 0), 0x20: (0x3F, 1), 0x40: (0x7F, 2), 0x80: (0xFF, 4)}
+        for mark, (mask, more) in shapes.items():
+            if first & mask == mark:
+                self.take(more + GUID_BYTES)
+                return
+        raise NotSureOfTheSection
+
+    def skip_serial_number(self):
+        first = self.number(1)
+        if first == 0x80:
+            self.take(SERIAL_NUMBER_BYTES)
+        elif first != 0:
+            raise NotSureOfTheSection
+
+
+def is_a_text(value):
+    return len(value) % 2 == 0 and all(high <= HIGHEST_HIGH_BYTE_OF_A_TEXT for high in value[1::2])
+
+
+def skip_identities_of_an_object(reader):
+    objects = reader.number(4)
+    reader.take(4 * (objects & 0xFFFFFF))
+    if objects >> 31:
+        return
+    spaces = reader.number(4)
+    reader.take(4 * (spaces & 0xFFFFFF))
+    if spaces >> 30 & 1:
+        reader.take(4 * (reader.number(4) & 0xFFFFFF))
+
+
+def byte_values_of_a_set(reader):
+    shapes = [reader.number(4) >> 26 & 0x1F for _ in range(reader.number(2))]
+    for shape in shapes:
+        if shape in VALUE_WIDTHS:
+            reader.take(VALUE_WIDTHS[shape])
+        elif shape in COUNTED_REFERENCES:
+            reader.take(4)
+        elif shape == SIZED_BYTES:
+            length = reader.number(4)
+            yield reader.at, reader.take(length)
+        elif shape == NESTED_SET:
+            yield from byte_values_of_a_set(reader)
+        elif shape == SETS_OF_ONE_KIND:
+            count = reader.number(4)
+            if count and reader.number(4) >> 26 & 0x1F != NESTED_SET:
+                raise NotSureOfTheSection
+            for _ in range(count):
+                yield from byte_values_of_a_set(reader)
+        else:
+            raise NotSureOfTheSection
+
+
+def past_its_first_zeros(content):
+    return content.lstrip(b"\x00")
+
+
+def contents_of_an_object(reader):
+    try:
+        skip_identities_of_an_object(reader)
+        values = list(byte_values_of_a_set(reader))
+    except NotSureOfTheSection as error:
+        raise NotSureOfTheProperties from error
+    found = [
+        (f"value-{at}", value)
+        for at, value in values
+        if len(value) >= SMALLEST_VALUE_THAT_MAY_BE_A_FILE and not is_a_text(value)
+    ]
+    return [*found, (f"after-the-properties-{reader.at}", past_its_first_zeros(reader.take(reader.end - reader.at)))]
+
+
+def sure_contents_of_an_object(reader, not_sure):
+    start = reader.at
+    try:
+        return contents_of_an_object(reader)
+    except NotSureOfTheProperties:
+        not_sure.add(start, "damaged-properties")
+        return []
+
+
+class ChunksThatShareNoBytes:
+    def __init__(self, content):
+        self.content, self.bytes_left = content, len(content)
+
+    def chunk(self, start, length):
+        self.bytes_left -= length
+        if self.bytes_left < 0 or start + length > len(self.content):
+            raise NotSureOfTheSection
+        return Reader(self.content, start, start + length)
+
+
+def nodes_committed_in_each_list(content, chunks):
+    transactions = struct.unpack_from("<I", content, TRANSACTION_COUNT_AT)[0]
+    start, length = struct.unpack_from("<QI", content, TRANSACTION_LOG_AT)
+    committed, seen = {}, set()
+    while transactions:
+        if start in seen or length < NEXT_CHUNK_BYTES:
+            raise NotSureOfTheSection
+        seen.add(start)
+        log = chunks.chunk(start, length)
+        for _ in range((length - NEXT_CHUNK_BYTES) // TRANSACTION_ENTRY_BYTES):
+            source, nodes = log.number(4), log.number(4)
+            if source != LAST_ENTRY_OF_A_TRANSACTION:
+                committed[source] = nodes
+                continue
+            transactions -= 1
+            if not transactions:
+                return committed
+        log.at = log.end - NEXT_CHUNK_BYTES
+        start, length = log.number(8), log.number(4)
+    raise NotSureOfTheSection
+
+
+class Node:
+    def __init__(self, reader):
+        start = reader.at
+        header = reader.number(4)
+        self.kind, size, self.refers_to = header & 0x3FF, header >> 10 & 0x1FFF, header >> 27 & 0xF
+        self.start = self.length = None
+        if self.refers_to in (REFERS_TO_DATA, REFERS_TO_A_LIST):
+            width, unit = START_WIDTHS[header >> 23 & 3]
+            self.start = reader.number(width) * unit
+            width, unit = LENGTH_WIDTHS[header >> 25 & 3]
+            self.length = reader.number(width) * unit
+        if self.kind != END_OF_A_FRAGMENT_S_NODES:
+            if reader.at > start + size:
+                raise NotSureOfTheSection
+            reader.take(start + size - reader.at)
+
+
+def nodes_of_a_list(chunks, start, length, committed, read):
+    left = None
+    while left is None or left:
+        if start in read:
+            raise NotSureOfTheSection
+        read.add(start)
+        fragment = chunks.chunk(start, length)
+        magic, identity, _ = fragment.number(8), fragment.number(4), fragment.number(4)
+        if left is None:
+            if identity not in committed:
+                raise NotSureOfTheSection
+            of_the_list, left = identity, committed[identity]
+        end = fragment.end
+        fragment.end -= FRAGMENT_TAIL_BYTES
+        if magic != FRAGMENT_START or identity != of_the_list or fragment.end < fragment.at:
+            raise NotSureOfTheSection
+        while left and fragment.end - fragment.at >= 4:
+            node = Node(fragment)
+            if node.kind == END_OF_A_FRAGMENT_S_NODES:
+                break
+            left -= 1
+            yield node
+        fragment.at, fragment.end = end - FRAGMENT_TAIL_BYTES, end
+        start, length = fragment.number(8), fragment.number(4)
+        if fragment.number(8) != FRAGMENT_END or left and start == NO_CHUNK_AT:
+            raise NotSureOfTheSection
+
+
+def values_of_a_revision_store(content, not_sure):
+    chunks = ChunksThatShareNoBytes(content)
+    committed = nodes_committed_in_each_list(content, chunks)
+    lists, read, objects = [struct.unpack_from("<QI", content, ROOT_LIST_AT)], set(), set()
+    while lists:
+        start, length = lists.pop()
+        if start in read:
+            continue
+        for node in nodes_of_a_list(chunks, start, length, committed, read):
+            if node.refers_to == REFERS_TO_A_LIST:
+                lists.append((node.start, node.length))
+            elif node.refers_to == REFERS_TO_DATA and node.kind in NODES_WITH_PROPERTIES:
+                if node.start not in objects:
+                    objects.add(node.start)
+                    yield from sure_contents_of_an_object(chunks.chunk(node.start, node.length), not_sure)
+
+
+def contents_of_a_revision_store(content, not_sure):
+    if len(content) < STORE_HEADER_BYTES:
+        raise NotSureOfTheSection
+    yield from files_of_a_revision_store(content, not_sure)
+    expected = struct.unpack_from("<Q", content, EXPECTED_FILE_LENGTH_AT)[0]
+    if STORE_HEADER_BYTES <= expected <= len(content):
+        yield "after-the-end-on-a-disk", past_its_first_zeros(content[expected:])
+    else:
+        not_sure.add(0, "damaged-structure")
+    try:
+        yield from values_of_a_revision_store(content, not_sure)
+    except NotSureOfTheSection:
+        not_sure.add(0, "damaged-lists")
+
+
+class Start:
+    def __init__(self, kind, is_compound, body):
+        self.kind, self.is_compound, self.body = kind, is_compound, body
+
+
+class End:
+    def __init__(self, kind):
+        self.kind = kind
+
+
+def next_mark(reader):
+    first = reader.number(1)
+    shape = first & 0x03
+    if shape == SHORT_END:
+        return End(first >> 2)
+    if shape == LONG_END:
+        return End((first | reader.number(1) << 8) >> 2)
+    if shape == SHORT_START:
+        header = first | reader.number(1) << 8
+        kind, length = header >> 3 & 0x3F, header >> 9
+    else:
+        header = first | reader.number(3) << 8
+        kind, length = header >> 3 & 0x3FFF, header >> 17
+        if length == LENGTH_FOLLOWS:
+            length = reader.compact_number()
+    start = reader.at
+    reader.take(length)
+    return Start(kind, bool(header & 0x04), Reader(reader.content, start, reader.at))
+
+
+def opened(reader, kind):
+    mark = next_mark(reader)
+    if not isinstance(mark, Start) or mark.kind != kind or not mark.is_compound:
+        raise NotSureOfTheSection
+    return mark.body
+
+
+def simple_parts_of_an_open_element(reader):
+    open_kinds, parts = [ELEMENT], []
+    while open_kinds:
+        mark = next_mark(reader)
+        if isinstance(mark, End):
+            if mark.kind != open_kinds.pop():
+                raise NotSureOfTheSection
+        elif mark.is_compound:
+            open_kinds.append(mark.kind)
+        else:
+            parts.append((open_kinds[-1], mark))
+    return parts
+
+
+def content_of_a_file_blob(parts):
+    if len(parts) != 1 or parts[0][1].kind != FILE_BLOB_CONTENT:
+        raise NotSureOfTheSection
+    body = parts[0][1].body
+    content = body.take(body.compact_number())
+    if body.at != body.end:
+        raise NotSureOfTheSection
+    return content
+
+
+def is_declared_to_hold_properties(declared):
+    if declared.kind != OBJECT_DECLARED:
+        return False
+    declared.body.skip_identity()
+    return declared.body.compact_number() == PROPERTIES_PARTITION
+
+
+def properties_of_an_object_group(parts):
+    declared = [part for kind, part in parts if kind == DECLARATIONS]
+    held = [part for kind, part in parts if kind == GROUP_DATA]
+    if len(declared) != len(held):
+        raise NotSureOfTheSection
+    for declaration, data in zip(declared, held):
+        if not is_declared_to_hold_properties(declaration) or data.kind != OBJECT_DATA:
+            continue
+        body = data.body
+        for _ in range(body.compact_number()):
+            body.skip_identity()
+        for _ in range(2 * body.compact_number()):
+            body.skip_identity()
+        length = body.compact_number()
+        start = body.at
+        body.take(length)
+        if body.at != body.end:
+            raise NotSureOfTheSection
+        yield Reader(body.content, start, body.end)
+
+
+def piece_of_an_element(reader):
+    piece = next_mark(reader)
+    if not isinstance(piece, Start) or piece.kind != PIECE:
+        raise NotSureOfTheSection
+    body = piece.body
+    body.skip_identity()
+    body.compact_number()
+    body.compact_number()
+    length = body.compact_number()
+    content = body.take(length)
+    if body.at != body.end:
+        raise NotSureOfTheSection
+    closing = next_mark(reader)
+    if not isinstance(closing, End) or closing.kind != ELEMENT:
+        raise NotSureOfTheSection
+    return content
+
+
+def contents_of_a_package(content, not_sure):
+    reader = Reader(content, PACKAGE_AT)
+    opened(reader, PACKAGING)
+    opened(reader, ELEMENT_PACKAGE)
+    while True:
+        at = reader.at
+        mark = next_mark(reader)
+        if isinstance(mark, End):
+            if mark.kind != ELEMENT_PACKAGE:
+                raise NotSureOfTheSection
+            break
+        if mark.kind != ELEMENT or not mark.is_compound:
+            raise NotSureOfTheSection
+        mark.body.skip_identity()
+        mark.body.skip_serial_number()
+        kind = mark.body.compact_number()
+        if mark.body.at != mark.body.end:
+            raise NotSureOfTheSection
+        if kind == ELEMENT_PIECE:
+            yield f"piece-{at}", piece_of_an_element(reader)
+            continue
+        parts = simple_parts_of_an_open_element(reader)
+        if kind == FILE_BLOB:
+            yield f"file-{at}", content_of_a_file_blob(parts)
+        elif kind == OBJECT_GROUP:
+            for properties in properties_of_an_object_group(parts):
+                yield from sure_contents_of_an_object(properties, not_sure)
+    closing = next_mark(reader)
+    if not isinstance(closing, End) or closing.kind != PACKAGING:
+        raise NotSureOfTheSection
+    yield "after-the-end-of-the-package", past_its_first_zeros(content[reader.at :])
+
+
+def starts_a_package(content):
+    return int.from_bytes(content[PACKAGE_AT : PACKAGE_AT + 4], "little") & 0x1FFFF == PACKAGING_START
+
+
+def contents_of(content, not_sure):
+    form = content[FORMAT_AT : FORMAT_AT + GUID_BYTES]
+    if form == REVISION_STORE_FORMAT:
+        yield from contents_of_a_revision_store(content, not_sure)
+        if not starts_a_package(content):
+            return
+    elif form != PACKAGE_FORMAT:
+        raise NotSureOfTheSection
+    yield from contents_of_a_package(content, not_sure)
+
+
+def main():
+    source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as file:
+        content = file.read(largest + 1)
+    if not content.startswith(SECTION_FILE_TYPE):
+        return NOT_A_ONENOTE_SECTION
+    if len(content) > largest:
+        return STOPPED_BY_A_LIMIT
+    with open(directory + ".failed", "w", encoding="ascii") as failed:
+        not_sure = Refusals(failed)
+        names, bytes_written = set(), 0
+        try:
+            for name, held in contents_of(content, not_sure):
+                if not held.strip(b"\x00") or name in names:
+                    continue
+                names.add(name)
+                bytes_written += len(held)
+                if len(names) > MOST_CONTENTS or bytes_written > 2 * largest:
+                    raise TooMany
+                with open(f"{directory}/{name}", "xb") as file:
+                    file.write(held)
+        except NotSureOfTheSection:
+            not_sure.add(0, "damaged-structure")
+    return 0
+
+
+try:
+    sys.exit(main())
+except (MemoryError, RecursionError, TooMany):
+    sys.exit(STOPPED_BY_A_LIMIT)
