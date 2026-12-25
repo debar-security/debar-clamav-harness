@@ -905,6 +905,8 @@ jobs:
             test ! -e "$RUNNER_TEMP/packed-extracted/$neither.opened"
             test ! -e "$RUNNER_TEMP/packed-extracted/$neither.stopped"
           done
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
       - name: Credit only what a damaged ZIP member surely held, with the image's own Python and zlib
         run: |
           docker run --rm --network none \
