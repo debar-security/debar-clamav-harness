@@ -3,19 +3,21 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use harness::comparison::DifferentInputs;
-use harness::debar_command::{DebarCommand, DebarCommandError};
+use harness::debar_command::{DebarCommand, DebarCommandError, ScanAskedFor};
 use harness::difference::DifferenceKind;
 use harness::inputs::{Inputs, InputsError};
 use harness::matching::Matching;
+use harness::moment::Moment;
 use harness::no_follow;
 use harness::observer::{
-    RunUntilStalled, database_copy_arguments, extractor_size_limit_environment,
-    observe_until_settled, observer_container_arguments, observer_container_name,
-    observer_error_log, output_within, run_chunks_until_one_fails, run_until_stalled,
+    Observation, RunUntilStalled, database_copy_arguments, extractor_size_limit_environment,
+    observe_until_settled, observer_container_name, observer_error_log, output_within, question_of,
+    run_chunks_until_one_fails, run_until_stalled,
 };
+use harness::question::{ContainerRun, Databases};
 use harness::run::{RunError, compare_reports, copy_database_files};
 use harness::scan_options::{ScanOptions, ScanOptionsError, SizeLimitsInForce};
 use harness_report::{Limit, Sha256};
@@ -101,8 +103,11 @@ fn the_debar_command_is_told_its_input_report_and_databases_through_the_environm
             &input,
             &databases,
             &report,
-            Matching::EveryMatch,
-            &ScanOptions::default(),
+            &ScanAskedFor {
+                matching: Matching::EveryMatch,
+                scan_options: &ScanOptions::default(),
+                judged_at: Moment::now(),
+            },
             Path::new("/objects"),
         )
         .unwrap();
@@ -128,8 +133,11 @@ fn a_failing_debar_command_stops_the_run() {
         &input,
         Path::new("/databases"),
         &scratch.0.join("report"),
-        Matching::EveryMatch,
-        &ScanOptions::default(),
+        &ScanAskedFor {
+            matching: Matching::EveryMatch,
+            scan_options: &ScanOptions::default(),
+            judged_at: Moment::now(),
+        },
         Path::new("/objects"),
     );
 
@@ -149,8 +157,11 @@ fn the_debar_command_is_told_whether_the_reference_stopped_at_its_first_match() 
             &input,
             Path::new("/databases"),
             &report,
-            Matching::FirstMatch,
-            &ScanOptions::default(),
+            &ScanAskedFor {
+                matching: Matching::FirstMatch,
+                scan_options: &ScanOptions::default(),
+                judged_at: Moment::now(),
+            },
             Path::new("/objects"),
         )
         .unwrap();
@@ -159,35 +170,28 @@ fn the_debar_command_is_told_whether_the_reference_stopped_at_its_first_match() 
 }
 
 #[test]
-fn the_debar_command_is_told_when_the_run_started_as_the_moment_the_reference_judges_by() {
-    let scratch = Scratch::new("started-at");
+fn the_debar_command_is_told_the_moment_to_judge_an_input_at() {
+    let scratch = Scratch::new("judged-at");
     let input = scratch.file("input.txt", b"input");
     let report = scratch.0.join("report.txt");
-    let before = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
     let command =
-        DebarCommand::new(r#"printf '%s' "$HARNESS_STARTED_AT" > "$HARNESS_REPORT""#.to_owned());
-    let after = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
+        DebarCommand::new(r#"printf '%s' "$HARNESS_JUDGED_AT" > "$HARNESS_REPORT""#.to_owned());
 
-    for _ in 0..2 {
-        command
-            .run(
-                &input,
-                Path::new("/databases"),
-                &report,
-                Matching::EveryMatch,
-                &ScanOptions::default(),
-                Path::new("/objects"),
-            )
-            .unwrap();
-        let started_at: u64 = fs::read_to_string(&report).unwrap().parse().unwrap();
-        assert!((before..=after).contains(&started_at));
-    }
+    command
+        .run(
+            &input,
+            Path::new("/databases"),
+            &report,
+            &ScanAskedFor {
+                matching: Matching::EveryMatch,
+                scan_options: &ScanOptions::default(),
+                judged_at: "1798186398".parse().unwrap(),
+            },
+            Path::new("/objects"),
+        )
+        .unwrap();
+
+    assert_eq!(fs::read_to_string(&report).unwrap(), "1798186398");
 }
 
 #[test]
@@ -204,8 +208,11 @@ fn the_debar_command_is_told_the_scan_options_both_scanners_run_with() {
             &input,
             Path::new("/databases"),
             &report,
-            Matching::EveryMatch,
-            &scan_options,
+            &ScanAskedFor {
+                matching: Matching::EveryMatch,
+                scan_options: &scan_options,
+                judged_at: Moment::now(),
+            },
             Path::new("/objects"),
         )
         .unwrap();
@@ -258,8 +265,11 @@ fn a_debar_command_that_outlives_its_time_limit_is_stopped_with_everything_it_st
         &input,
         Path::new("/databases"),
         &report,
-        Matching::EveryMatch,
-        &ScanOptions::default(),
+        &ScanAskedFor {
+            matching: Matching::EveryMatch,
+            scan_options: &ScanOptions::default(),
+            judged_at: Moment::now(),
+        },
         Path::new("/objects"),
     );
 
@@ -283,8 +293,11 @@ fn a_debar_command_within_its_time_limit_runs_as_without_one() {
             &input,
             Path::new("/databases"),
             &report,
-            Matching::EveryMatch,
-            &ScanOptions::default(),
+            &ScanAskedFor {
+                matching: Matching::EveryMatch,
+                scan_options: &ScanOptions::default(),
+                judged_at: Moment::now(),
+            },
             Path::new("/objects"),
         )
         .unwrap();
@@ -410,8 +423,11 @@ fn a_debar_command_killed_within_its_time_limit_failed_and_did_not_time_out() {
         &input,
         Path::new("/databases"),
         &scratch.0.join("report"),
-        Matching::EveryMatch,
-        &ScanOptions::default(),
+        &ScanAskedFor {
+            matching: Matching::EveryMatch,
+            scan_options: &ScanOptions::default(),
+            judged_at: Moment::now(),
+        },
         Path::new("/objects"),
     );
 
@@ -517,8 +533,11 @@ fn the_debar_command_output_never_reaches_the_harness_output() {
                     &input,
                     Path::new("/databases"),
                     &scratch.0.join("report"),
-                    Matching::EveryMatch,
-                    &ScanOptions::default(),
+                    &ScanAskedFor {
+                        matching: Matching::EveryMatch,
+                        scan_options: &ScanOptions::default(),
+                        judged_at: Moment::now(),
+                    },
                     Path::new("/objects"),
                 )
                 .unwrap();
@@ -572,15 +591,30 @@ fn runs_that_each_have_the_same_process_number_in_a_container_of_their_own_name_
 #[test]
 fn the_observer_container_is_named_labelled_and_locked_down_and_runs_in_the_posix_locale_as_the_reports_owner_reading_the_harness_databases_read_only()
  {
-    let arguments = observer_container_arguments(
+    let scratch = Scratch::new("container-arguments");
+    scratch.file("databases/main.cvd", b"database");
+    let databases = scratch.0.join("databases");
+    let arguments = question_of(
         "observer-image",
-        "harness-observer-7",
-        &["debar-malware-coverage-run=/runs/7".to_owned()],
-        "1001:1001",
-        Path::new("/work/inputs"),
-        Path::new("/work/reports"),
-        Path::new("/work/databases"),
-    );
+        &Observation {
+            reports: Path::new("/work/reports"),
+            databases: &Databases::read(&databases).unwrap(),
+            matching: Matching::FirstMatch,
+            scan_words: &["--raw-only".to_owned()],
+            trust_probe: None,
+        },
+    )
+    .unwrap()
+    .container_arguments(&ContainerRun {
+        name: "harness-observer-7",
+        labels: &[
+            "debar-clamav-harness".to_owned(),
+            "debar-malware-coverage-run=/runs/7".to_owned(),
+        ],
+        owner: "1001:1001",
+        inputs: Path::new("/work/inputs"),
+        reports: Path::new("/work/reports"),
+    });
 
     assert_eq!(
         arguments,
@@ -617,8 +651,11 @@ fn the_observer_container_is_named_labelled_and_locked_down_and_runs_in_the_posi
             "--volume",
             "/work/reports:/reports",
             "--volume",
-            "/work/databases:/var/lib/clamav:ro",
+            &format!("{}:/var/lib/clamav:ro", databases.display()),
             "observer-image",
+            "--first-match",
+            "--raw-only",
+            "--disable-cache",
         ]
     );
 }
@@ -846,8 +883,11 @@ fn a_timed_out_debar_command_whose_cleanup_reports_failure_is_not_stopped_rather
         &input,
         Path::new("/databases"),
         &scratch.0.join("report"),
-        Matching::EveryMatch,
-        &ScanOptions::default(),
+        &ScanAskedFor {
+            matching: Matching::EveryMatch,
+            scan_options: &ScanOptions::default(),
+            judged_at: Moment::now(),
+        },
         Path::new("/objects"),
     );
 
@@ -890,8 +930,11 @@ fn the_debar_command_is_told_where_to_export_the_objects_it_reached() {
             &input,
             Path::new("/databases"),
             &report,
-            Matching::EveryMatch,
-            &ScanOptions::default(),
+            &ScanAskedFor {
+                matching: Matching::EveryMatch,
+                scan_options: &ScanOptions::default(),
+                judged_at: Moment::now(),
+            },
             &objects,
         )
         .unwrap();
@@ -1072,8 +1115,11 @@ fn a_debar_command_that_cannot_clear_the_run_s_containers_stops_the_run_whenever
             &input,
             Path::new("/databases"),
             &scratch.0.join("report"),
-            Matching::EveryMatch,
-            &ScanOptions::default(),
+            &ScanAskedFor {
+                matching: Matching::EveryMatch,
+                scan_options: &ScanOptions::default(),
+                judged_at: Moment::now(),
+            },
             Path::new("/objects"),
         );
 
@@ -1110,7 +1156,7 @@ fn an_observer_whose_client_failed_while_its_container_still_runs_stops_the_run(
     scratch.file("inputs/a.txt", b"a");
     let fake_docker = scratch.file(
         "bin/docker",
-        b"#!/bin/sh\ncase \"$1\" in\n  create) echo copy-container ;;\n  cp) mkdir -p \"$3\" ;;\n  rm) ;;\n  run) exit 2 ;;\n  kill) exit 1 ;;\n  container) echo true ;;\nesac\n",
+        b"#!/bin/sh\ncase \"$1\" in\n  create) echo copy-container ;;\n  cp) mkdir -p \"$3\" && touch \"$3/main.cvd\" ;;\n  rm) ;;\n  run) exit 2 ;;\n  kill) exit 1 ;;\n  container) echo true ;;\nesac\n",
     );
     let mut permissions = fs::metadata(&fake_docker).unwrap().permissions();
     std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);

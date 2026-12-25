@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+PUBLISH = pathlib.Path(__file__).resolve().parent.parent / "publish-reference-answers"
+
+GH = """#!/bin/sh
+printf '%s\\n' "$1 $2 $3" >> "$ASKED_OF_GH"
+case "$2" in
+    view) exit "$NO_RELEASE" ;;
+    upload) shift 2; printf '%s\\n' "$@" > "$UPLOADED"; exit "$UPLOAD_FAILS" ;;
+esac
+"""
+
+
+class PublishReferenceAnswers(unittest.TestCase):
+    def setUp(self):
+        self.scratch = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.scratch)
+        self.archives = self.scratch / "archives"
+        self.archives.mkdir()
+        (self.scratch / "gh").write_text(GH)
+        (self.scratch / "gh").chmod(0o755)
+
+    def publish(self, no_release=0, upload_fails=0):
+        return subprocess.run([str(PUBLISH), str(self.archives)], capture_output=True, text=True, check=False, timeout=60,
+                              env={"PATH": f"{self.scratch}:{os.environ['PATH']}", "NO_RELEASE": str(no_release),
+                                   "UPLOAD_FAILS": str(upload_fails), "ASKED_OF_GH": str(self.scratch / "asked"),
+                                   "UPLOADED": str(self.scratch / "uploaded")})
+
+    def asked(self):
+        return (self.scratch / "asked").read_text().splitlines()
+
+    def test_the_archives_replace_those_of_the_release(self):
+        for name in ("reference-answers-x86_64.tar.gz", "reference-answers-aarch64.tar.gz", "other.txt"):
+            (self.archives / name).write_text("")
+
+        published = self.publish()
+
+        self.assertEqual(published.returncode, 0, published.stderr)
+        self.assertEqual(self.asked(), ["release view reference-answers", "release upload reference-answers"])
+        self.assertEqual((self.scratch / "uploaded").read_text().splitlines(), [
+            "reference-answers", "--clobber",
+            str(self.archives / "reference-answers-aarch64.tar.gz"), str(self.archives / "reference-answers-x86_64.tar.gz")])
+
+    def test_the_first_time_the_release_is_made(self):
+        (self.archives / "reference-answers-x86_64.tar.gz").write_text("")
+
+        self.assertEqual(self.publish(no_release=1).returncode, 0)
+        self.assertEqual([line.split()[1] for line in self.asked()], ["view", "create", "upload"])
+
+    def test_a_failed_upload_fails(self):
+        (self.archives / "reference-answers-x86_64.tar.gz").write_text("")
+
+        self.assertNotEqual(self.publish(upload_fails=1).returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

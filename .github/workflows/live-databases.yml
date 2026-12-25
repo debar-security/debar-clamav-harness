@@ -118,7 +118,7 @@ jobs:
           DEBAR_COMMAND: >-
             mkdir -p "$HARNESS_OBJECTS"
             && debar/target/release/debar comparison-report --image live/published/image --objects "$HARNESS_OBJECTS"
-            --certificate-validity-time "$HARNESS_STARTED_AT" --every-match $HARNESS_SCAN_OPTIONS
+            --certificate-validity-time "$HARNESS_JUDGED_AT" --every-match $HARNESS_SCAN_OPTIONS
             "$HARNESS_INPUT" "$HARNESS_REPORT"
       - name: Say when the databases could not be fetched, which says nothing of Debar
         if: steps.fetch.outcome == 'failure'

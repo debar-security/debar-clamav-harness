@@ -1,0 +1,165 @@
+use std::env::consts::ARCH;
+use std::fs::File;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use harness_report::{SCHEMA_VERSION, Sha256};
+use serde::Serialize;
+use sha2::{Digest, Sha256 as Sha256Hasher};
+
+use crate::inputs::{Inputs, InputsError};
+
+const NAMED_BY_DIGEST: &str = "@sha256:";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    handed: Vec<Handed>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Handed {
+    Word(String),
+    Image(String),
+    Content {
+        #[serde(skip)]
+        path: PathBuf,
+        mounted_at: &'static str,
+        content: Sha256,
+    },
+    EachInputAt(&'static str),
+    Unseen(Unseen),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Unseen {
+    ContainerName,
+    Labels,
+    ReportsOwner,
+    ReportsAt(&'static str),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ContainerRun<'run> {
+    pub name: &'run str,
+    pub labels: &'run [String],
+    pub owner: &'run str,
+    pub inputs: &'run Path,
+    pub reports: &'run Path,
+}
+
+#[derive(Serialize)]
+struct WrittenQuestion<'question> {
+    architecture: &'static str,
+    report_schema: u64,
+    handed: &'question [Handed],
+}
+
+impl Question {
+    #[must_use]
+    pub fn new(handed: Vec<Handed>) -> Self {
+        Self { handed }
+    }
+
+    #[must_use]
+    pub fn container_arguments(&self, run: &ContainerRun<'_>) -> Vec<String> {
+        self.handed
+            .iter()
+            .flat_map(|handed| match handed {
+                Handed::Word(word) | Handed::Image(word) => vec![word.clone()],
+                Handed::Content {
+                    path, mounted_at, ..
+                } => read_only_volume(path, mounted_at),
+                Handed::EachInputAt(mount) => read_only_volume(run.inputs, mount),
+                Handed::Unseen(Unseen::ContainerName) => {
+                    vec!["--name".to_owned(), run.name.to_owned()]
+                }
+                Handed::Unseen(Unseen::Labels) => run
+                    .labels
+                    .iter()
+                    .flat_map(|label| ["--label".to_owned(), label.clone()])
+                    .collect(),
+                Handed::Unseen(Unseen::ReportsOwner) => {
+                    vec!["--user".to_owned(), run.owner.to_owned()]
+                }
+                Handed::Unseen(Unseen::ReportsAt(mount)) => vec![
+                    "--volume".to_owned(),
+                    format!("{}:{mount}", run.reports.display()),
+                ],
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn names_its_image_by_digest(&self) -> bool {
+        self.handed
+            .iter()
+            .any(|handed| matches!(handed, Handed::Image(image) if image.contains(NAMED_BY_DIGEST)))
+    }
+
+    pub fn written(&self) -> serde_json::Result<String> {
+        serde_json::to_string(&WrittenQuestion {
+            architecture: ARCH,
+            report_schema: SCHEMA_VERSION,
+            handed: &self.handed,
+        })
+    }
+}
+
+fn read_only_volume(path: &Path, mounted_at: &str) -> Vec<String> {
+    vec![
+        "--volume".to_owned(),
+        format!("{}:{mounted_at}:ro", path.display()),
+    ]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Databases {
+    directory: PathBuf,
+    content: Sha256,
+}
+
+impl Databases {
+    pub fn read(directory: &Path) -> Result<Self, InputsError> {
+        let files = Inputs::find(directory)?;
+        let mut every_file = Sha256Hasher::new();
+        for relative in files.relative_paths() {
+            let path = files.root().join(relative);
+            let content =
+                content_of_file(&path).map_err(|error| InputsError::Unreadable { path, error })?;
+            let name = relative.as_os_str().as_encoded_bytes();
+            every_file.update(format!("{content} {} ", name.len()));
+            every_file.update(name);
+        }
+        Ok(Self {
+            directory: directory.to_owned(),
+            content: Sha256::from_digest(every_file.finalize().into()),
+        })
+    }
+
+    #[must_use]
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    #[must_use]
+    pub fn handed_at(&self, mounted_at: &'static str) -> Handed {
+        Handed::Content {
+            path: self.directory.clone(),
+            mounted_at,
+            content: self.content,
+        }
+    }
+}
+
+pub fn content_of_file(path: &Path) -> io::Result<Sha256> {
+    let mut hasher = Sha256Hasher::new();
+    io::copy(&mut File::open(path)?, &mut hasher)?;
+    Ok(Sha256::from_digest(hasher.finalize().into()))
+}
+
+#[must_use]
+pub fn content_of_text(text: &str) -> Sha256 {
+    Sha256::from_digest(Sha256Hasher::digest(text).into())
+}
