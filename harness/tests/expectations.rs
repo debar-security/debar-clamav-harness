@@ -52,6 +52,25 @@ fn object_required(input: u8, path: &[u8], detections: &[&str]) -> String {
     )
 }
 
+fn detection_required(input: u8, path: &[u8], signature: &str) -> String {
+    let path: Vec<String> = path
+        .iter()
+        .map(|object| format!("\"{}\"", hex(*object)))
+        .collect();
+    format!(
+        r#"{{"kind":"detection_required","input":"{}","path":[{}],"signature":"{signature}"}}"#,
+        hex(input),
+        path.join(",")
+    )
+}
+
+fn detected_as(names: &[&str], mut reported: Difference) -> Difference {
+    if let DifferenceKind::ObjectOnlyInDebar { detections, .. } = &mut reported.kind {
+        *detections = names.iter().map(|name| (*name).to_owned()).collect();
+    }
+    reported
+}
+
 fn refused(input: u8) -> String {
     format!(
         r#"{{"kind":"extra_content_refused","input":"{}"}}"#,
@@ -238,6 +257,62 @@ fn an_object_reported_at_another_path_or_for_another_input_does_not_meet_what_is
                 archive: sha(7),
                 file: sha(8)
             },
+        ]
+    );
+}
+
+#[test]
+fn an_object_reported_without_the_detection_required_of_it_fails() {
+    let expected = expectations(&[
+        required(1, 7, &[8]),
+        detection_required(1, &[7, 8], "Win.Test.Example-1"),
+    ]);
+    let not_reported = vec![Unmet::DetectionNotReported {
+        input: sha(1),
+        debar_path: ObjectPath(vec![sha(7), sha(8)]),
+        signature: "Win.Test.Example-1".to_owned(),
+    }];
+    let reports =
+        |file: Difference| expected.check(&inputs(&[1, 2]), &[object_only_in_debar(1, &[7]), file]);
+    let file = || object_only_in_debar(1, &[7, 8]);
+
+    assert_eq!(reports(file()), not_reported);
+    assert_eq!(
+        reports(detected_as(&["Win.Test.Another-1"], file())),
+        not_reported
+    );
+    assert_eq!(
+        reports(detected_as(
+            &["Win.Test.Another-1", "Win.Test.Example-1"],
+            file()
+        )),
+        vec![]
+    );
+}
+
+#[test]
+fn a_detection_on_another_object_or_input_does_not_meet_what_is_required() {
+    let expected = expectations(&[detection_required(1, &[7, 8], "Win.Test.Example-1")]);
+    let reported = [(1, vec![7]), (1, vec![8]), (2, vec![7, 8])].map(|(input, path)| {
+        detected_as(&["Win.Test.Example-1"], object_only_in_debar(input, &path))
+    });
+
+    assert_eq!(expected.check(&inputs(&[1, 2]), &reported).len(), 1);
+}
+
+#[test]
+fn an_input_named_only_by_a_required_detection_must_be_compared_too() {
+    let expected =
+        expectations(&[detection_required(1, &[7], "Win.Test.Example-1")]).and(expectations(&[
+            detection_required(2, &[7], "Win.Test.Example-1"),
+        ]));
+
+    assert!(!expected.is_empty());
+    assert_eq!(
+        expected.check(&inputs(&[]), &[]),
+        vec![
+            Unmet::InputNotCompared { input: sha(1) },
+            Unmet::InputNotCompared { input: sha(2) },
         ]
     );
 }

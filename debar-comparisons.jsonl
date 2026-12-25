@@ -18,9 +18,13 @@
 {"name": "the scan-core fixtures, under lowered limits", "known-differences": "debar-known-differences-scan-core.jsonl", "fixture-sets": "scan-core", "scan-options": "--max-files 3 --max-scan-size 1500000 --max-file-size 2000000 --max-recursion 2 --alert-exceeds-max"}
 {"name": "the scan-core fixtures, under lowered limits, without every match", "known-differences": "debar-known-differences-scan-core.jsonl", "fixture-sets": "scan-core", "scan-options": "--max-files 3 --max-scan-size 1500000 --max-file-size 2000000 --max-recursion 2 --alert-exceeds-max", "matching": "first"}
 {"name": "archives beside the marks of an operator's own file types", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "own-types", "databases": "fixtures/own-types-databases"}
+{"name": "databases that switch parts of a scan off", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "switches", "databases": "fixtures/switches-off-databases", "additions": ""}
+{"name": "databases that switch how a scan matches", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "switches", "databases": "fixtures/switches-changed-databases", "additions": ""}
 {"name": "the links in mail", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "mail-links", "databases": "fixtures/mail-links-databases"}
 {"name": "the CPIO fixtures", "known-differences": "debar-known-differences-cpio.jsonl", "fixture-sets": "cpio"}
 {"name": "the CPIO fixtures, without every match", "known-differences": "debar-known-differences-cpio.jsonl", "fixture-sets": "cpio", "matching": "first"}
+{"name": "the compiled AutoIt scripts", "known-differences": "debar-known-differences-autoit.jsonl", "fixture-sets": "autoit"}
+{"name": "the compiled AutoIt scripts, without every match", "known-differences": "debar-known-differences-autoit.jsonl", "fixture-sets": "autoit", "matching": "first"}
 {"name": "the packed Windows executables", "known-differences": "debar-known-differences-packed-executables.jsonl", "fixture-sets": "packed-executables"}
 {"name": "the packed Windows executables, without every match", "known-differences": "debar-known-differences-packed-executables.jsonl", "fixture-sets": "packed-executables", "matching": "first"}
 {"name": "the RAR fixtures", "known-differences": "debar-known-differences-rar.jsonl", "fixture-sets": "rar"}
@@ -44,3 +48,4 @@
 {"name": "the content of files packed by COMPRESS.EXE as their format defines it, in a normal scan", "known-differences": "debar-known-differences-szdd.jsonl", "fixture-sets": "szdd-content", "expectations": "debar-refused-szdd-content-in-a-normal-scan.jsonl debar-refused-szdd-content.jsonl"}
 {"name": "what damaged ZIP members held before their damage, with the extra content no comparison has proved yet", "known-differences": "debar-known-differences-zip-damage.jsonl", "fixture-sets": "zip-damage", "additions": "debar-additions-zip-damage.jsonl", "debar-options": "--unproved-extra-content", "expectations": "debar-expected-zip-damage.jsonl debar-refused-zip-damage.jsonl"}
 {"name": "what damaged ZIP members held before their damage, in a normal scan", "known-differences": "debar-known-differences-zip-damage.jsonl", "fixture-sets": "zip-damage", "expectations": "debar-refused-zip-damage-in-a-normal-scan.jsonl debar-refused-zip-damage.jsonl"}
+{"name": "the old archives", "known-differences": "debar-known-differences-old-archives.jsonl", "fixture-sets": "old-archives", "additions": "debar-additions-old-archives.jsonl", "expectations": "debar-expected-old-archives.jsonl debar-refused-old-archives.jsonl"}

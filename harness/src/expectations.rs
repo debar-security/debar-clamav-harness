@@ -24,6 +24,10 @@ enum Required {
         debar_path: ObjectPath,
         detections: BTreeSet<String>,
     },
+    Detection {
+        debar_path: ObjectPath,
+        signature: String,
+    },
 }
 
 type DetectionsOfTheObjectsReported<'d> = BTreeMap<(Sha256, &'d ObjectPath), Vec<&'d [String]>>;
@@ -71,6 +75,12 @@ enum Line {
         input: Sha256,
         archive: Sha256,
         files: Vec<Sha256>,
+    },
+    #[serde(rename = "detection_required")]
+    DetectionRequired {
+        input: Sha256,
+        path: ObjectPath,
+        signature: String,
     },
     #[serde(rename = "extra_object_required")]
     ObjectRequired {
@@ -125,6 +135,18 @@ impl Expectations {
                             detections,
                         });
                 }
+                Line::DetectionRequired {
+                    input,
+                    path,
+                    signature,
+                } => expectations
+                    .required
+                    .entry(input)
+                    .or_default()
+                    .push(Required::Detection {
+                        debar_path: path,
+                        signature,
+                    }),
                 Line::ContentRefused { input } => {
                     expectations.refused.insert(input);
                 }
@@ -154,7 +176,11 @@ impl Expectations {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.required.is_empty() && self.refused.is_empty()
+        self.inputs_named().is_empty()
+    }
+
+    fn inputs_named(&self) -> BTreeSet<Sha256> {
+        self.required.keys().chain(&self.refused).copied().collect()
     }
 
     #[must_use]
@@ -177,19 +203,18 @@ impl Expectations {
                     .push(detections);
             }
         }
-        let mut unmet = Vec::new();
-        for (input, required) in &self.required {
-            if !inputs_compared.contains(input) {
-                unmet.push(Unmet::InputNotCompared { input: *input });
-                continue;
-            }
+        let mut unmet: Vec<Unmet> = self
+            .inputs_named()
+            .difference(inputs_compared)
+            .map(|input| Unmet::InputNotCompared { input: *input })
+            .collect();
+        for (input, required) in self
+            .required
+            .iter()
+            .filter(|(input, _)| inputs_compared.contains(input))
+        {
             for required in required {
                 required.check(*input, &reported, &mut unmet);
-            }
-        }
-        for input in &self.refused {
-            if !inputs_compared.contains(input) {
-                unmet.push(Unmet::InputNotCompared { input: *input });
             }
         }
         for difference in differences {
@@ -252,6 +277,23 @@ impl Required {
                             signature: signature.clone(),
                         });
                     }
+                }
+            }
+            Self::Detection {
+                debar_path,
+                signature,
+            } => {
+                if !reported
+                    .get(&(input, debar_path))
+                    .is_some_and(|occurrences| {
+                        occurrences.iter().any(|made| made.contains(signature))
+                    })
+                {
+                    unmet.push(Unmet::DetectionNotReported {
+                        input,
+                        debar_path: debar_path.clone(),
+                        signature: signature.clone(),
+                    });
                 }
             }
         }
