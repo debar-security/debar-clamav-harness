@@ -2368,6 +2368,99 @@ fn a_member_listed_behind_bytes_is_admitted_only_by_the_job_that_asks_for_it() {
     }
 }
 
+const READ_BY_PROGRAMS: &str = include_str!("../../debar-additions-zip-read-by-programs.jsonl");
+
+fn packed_data_with_what_it_holds(container_type: &str) -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_ZIP", container_type),
+        only_in_debar_at(&[7, 8], "CL_TYPE_ZIP", "CL_TYPE_ZIP"),
+        only_in_debar_at(&[7, 8, 9], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+        detected_at(&[7]),
+        detected_at(&[7, 8]),
+        detected_at(&[7, 8, 9]),
+    ]
+}
+
+#[test]
+fn packed_data_a_program_extracts_admits_what_it_holds_and_each_detection_passes_by_its_own_proof()
+{
+    let links: &[Link] = &[
+        (&[7], Extractor::ZipDataProgramsExtract),
+        (&[7, 8], Extractor::ZipPackedData),
+        (&[7, 8, 9], Extractor::Zip),
+    ];
+
+    for container_type in ["CL_TYPE_ZIP", OTHER_BYTES_TYPE] {
+        let differences = packed_data_with_what_it_holds(container_type);
+        for (links_proved, detection) in [(1, 3), (2, 4), (3, 5)] {
+            assert_eq!(
+                judged(
+                    &[READ_BY_PROGRAMS],
+                    &links[..links_proved],
+                    [0, 1, 2, detection]
+                        .map(|at| differences[at].clone())
+                        .to_vec(),
+                ),
+                []
+            );
+        }
+    }
+}
+
+#[test]
+fn a_detection_in_packed_data_fails_while_no_program_was_shown_to_extract_it() {
+    let differences = [0, 1, 4]
+        .map(|at| packed_data_with_what_it_holds("CL_TYPE_ZIP")[at].clone())
+        .to_vec();
+
+    for extractor in [
+        Extractor::Zip,
+        Extractor::ZipPackedData,
+        Extractor::ZipMembersListedBehindBytes,
+    ] {
+        assert_eq!(
+            judged(
+                &[READ_BY_PROGRAMS],
+                &[(&[7], extractor), (&[7, 8], Extractor::ZipPackedData)],
+                differences.clone(),
+            ),
+            [failing(
+                detected_at(&[7, 8]),
+                AdditionFailure::AdmittedCauseNotVerified {
+                    debar_path: ObjectPath(vec![sha(7)]),
+                    extractors: BTreeSet::from([extractor]),
+                }
+            )]
+        );
+    }
+}
+
+#[test]
+fn packed_data_a_program_extracts_is_admitted_only_by_the_job_that_asks_for_it() {
+    let links: &[Link] = &[(&[7], Extractor::ZipDataProgramsExtract)];
+    let packed = only_in_debar_at(&[7], "CL_TYPE_ZIP", "CL_TYPE_ZIP");
+
+    for additions in [
+        include_str!("../../debar-additions.jsonl"),
+        LISTED_BEHIND_BYTES,
+    ] {
+        assert_eq!(
+            judged(&[additions], links, vec![packed.clone()]),
+            [failing(packed.clone(), AdditionFailure::NotListed)]
+        );
+    }
+    for (invented, container) in [
+        ("CL_TYPE_HTML", "CL_TYPE_ZIP"),
+        ("CL_TYPE_ZIP", "CL_TYPE_MAIL"),
+    ] {
+        let invented = only_in_debar_at(&[7], invented, container);
+        assert_eq!(
+            judged(&[READ_BY_PROGRAMS], links, vec![invented.clone()]),
+            [failing(invented, AdditionFailure::NotListed)]
+        );
+    }
+}
+
 #[test]
 fn a_rule_that_admits_nothing_in_a_run_is_reported_and_one_that_admits_an_object_is_not() {
     let judgement = judge(

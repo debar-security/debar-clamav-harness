@@ -780,6 +780,8 @@ while [ $# -ge 2 ]; do
     extract_parts_with tnef-content "$object" "$directory"
     extract_parts_with zip-members-listed-behind-bytes "$object" "$directory"
     extract_parts_with zip-member-record "$object" "$directory"
+    extract_parts_with zip-data-programs-extract "$object" "$directory"
+    extract_parts_with zip-packed-data "$object" "$directory"
     extract_parts_with egg-parts "$object" "$directory"
     extract_parts_with alz-parts "$object" "$directory"
     : > "$directory/extraction.finished" || exit 1

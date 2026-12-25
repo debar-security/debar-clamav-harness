@@ -58,7 +58,7 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 21] = [
         Self::Zip,
         Self::Zip64Entries,
         Self::PdfAttachments,
@@ -76,6 +76,8 @@ impl Extractor {
         Self::TnefContent,
         Self::ZipMembersListedBehindBytes,
         Self::ZipMemberRecord,
+        Self::ZipDataProgramsExtract,
+        Self::ZipPackedData,
         Self::EggParts,
         Self::AlzParts,
     ];
@@ -100,6 +102,8 @@ impl Extractor {
             Self::TnefContent => "tnef-content",
             Self::ZipMembersListedBehindBytes => "zip-members-listed-behind-bytes",
             Self::ZipMemberRecord => "zip-member-record",
+            Self::ZipDataProgramsExtract => "zip-data-programs-extract",
+            Self::ZipPackedData => "zip-packed-data",
             Self::EggParts => "egg-parts",
             Self::AlzParts => "alz-parts",
         }
@@ -122,15 +126,22 @@ impl Extractor {
             | Self::EggParts
             | Self::AlzParts
             | Self::TnefContent
-            | Self::ZipMembersListedBehindBytes => true,
-            Self::Zip | Self::Rar | Self::ZipMemberRecord => false,
+            | Self::ZipMembersListedBehindBytes
+            | Self::ZipDataProgramsExtract => true,
+            Self::Zip | Self::Rar | Self::ZipMemberRecord | Self::ZipPackedData => false,
         }
+    }
+
+    fn says_something_of(self, link_to_the_container: Option<&ExtractedLink>) -> bool {
+        self != Self::ZipPackedData || self.counts_directly_below(link_to_the_container)
     }
 
     fn counts_directly_below(self, link_to_the_container: Option<&ExtractedLink>) -> bool {
         match self {
             Self::ZipMemberRecord => link_to_the_container
                 .is_some_and(|link| link.extractors.contains(&Self::ZipMembersListedBehindBytes)),
+            Self::ZipPackedData => link_to_the_container
+                .is_some_and(|link| link.extractors.contains(&Self::ZipDataProgramsExtract)),
             Self::Zip
             | Self::Zip64Entries
             | Self::PdfAttachments
@@ -148,7 +159,8 @@ impl Extractor {
             | Self::EggParts
             | Self::AlzParts
             | Self::TnefContent
-            | Self::ZipMembersListedBehindBytes => true,
+            | Self::ZipMembersListedBehindBytes
+            | Self::ZipDataProgramsExtract => true,
         }
     }
 }
@@ -213,6 +225,8 @@ pub enum Extractor {
     TnefContent,
     ZipMembersListedBehindBytes,
     ZipMemberRecord,
+    ZipDataProgramsExtract,
+    ZipPackedData,
     EggParts,
     AlzParts,
 }
@@ -620,7 +634,7 @@ struct LoneProofs {
     shown_in_input: BTreeMap<Sha256, PathBuf>,
     extracted: BTreeMap<Sha256, BTreeMap<Extractor, BTreeSet<Sha256>>>,
     opened: BTreeMap<Sha256, BTreeSet<Extractor>>,
-    stopped: BTreeSet<Sha256>,
+    stopped: BTreeMap<Sha256, BTreeSet<Extractor>>,
     probed: BTreeMap<Sha256, Report>,
     context_bound: BTreeSet<String>,
     alone: BTreeMap<Sha256, Report>,
@@ -637,7 +651,7 @@ impl LoneProofs {
             shown_in_input: BTreeMap::new(),
             extracted: BTreeMap::new(),
             opened: BTreeMap::new(),
-            stopped: BTreeSet::new(),
+            stopped: BTreeMap::new(),
             probed: BTreeMap::new(),
             context_bound: BTreeSet::new(),
             alone: BTreeMap::new(),
@@ -734,12 +748,13 @@ impl LoneProofs {
                 }
                 let mut by_extractor = BTreeMap::new();
                 let mut opened = BTreeSet::new();
+                let mut stopped = BTreeSet::new();
                 for extractor in Extractor::ALL {
                     if opened_by(&directory, extractor)? {
                         opened.insert(extractor);
                     }
                     if stopped_by_a_limit(&directory, extractor)? {
-                        self.stopped.insert(container);
+                        stopped.insert(extractor);
                     }
                     let members = contents_under(&directory.join(extractor.name()))?;
                     by_extractor.insert(extractor, members.keys().copied().collect());
@@ -749,6 +764,7 @@ impl LoneProofs {
                 }
                 self.extracted.insert(container, by_extractor);
                 self.opened.insert(container, opened);
+                self.stopped.insert(container, stopped);
             }
         }
         Ok(())
@@ -838,16 +854,19 @@ impl LoneProofs {
                 .filter(|extractor| extractor.counts_directly_below(links.last()))
                 .collect();
             if extractors.is_empty() {
-                let opened = self
-                    .opened
-                    .get(container)
-                    .is_some_and(|opened| !opened.is_empty());
-                return Err(if self.stopped.contains(container) {
+                let by_one_that_speaks_here = |marked: &BTreeMap<Sha256, BTreeSet<Extractor>>| {
+                    marked.get(container).is_some_and(|extractors| {
+                        extractors
+                            .iter()
+                            .any(|extractor| extractor.says_something_of(links.last()))
+                    })
+                };
+                return Err(if by_one_that_speaks_here(&self.stopped) {
                     Unconfirmed::ExtractionStopped {
                         container: *container,
                         object: *object,
                     }
-                } else if opened {
+                } else if by_one_that_speaks_here(&self.opened) {
                     Unconfirmed::NotAmongExtractedMembers {
                         container: *container,
                         object: *object,

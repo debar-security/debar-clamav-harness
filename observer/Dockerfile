@@ -32,14 +32,19 @@ ARG QPDF_VERSION=12.2.0-1
 ARG PYTHON_VERSION=3.13.5-1
 ARG OLEFILE_VERSION=0.47-1
 ARG LHASA_VERSION=0.4.0-1+b2
+ARG UNZIP_VERSION=6.0-29+deb13u1
+ARG LIBARCHIVE_VERSION=3.7.4-4
+ARG UNAR_VERSION=1.10.8+ds1-7
+ARG PERL_ARCHIVE_ZIP_VERSION=1.68-1
+ARG LIBZIP_VERSION=1.11.3-2
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends "7zip=${SEVEN_ZIP_VERSION}" "qpdf=${QPDF_VERSION}" "python3=${PYTHON_VERSION}" "python3-olefile=${OLEFILE_VERSION}" "lhasa=${LHASA_VERSION}" \
+    && apt-get install --yes --no-install-recommends "7zip=${SEVEN_ZIP_VERSION}" "qpdf=${QPDF_VERSION}" "python3=${PYTHON_VERSION}" "python3-olefile=${OLEFILE_VERSION}" "lhasa=${LHASA_VERSION}" "unzip=${UNZIP_VERSION}" "libarchive-tools=${LIBARCHIVE_VERSION}" "unar=${UNAR_VERSION}" "libarchive-zip-perl=${PERL_ARCHIVE_ZIP_VERSION}" "ziptool=${LIBZIP_VERSION}" \
     && rm -rf /var/lib/apt/lists/*
 LABEL org.opencontainers.image.source="https://github.com/debar-security/debar-clamav-harness" \
-      org.opencontainers.image.description="Records what libclamav 1.5.4 reaches and detects, object by object, with the official databases of the pinned clamav/clamav-debian image, and extracts objects independently with 7-Zip, qpdf, Python's email and zipfile packages, zlib, olefile, lhasa and readers of TNEF files, of the listing of Windows help files and of OneNote sections" \
+      org.opencontainers.image.description="Records what libclamav 1.5.4 reaches and detects, object by object, with the official databases of the pinned clamav/clamav-debian image, and extracts objects independently with 7-Zip, qpdf, Python's email and zipfile packages, zlib, olefile, lhasa, unzip, bsdtar, unar, ziptool, Perl's Archive::Zip and readers of TNEF files, of the listing of Windows help files and of OneNote sections" \
       org.opencontainers.image.licenses="GPL-2.0-only"
 COPY --from=observer /build/clamav-observer /usr/local/bin/clamav-observer
-COPY independent-extract independent-mail-parts independent-ole2-parts independent-help-file-parts independent-szdd-content independent-onenote-content independent-zip-content-before-damage independent-tnef-content independent-zip-members-listed-behind-bytes independent-zip-member-record context-bound-signatures /usr/local/bin/
+COPY independent-extract independent-mail-parts independent-ole2-parts independent-help-file-parts independent-szdd-content independent-onenote-content independent-zip-content-before-damage independent-tnef-content independent-zip-members-listed-behind-bytes independent-zip-member-record independent-zip-data-programs-extract independent-zip-packed-data context-bound-signatures /usr/local/bin/
 COPY old_archive_parts.py independent-arj-parts independent-lha-parts independent-egg-parts independent-alz-parts /usr/local/bin/
 COPY reviewed-bytecode-names /usr/local/share/clamav-observer/
 USER clamav

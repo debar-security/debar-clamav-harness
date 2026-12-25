@@ -104,7 +104,9 @@ on:
           the look-alikes the reference scans or that hold nothing to scan), zip-behind-bytes (ZIP
           archives behind other bytes, such as Java module files, with members only the directory
           tells of, and the look-alikes that hold none), zip-behind-bytes-told-otherwise (such
-          archives whose end records do not agree), old-archives (ARJ,
+          archives whose end records do not agree), zip-read-by-programs (ZIP archives with a
+          member programs in use extract and the reference does not, and the look-alikes that
+          hold none), old-archives (ARJ,
           LHA, EGG and ALZ archives, whole, damaged and with parts the reference leaves out) and
           switches (a file for each thing a line of a .cfg database turns off or changes, to scan
           with the databases fixtures/switches-off-databases or

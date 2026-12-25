@@ -157,6 +157,24 @@ jobs:
           python3 -I observer/test-independent-zip-members-listed-behind-bytes
           observer/independent-zip-members-listed-behind-bytes observer/independent-zip-member-record fixtures
 
+  zip-programs-extractors:
+    name: test the independent extractors of what programs extract from ZIP archives
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned programs
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends 7zip=23.01+dfsg-11 unzip=6.0-28ubuntu4.1 \
+            libarchive-tools=3.7.2-2ubuntu0.10 unar=1.10.7+ds1+really1.10.1-3build1 libarchive-zip-perl=1.68-1 ziptool=1.7.3-1.1ubuntu2
+      - run: >-
+          python3 -I observer/test-independent-zip-data-programs-extract
+          observer/independent-zip-data-programs-extract observer/independent-zip-packed-data fixtures
+
   malware-coverage-scripts:
     name: test the malware coverage scripts against a stand-in API
     runs-on: ubuntu-24.04
