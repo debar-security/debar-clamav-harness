@@ -78,8 +78,8 @@ jobs:
       - run: |
           "$RUNNER_TEMP/olefile/bin/python" -I observer/test-independent-ole2-parts observer/independent-ole2-parts fixtures
 
-  xml-and-xar-extractor:
-    name: test the independent extractor of XML documents and XAR archives
+  damaged-zip-extractor:
+    name: test the independent extractor of damaged ZIP members
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -87,7 +87,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: python3 -I observer/test-independent-xml-and-xar-parts observer/independent-xml-and-xar-parts fixtures
+      - run: python3 -I observer/test-independent-zip-content-before-damage observer/independent-zip-content-before-damage
+
+  old-archive-extractor:
+    name: test the independent extractor of old archives
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned lhasa
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends lhasa=0.4.0-1build1
+      - run: python3 -I observer/test-independent-old-archive-parts observer fixtures
 
   malware-coverage-scripts:
     name: test the malware coverage scripts against a stand-in API
@@ -103,6 +118,17 @@ jobs:
           malware-coverage/install-7zz "$RUNNER_TEMP/7zz"
           echo "$RUNNER_TEMP/7zz" >> "$GITHUB_PATH"
       - run: malware-coverage/test-scripts
+
+  xml-and-xar-extractor:
+    name: test the independent extractor of XML documents and XAR archives
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I observer/test-independent-xml-and-xar-parts observer/independent-xml-and-xar-parts fixtures
 
   compare-stand-in:
     name: compare the stand-in

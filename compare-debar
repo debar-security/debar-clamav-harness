@@ -26,7 +26,7 @@ SETTINGS_OF_THE_COMMAND = {DEBAR_OPTIONS, PROCESSORS}
 REQUIRED = {"name", "known-differences"}
 SETTINGS_OF_THE_JOB = {
     "known-differences", "built-target", "boundary-sample", "extended-sample", "logical-sample",
-    "matching", "fixture-sets", "databases", "additions", "expectations", "scan-options",
+    "matching", "fixture-sets", "databases", "expectations", "scan-options", "additions",
 }
 TAKEN_FROM_THE_CALLER = {
     "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "XDG_RUNTIME_DIR", "SSH_AUTH_SOCK",
@@ -43,7 +43,7 @@ GIT = [
     "git", "-c", "core.autocrlf=false", "-c", "core.attributesFile=/dev/null", "-c", "core.hooksPath=/dev/null",
     "-c", "init.templateDir=",
 ]
-ADDITIONS_UNLESS_GIVEN = "debar-additions.jsonl"
+ADDITIONS = "debar-additions.jsonl"
 FAILURE_LINES_SHOWN = 40
 RESULT = "result.txt"
 UNFINISHED_RESULT = f"{RESULT}.unfinished"
@@ -232,21 +232,25 @@ def run_logged(workspace, command, directory, log_path):
                               pass_fds=[workspace.lock.fileno()]).returncode
 
 
-def prepare_checkout(workspace, checkout, build, log_path):
-    (checkout / "target").mkdir(exist_ok=True)
-    for command in ([str(workspace.harness / "fetch-crates"), str(checkout)], build):
-        if run_logged(workspace, command, checkout, log_path) != 0:
-            return f"{' '.join(command)} failed in {checkout}; the end of {log_path}:\n{last_lines(log_path)}"
-    return None
+def failure_of(workspace, command, checkout, log_path):
+    if run_logged(workspace, command, checkout, log_path) == 0:
+        return None
+    return f"{' '.join(command)} failed in {checkout}; the end of {log_path}:\n{last_lines(log_path)}"
 
 
 def prepare(workspace):
     output_of([str(workspace.harness / "check-debar-limit-names"), str(workspace.debar)], workspace.directory,
               environment_of_a_program())
+    checkouts = [workspace.debar, workspace.harness]
+    logs = [workspace.directory / DEBAR_BUILD_LOG, workspace.directory / HARNESS_BUILD_LOG]
+    for checkout, log_path in zip(checkouts, logs):
+        (checkout / "target").mkdir(exist_ok=True)
+        fetch = [str(workspace.harness / "fetch-crates"), str(checkout)]
+        failure = failure_of(workspace, fetch, checkout, log_path)
+        if failure:
+            raise CannotCompare(failure)
     with concurrent.futures.ThreadPoolExecutor() as builds:
-        failures = list(builds.map(prepare_checkout, [workspace, workspace], [workspace.debar, workspace.harness],
-                                   [DEBAR_BUILD, HARNESS_BUILD],
-                                   [workspace.directory / DEBAR_BUILD_LOG, workspace.directory / HARNESS_BUILD_LOG]))
+        failures = list(builds.map(failure_of, [workspace, workspace], [DEBAR_BUILD, HARNESS_BUILD], checkouts, logs))
     if any(failures):
         raise CannotCompare("\n".join(failure for failure in failures if failure))
 
@@ -256,9 +260,10 @@ def last_lines(path):
 
 
 def environment_of(comparison, directory, workspace, at_once):
-    environment = environment_of_a_program() | {"ADDITIONS": ADDITIONS_UNLESS_GIVEN}
+    environment = environment_of_a_program()
     for setting in SETTINGS_OF_THE_JOB & comparison.keys():
         environment[setting.upper().replace("-", "_")] = comparison[setting]
+    environment.setdefault("ADDITIONS", ADDITIONS)
     environment["AT_ONCE"] = str(at_once)
     environment["COMPARISON_DIRECTORY"] = str(directory.relative_to(workspace.directory))
     report = [workspace.harness / "debar-comparison-report", workspace.debar / "target/release",

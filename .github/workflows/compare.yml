@@ -77,21 +77,27 @@ on:
           by spaces: basic (the harness's own fixtures), scan-core (binary data, compiled Python,
           AI models, ignored kinds, objects at offsets and handler-type rescans), containers
           (archives, documents and executables), cpio (CPIO archives of every variant, with
-          damaged headers, nested archives and large entries), ole2 (Word, Excel and PowerPoint
+          damaged headers, nested archives and large entries), autoit (compiled AutoIt scripts of
+          both formats, whole, damaged, nested and in a program), ole2 (Word, Excel and PowerPoint
           documents with packaged files, whole and damaged), ole2-parts (OLE2 documents holding
           parts the reference leaves out, and two that hold none), rar (stored RAR 1.5-4 and RAR 5
           archives: names, comments, encryption, compression, damage and a lone first volume),
           rar-carriers (a RAR 1.5-4 or RAR 5 archive ending a ZIP, gzip, tar, old CPIO, Office Open
-          XML, Hangul or TNEF object, and the look-alikes that no archive ends) and
+          XML, Hangul or TNEF object, and the look-alikes that no archive ends),
           packed-executables (32-bit Windows executables packed by UPX, and the reference's own
           samples of each packer it unpacks, decoded from its pinned source), own-types (archives
           before, beside and after the marks of an operator's own file types, to scan with the
-          databases fixtures/own-types-databases) and mail-links (messages with links for each
+          databases fixtures/own-types-databases), mail-links (messages with links for each
           kind of line in the lists of monitored and allowed addresses, and others no line
-          reports, to scan with the databases fixtures/mail-links-databases) and xml-and-xar
-          (Word and Excel 2003 XML, HWPML and XDP documents and XAR archives with content the
-          reference leaves out, and those it reads whole, to scan with the databases
-          fixtures/xml-and-xar-databases).
+          reports, to scan with the databases fixtures/mail-links-databases), zip-damage (ZIP and
+          Office Open XML archives with a member whose compressed data is damaged part way, and
+          the look-alikes the reference scans or that hold nothing to scan), old-archives (LHA
+          archives, whole, damaged and with parts the reference leaves out), xml-and-xar (Word and
+          Excel 2003 XML, HWPML and XDP documents and XAR archives with content the reference
+          leaves out, and those it reads whole, to scan with the databases
+          fixtures/xml-and-xar-databases) and switches (a file
+          for each thing a line of a .cfg database turns off or changes, to scan with the databases
+          fixtures/switches-off-databases or fixtures/switches-changed-databases).
         required: false
         type: string
         default: basic
