@@ -330,6 +330,13 @@ impl Observer {
                         .get(*index)
                         .is_some_and(|about| answered_at_one_moment(&kept, about))
             });
+        if !about.is_empty() {
+            eprintln!(
+                "harness: the reference is asked on {} of {} inputs; its answers on the others are kept ones",
+                to_ask.len(),
+                about.len()
+            );
+        }
         observations
             .iter()
             .zip(&questions)
