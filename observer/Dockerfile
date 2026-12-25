@@ -40,7 +40,7 @@ LABEL org.opencontainers.image.source="https://github.com/debar-security/debar-c
       org.opencontainers.image.licenses="GPL-2.0-only"
 COPY --from=observer /build/clamav-observer /usr/local/bin/clamav-observer
 COPY independent-extract independent-mail-parts independent-ole2-parts independent-help-file-parts independent-szdd-content independent-onenote-content independent-zip-content-before-damage independent-tnef-content independent-zip-members-listed-behind-bytes independent-zip-member-record context-bound-signatures /usr/local/bin/
-COPY old_archive_parts.py independent-lha-parts /usr/local/bin/
+COPY old_archive_parts.py independent-arj-parts independent-lha-parts independent-egg-parts independent-alz-parts /usr/local/bin/
 COPY reviewed-bytecode-names /usr/local/share/clamav-observer/
 USER clamav
 ENTRYPOINT ["/usr/local/bin/clamav-observer"]

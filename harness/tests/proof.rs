@@ -2637,7 +2637,12 @@ fn what_a_damaged_zip_member_held_is_never_left_out_when_the_reference_reaches_i
 
 const OLD_ARCHIVE: &[u8] = b"an old archive with a part the reference leaves out";
 const PART_OF_THE_ARCHIVE: &[u8] = b"a part only the extractor of its format finds";
-const OLD_ARCHIVE_EXTRACTORS: [Extractor; 1] = [Extractor::LhaParts];
+const OLD_ARCHIVE_EXTRACTORS: [Extractor; 4] = [
+    Extractor::ArjParts,
+    Extractor::LhaParts,
+    Extractor::EggParts,
+    Extractor::AlzParts,
+];
 
 fn a_reference_that_detects_the_part_of_the_archive_alone(
     whole: Seen,

@@ -2431,7 +2431,12 @@ fn the_additions_count_their_rules_with_the_lines_that_name_an_input() {
     assert!(!additions.is_empty());
 }
 
-const OLD_ARCHIVES: [(&str, Extractor); 1] = [("CL_TYPE_LHA_LZH", Extractor::LhaParts)];
+const OLD_ARCHIVES: [(&str, Extractor); 4] = [
+    ("CL_TYPE_ARJ", Extractor::ArjParts),
+    ("CL_TYPE_LHA_LZH", Extractor::LhaParts),
+    ("CL_TYPE_EGG", Extractor::EggParts),
+    ("CL_TYPE_ALZ", Extractor::AlzParts),
+];
 
 fn an_archive_in_an_old_archive_and_its_member(old_archive: &str) -> Vec<Difference> {
     vec![

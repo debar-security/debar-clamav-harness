@@ -59,9 +59,12 @@ pub enum AdmittedCause {
     SzddContent,
     OneNoteContent,
     ZipContentBeforeDamage,
+    ArjPart,
     LhaPart,
     TnefContent,
     ZipMemberListedBehindBytes,
+    EggPart,
+    AlzPart,
 }
 
 struct VerifiedLink {
@@ -613,12 +616,12 @@ fn admitted_cause(
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, zip-content-before-damage, lha-part, tnef-content, zip-member-listed-behind-bytes, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, tnef-content, zip-member-listed-behind-bytes, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
             )
         }),
         _ => Err(malformed(
             line,
-            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, zip-content-before-damage, lha-part, tnef-content, zip-member-listed-behind-bytes, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
+            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, tnef-content, zip-member-listed-behind-bytes, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
         )),
     }
 }
@@ -640,7 +643,7 @@ fn refuse_an_unverified_cause_naming_no_content(
 }
 
 impl AdmittedCause {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 17] = [
         Self::Zip64Entry,
         Self::PdfAttachment,
         Self::RarExtraContent,
@@ -652,9 +655,12 @@ impl AdmittedCause {
         Self::SzddContent,
         Self::OneNoteContent,
         Self::ZipContentBeforeDamage,
+        Self::ArjPart,
         Self::LhaPart,
         Self::TnefContent,
         Self::ZipMemberListedBehindBytes,
+        Self::EggPart,
+        Self::AlzPart,
     ];
 
     #[must_use]
@@ -671,9 +677,12 @@ impl AdmittedCause {
             Self::SzddContent => "szdd-content",
             Self::OneNoteContent => "onenote-content",
             Self::ZipContentBeforeDamage => "zip-content-before-damage",
+            Self::ArjPart => "arj-part",
             Self::LhaPart => "lha-part",
             Self::TnefContent => "tnef-content",
             Self::ZipMemberListedBehindBytes => "zip-member-listed-behind-bytes",
+            Self::EggPart => "egg-part",
+            Self::AlzPart => "alz-part",
         }
     }
 
@@ -695,9 +704,12 @@ impl AdmittedCause {
             Self::SzddContent => Some(Extractor::SzddContent),
             Self::OneNoteContent => Some(Extractor::OneNoteContent),
             Self::ZipContentBeforeDamage => Some(Extractor::ZipContentBeforeDamage),
+            Self::ArjPart => Some(Extractor::ArjParts),
             Self::LhaPart => Some(Extractor::LhaParts),
             Self::TnefContent => Some(Extractor::TnefContent),
             Self::ZipMemberListedBehindBytes => Some(Extractor::ZipMembersListedBehindBytes),
+            Self::EggPart => Some(Extractor::EggParts),
+            Self::AlzPart => Some(Extractor::AlzParts),
             Self::UpxLzmaImage => None,
         }
     }
@@ -732,7 +744,10 @@ impl AdmittedCause {
             | Self::SzddContent
             | Self::OneNoteContent
             | Self::ZipContentBeforeDamage
+            | Self::ArjPart
             | Self::LhaPart
+            | Self::EggPart
+            | Self::AlzPart
             | Self::TnefContent
             | Self::ZipMemberListedBehindBytes => {
                 inside.is_some_and(|container| container.verified_causes.contains(&self))
@@ -753,7 +768,10 @@ impl AdmittedCause {
             | Self::SzddContent
             | Self::OneNoteContent
             | Self::ZipContentBeforeDamage
+            | Self::ArjPart
             | Self::LhaPart
+            | Self::EggPart
+            | Self::AlzPart
             | Self::TnefContent
             | Self::ZipMemberListedBehindBytes => true,
             Self::Zip64Entry

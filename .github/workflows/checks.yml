@@ -118,7 +118,7 @@ jobs:
       - run: python3 -I observer/test-independent-zip-content-before-damage observer/independent-zip-content-before-damage
 
   old-archive-extractor:
-    name: test the independent extractor of old archives
+    name: test the independent extractors of old archives
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -126,10 +126,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the pinned lhasa
+      - name: Install the pinned lhasa and 7-Zip
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends lhasa=0.4.0-1build1
+          sudo apt-get install --yes --no-install-recommends lhasa=0.4.0-1build1 7zip=23.01+dfsg-11
       - run: python3 -I observer/test-independent-old-archive-parts observer fixtures
 
   tnef-extractor:
