@@ -37,3 +37,11 @@
 {"kind":"extra_object_required","input":"3caea1c927a83f2e7fbad25f36e6dc593bad91cedfff90cb5b01de0dde10edad","debar_path":["e375ec4f8132bf00d9884ea2031881bd3b7dbc65ae941dd359be1f6b3e848f1b"],"detections":["Win.Trojan.Trivial-1"]}
 {"kind":"extra_object_required","input":"8bc14e07e12635ae0d2384555758c75724f31c70f7b01892b00a811a8e6425f0","debar_path":["68dffef2f4d6919c24f1b168de9c2e20a9dc62d021d827c68fb847f668e3c6ac"],"detections":["Win.Trojan.Trivial-1"]}
 {"kind":"extra_object_required","input":"3fec6e415b19db2b24e785abaf2cc6668218c6cd4ec0a9ad126ab3442d57910b","debar_path":["42db2f9a6e969efc970f47755ab4b8a9fa90e2fb5e85716fedc269af823f994f"],"detections":["Win.Trojan.Trivial-1"]}
+{"kind":"extra_object_required","input":"3ab6c54e4fd74bc39ceb93d40ede48c2820253306864b8d2f9553d406e32f678","debar_path":["5cbbba9e9602c679f98a397c89f9cd1768b50fbff36582b45e9cade7ab666a92"],"detections":[]}
+{"kind":"extra_object_required","input":"3ab6c54e4fd74bc39ceb93d40ede48c2820253306864b8d2f9553d406e32f678","debar_path":["59080fc5b7939ab3592b736b232a91e3c07880a14f75016cd3b85f8c3586f23e"],"detections":[]}
+{"kind":"extra_object_required","input":"60c6712ee319a41ff0d6c41daa63dbd2075d08461fe76385b2b68c60ab972eee","debar_path":["5cbbba9e9602c679f98a397c89f9cd1768b50fbff36582b45e9cade7ab666a92"],"detections":[]}
+{"kind":"extra_object_required","input":"8d6201217d8082a818d66d33c132578ef61cb23655c20cbece6dd92f36c4a7b6","debar_path":["5cbbba9e9602c679f98a397c89f9cd1768b50fbff36582b45e9cade7ab666a92"],"detections":[]}
+{"kind":"extra_object_required","input":"3bb7833bd65b29b45c12db911a0be7b178194c96c81ba88e3630f2b061931941","debar_path":["5cbbba9e9602c679f98a397c89f9cd1768b50fbff36582b45e9cade7ab666a92"],"detections":[]}
+{"kind":"extra_object_required","input":"3bb7833bd65b29b45c12db911a0be7b178194c96c81ba88e3630f2b061931941","debar_path":["df0b3d0885c240fd9f906db6c501c26e4e4aead171b960c406d4222140ce75e3"],"detections":[]}
+{"kind":"extra_object_required","input":"f69e7c821811553089896370df466ed157abdbe42d7bae20b72c586173d626ff","debar_path":["c7a084af84628451b4d2edcdffbdfea65986083076f8c1820b79eafc9b9f911d"],"detections":[]}
+{"kind":"extra_object_required","input":"f69e7c821811553089896370df466ed157abdbe42d7bae20b72c586173d626ff","debar_path":["1f5d1628a3b980cd61d4df3145ef4fc2683d52e05a84e383649bdfb67a486cf1"],"detections":[]}

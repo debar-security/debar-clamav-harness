@@ -162,12 +162,12 @@ write("onenote-content-of-both-forms.one", both)
 whole = section_saved_online([page_with("one", [detected("a file before the cut")])])
 write("onenote-content-online-cut-after-a-file.one", whole[:-900])
 
-write("onenote-content-none-in-a-section-on-a-disk.one", section_on_a_disk([detected("one reading"), notes(77, "another")]))
+write("onenote-content-declarations-in-a-section-on-a-disk.one", section_on_a_disk([detected("one reading"), notes(77, "another")]))
 write(
     "onenote-content-none-in-a-section-saved-online.one",
     section_saved_online([page_with("one", [detected("one reading"), notes(77, "another")])]),
 )
-write("onenote-content-none-in-zeros-after-a-section-on-a-disk.one", section_on_a_disk([detected("a file")], after=bytes(3000)))
+write("onenote-content-a-declaration-before-zeros-on-a-disk.one", section_on_a_disk([detected("a file")], after=bytes(3000)))
 write(
     "onenote-content-none-in-zeros-after-a-section-saved-online.one",
     section_saved_online([page_with("one", [detected("a file")])], after=bytes(3000)),
@@ -178,15 +178,15 @@ short_and_texts = [
     object_with_values("a text", (HELD_VALUE, notes(2000, "a text").decode().encode("utf-16-le"))),
     object_with_values("the last of the scripts", (HELD_VALUE, ("\u20ff" * 100).encode("utf-16-le"))),
 ]
-write("onenote-content-none-in-short-values-and-texts-on-a-disk.one", section_on_a_disk([notes(900, "a file")], beside=short_and_texts))
+write("onenote-content-a-declaration-beside-short-values-on-a-disk.one", section_on_a_disk([notes(900, "a file")], beside=short_and_texts))
 write("onenote-content-none-in-short-values-and-texts-saved-online.one", section_saved_online([page("one", [], short_and_texts)]))
 locked = page_with("one", [detected("a file beside a password")])
 locked.encryption_key = locked.metadata
 write("onenote-content-none-beside-a-password-saved-online.one", section_saved_online([locked]))
-write("onenote-content-none-beside-a-password-on-a-disk.one", section_on_a_disk([detected("a file beside a password")], encrypted=True))
+write("onenote-content-a-declaration-and-a-password-on-a-disk.one", section_on_a_disk([detected("a file beside a password")], encrypted=True))
 missing = attached_file("missing", b"never written")
 missing[1].is_missing_its_file = True
 write("onenote-content-none-in-a-missing-file.one", section_saved_online([page("one", [paragraph("one", missing[:1])], missing)]))
-write("onenote-content-none-in-a-mark-and-text.one", SECTION_FILE_TYPE + notes(1500, "no section"))
+write("onenote-content-text-after-a-mark.one", SECTION_FILE_TYPE + notes(1500, "no section"))
 write("onenote-content-none-in-a-text.txt", notes(1500, "a text") + file_data_object(detected("a file in a text")))
 PYTHON
