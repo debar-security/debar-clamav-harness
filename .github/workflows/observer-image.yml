@@ -465,8 +465,12 @@ jobs:
           for unopenable in text header-past-the-window; do
             test -z "$(find "$RUNNER_TEMP/format/$unopenable" -name '*.opened' -o -name '*.stopped' -o -name '*.failed')"
           done
-          for stopped in header-only forged-message header-at-the-window-edge header-at-byte-1024 header-at-byte-1025 lowercase-header; do
+          for stopped in header-at-the-window-edge header-at-byte-1024 header-at-byte-1025 lowercase-header; do
             test "$(cd "$RUNNER_TEMP/format/$stopped" && ls -- *.opened *.stopped *.failed 2> /dev/null)" = "pdf-attachments.stopped"
+          done
+          for unreadable in header-only forged-message; do
+            test "$(cd "$RUNNER_TEMP/format/$unreadable" && ls -- *.opened *.stopped *.failed 2> /dev/null | tr '\n' ' ')" = "pdf-attachments.stopped pdf-streams.failed pdf-streams.opened "
+            grep --quiet "damaged-structure" "$RUNNER_TEMP/format/$unreadable/pdf-streams.failed"
           done
           test "$(cd "$RUNNER_TEMP/format/whole" && ls -- *.opened *.stopped 2> /dev/null | tr '\n' ' ')" = "zip-content-before-damage.opened zip.opened zip64-entries.opened "
           for doubtful in cut-before-its-header one-volume-of-several; do
@@ -938,6 +942,37 @@ jobs:
           test ! -e "$RUNNER_TEMP/disk-images-extracted/text/disk-image-files.stopped"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Credit only the PDF streams qpdf surely decodes, with the image's own Python and qpdf
+        run: |
+          docker run --rm --network none \
+            --volume "$PWD/observer/test-independent-pdf-streams:/test:ro" \
+            --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            -I /test /usr/local/bin/independent-pdf-streams
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Find the stream of a PDF decoded, never in a damaged PDF or in a file that is not one
+        run: |
+          mkdir -p "$RUNNER_TEMP/pdf-streams-input" "$RUNNER_TEMP/pdf-streams-extracted"
+          chmod 777 "$RUNNER_TEMP/pdf-streams-extracted"
+          fixtures/build-pdf-streams "$RUNNER_TEMP/pdf-streams-input"
+          printf 'words' > "$RUNNER_TEMP/pdf-streams-input/text"
+          whole=pdf-streams-typed.pdf
+          head -c -40 "$RUNNER_TEMP/pdf-streams-input/$whole" > "$RUNNER_TEMP/pdf-streams-input/damaged.pdf"
+          set --
+          for name in "$whole" damaged.pdf text; do set -- "$@" "/input/$name" "/extracted/$name"; done
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/pdf-streams-input:/input:ro" \
+            --volume "$RUNNER_TEMP/pdf-streams-extracted:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
+          test "$(find "$RUNNER_TEMP/pdf-streams-extracted/$whole/pdf-streams" -type f | wc -l)" -eq 1
+          grep --quiet "$(sha256sum "$RUNNER_TEMP/pdf-streams-extracted/$whole/pdf-streams/1" | cut -d ' ' -f 1)" debar-expected-pdf-streams.jsonl
+          grep --quiet "damaged-structure" "$RUNNER_TEMP/pdf-streams-extracted/damaged.pdf/pdf-streams.failed"
+          test -z "$(find "$RUNNER_TEMP/pdf-streams-extracted/damaged.pdf/pdf-streams" -type f)"
+          test -f "$RUNNER_TEMP/pdf-streams-extracted/text/extraction.finished"
+          test ! -e "$RUNNER_TEMP/pdf-streams-extracted/text/pdf-streams.opened"
+          test ! -e "$RUNNER_TEMP/pdf-streams-extracted/text/pdf-streams.stopped"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
       - name: Credit only what a damaged ZIP member surely held, with the image's own Python and zlib
         run: |
           docker run --rm --network none \
@@ -1045,6 +1080,107 @@ jobs:
           test -f "$none/extraction.finished"
           test ! -e "$none/tnef-content.opened"
           test ! -e "$none/tnef-content.stopped"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Credit only what the extractor of BinHex files is sure of, with the image's own Python
+        run: |
+          docker run --rm --network none \
+            --volume "$PWD/observer/test-independent-binhex-content:/test-independent-binhex-content:ro" \
+            --volume "$PWD/fixtures:/fixtures:ro" \
+            --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            -I /test-independent-binhex-content /usr/local/bin/independent-binhex-content /fixtures
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Find what a BinHex file holds, never in a file that is none, and of one cut short only what is sure
+        run: |
+          mkdir -p "$RUNNER_TEMP/binhex-input" "$RUNNER_TEMP/binhex-extracted"
+          chmod 777 "$RUNNER_TEMP/binhex-extracted"
+          fixtures/build-binhex-content "$RUNNER_TEMP/binhex-input"
+          set --
+          for name in $(ls "$RUNNER_TEMP/binhex-input"); do set -- "$@" "/input/$name" "/extracted/$name"; done
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/binhex-input:/input:ro" \
+            --volume "$RUNNER_TEMP/binhex-extracted:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
+          jq --raw-output '.input as $input | .debar_path | map(select(. != $input)) | select(length == 1) | [$input, .[0]] | @tsv' debar-expected-binhex-content.jsonl > "$RUNNER_TEMP/binhex-expected"
+          test -s "$RUNNER_TEMP/binhex-expected"
+          while read -r input content; do
+            name="$(cd "$RUNNER_TEMP/binhex-input" && sha256sum -- * | awk -v input="$input" '$1 == input { print $2 }')"
+            find "$RUNNER_TEMP/binhex-extracted/$name/binhex-content" -type f -exec sha256sum {} + | cut -d ' ' -f 1 | grep --quiet "^$content$"
+          done < "$RUNNER_TEMP/binhex-expected"
+          grep --quiet cut-short "$RUNNER_TEMP/binhex-extracted/binhex-content-before-a-wrong-character.hqx/binhex-content.failed"
+          none="$RUNNER_TEMP/binhex-extracted/binhex-content-none-in-half-the-notice.txt"
+          test -f "$none/extraction.finished"
+          test ! -e "$none/binhex-content.opened"
+          test ! -e "$none/binhex-content.stopped"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Credit only what the extractor of Symbian packages is sure of, with the image's own Python
+        run: |
+          docker run --rm --network none \
+            --volume "$PWD/observer/test-independent-symbian-content:/test-independent-symbian-content:ro" \
+            --volume "$PWD/fixtures:/fixtures:ro" \
+            --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            -I /test-independent-symbian-content /usr/local/bin/independent-symbian-content /fixtures
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Find what a Symbian package holds, never in a file that is none, and of one cut short only what is sure
+        run: |
+          mkdir -p "$RUNNER_TEMP/symbian-input" "$RUNNER_TEMP/symbian-extracted"
+          chmod 777 "$RUNNER_TEMP/symbian-extracted"
+          fixtures/build-symbian-content "$RUNNER_TEMP/symbian-input"
+          head --bytes 700 "$RUNNER_TEMP/symbian-input/symbian-content-symbian-9.sisx" > "$RUNNER_TEMP/symbian-input/cut-short.sisx"
+          set --
+          for name in $(ls "$RUNNER_TEMP/symbian-input"); do set -- "$@" "/input/$name" "/extracted/$name"; done
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/symbian-input:/input:ro" \
+            --volume "$RUNNER_TEMP/symbian-extracted:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
+          jq --raw-output '.input as $input | .debar_path | map(select(. != $input)) | select(length == 1) | [$input, .[0]] | @tsv' debar-expected-symbian-content.jsonl > "$RUNNER_TEMP/symbian-expected"
+          test -s "$RUNNER_TEMP/symbian-expected"
+          while read -r input content; do
+            name="$(cd "$RUNNER_TEMP/symbian-input" && sha256sum -- * | awk -v input="$input" '$1 == input { print $2 }')"
+            find "$RUNNER_TEMP/symbian-extracted/$name/symbian-content" -type f -exec sha256sum {} + | cut -d ' ' -f 1 | grep --quiet "^$content$"
+          done < "$RUNNER_TEMP/symbian-expected"
+          grep --quiet cut-short "$RUNNER_TEMP/symbian-extracted/cut-short.sisx/symbian-content.failed"
+          none="$RUNNER_TEMP/symbian-extracted/symbian-content-none-in-half-a-mark.bin"
+          test -f "$none/extraction.finished"
+          test ! -e "$none/symbian-content.opened"
+          test ! -e "$none/symbian-content.stopped"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Credit only what the extractor of InstallShield setups is sure of, with the image's own Python
+        run: |
+          docker run --rm --network none \
+            --volume "$PWD/observer/test-independent-install-shield-content:/test-independent-install-shield-content:ro" \
+            --volume "$PWD/fixtures:/fixtures:ro" \
+            --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            -I /test-independent-install-shield-content /usr/local/bin/independent-install-shield-content /fixtures
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Find what an InstallShield setup holds, never in a file that is none, and of one cut short only what is sure
+        run: |
+          mkdir -p "$RUNNER_TEMP/install-shield-input" "$RUNNER_TEMP/install-shield-extracted"
+          chmod 777 "$RUNNER_TEMP/install-shield-extracted"
+          fixtures/build-install-shield-content "$RUNNER_TEMP/install-shield-input"
+          head --bytes 900 "$RUNNER_TEMP/install-shield-input/install-shield-content-older-cabinet-stored.cab" > "$RUNNER_TEMP/install-shield-input/cut-short.cab"
+          set --
+          for name in $(ls "$RUNNER_TEMP/install-shield-input"); do set -- "$@" "/input/$name" "/extracted/$name"; done
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/install-shield-input:/input:ro" \
+            --volume "$RUNNER_TEMP/install-shield-extracted:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
+          jq --raw-output '.input as $input | .debar_path | map(select(. != $input)) | select(length == 1) | [$input, .[0]] | @tsv' debar-expected-install-shield-content.jsonl > "$RUNNER_TEMP/install-shield-expected"
+          test -s "$RUNNER_TEMP/install-shield-expected"
+          while read -r input content; do
+            name="$(cd "$RUNNER_TEMP/install-shield-input" && sha256sum -- * | awk -v input="$input" '$1 == input { print $2 }')"
+            find "$RUNNER_TEMP/install-shield-extracted/$name/install-shield-content" -type f -exec sha256sum {} + | cut -d ' ' -f 1 | grep --quiet "^$content$"
+          done < "$RUNNER_TEMP/install-shield-expected"
+          grep --quiet cut-short "$RUNNER_TEMP/install-shield-extracted/cut-short.cab/install-shield-content.failed"
+          none="$RUNNER_TEMP/install-shield-extracted/install-shield-content-none-in-half-a-mark.bin"
+          test -f "$none/extraction.finished"
+          test ! -e "$none/install-shield-content.opened"
+          test ! -e "$none/install-shield-content.stopped"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Credit only the ZIP members a directory behind other bytes surely lists, with the image's own Python

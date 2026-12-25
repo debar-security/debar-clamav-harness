@@ -68,6 +68,10 @@ pub enum AdmittedCause {
     EggPart,
     AlzPart,
     CompressedStreams,
+    BinHexContent,
+    SymbianContent,
+    PdfStream,
+    InstallShieldContent,
 }
 
 struct VerifiedLink {
@@ -619,12 +623,12 @@ fn admitted_cause(
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, tnef-content, zip-member-listed-behind-bytes, compressed-streams, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, tnef-content, zip-member-listed-behind-bytes, compressed-streams, binhex-content, symbian-content, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
             )
         }),
         _ => Err(malformed(
             line,
-            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, tnef-content, zip-member-listed-behind-bytes, compressed-streams, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
+            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, tnef-content, zip-member-listed-behind-bytes, compressed-streams, binhex-content, symbian-content, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
         )),
     }
 }
@@ -646,7 +650,7 @@ fn refuse_an_unverified_cause_naming_no_content(
 }
 
 impl AdmittedCause {
-    const ALL: [Self; 20] = [
+    const ALL: [Self; 24] = [
         Self::Zip64Entry,
         Self::PdfAttachment,
         Self::RarExtraContent,
@@ -667,6 +671,10 @@ impl AdmittedCause {
         Self::EggPart,
         Self::AlzPart,
         Self::CompressedStreams,
+        Self::BinHexContent,
+        Self::SymbianContent,
+        Self::PdfStream,
+        Self::InstallShieldContent,
     ];
 
     #[must_use]
@@ -692,6 +700,10 @@ impl AdmittedCause {
             Self::EggPart => "egg-part",
             Self::AlzPart => "alz-part",
             Self::CompressedStreams => "compressed-streams",
+            Self::BinHexContent => "binhex-content",
+            Self::SymbianContent => "symbian-content",
+            Self::PdfStream => "pdf-stream",
+            Self::InstallShieldContent => "install-shield-content",
         }
     }
 
@@ -722,6 +734,10 @@ impl AdmittedCause {
             Self::EggPart => Some(Extractor::EggParts),
             Self::AlzPart => Some(Extractor::AlzParts),
             Self::CompressedStreams => Some(Extractor::CompressedStreams),
+            Self::BinHexContent => Some(Extractor::BinHexContent),
+            Self::SymbianContent => Some(Extractor::SymbianContent),
+            Self::PdfStream => Some(Extractor::PdfStreams),
+            Self::InstallShieldContent => Some(Extractor::InstallShieldContent),
             Self::UpxLzmaImage => None,
         }
     }
@@ -739,8 +755,12 @@ impl AdmittedCause {
         its_container: Option<&VerifiedLink>,
     ) -> bool {
         let inside = its_container.filter(|container| {
-            link.debar_path.0.split_last().map(|(_, path)| path)
-                == Some(container.debar_path.0.as_slice())
+            link.debar_path
+                .reading_each_object_once()
+                .0
+                .split_last()
+                .map(|(_, path)| path)
+                == Some(container.debar_path.reading_each_object_once().0.as_slice())
         });
         match self {
             Self::RarExtraContent => inside.is_some_and(|container| {
@@ -764,7 +784,11 @@ impl AdmittedCause {
             | Self::CompressedStreams
             | Self::XmlOrXarPart
             | Self::TnefContent
-            | Self::ZipMemberListedBehindBytes => {
+            | Self::BinHexContent
+            | Self::SymbianContent
+            | Self::InstallShieldContent
+            | Self::ZipMemberListedBehindBytes
+            | Self::PdfStream => {
                 inside.is_some_and(|container| container.verified_causes.contains(&self))
                     && !link.extractors.is_empty()
             }
@@ -791,7 +815,11 @@ impl AdmittedCause {
             | Self::CompressedStreams
             | Self::XmlOrXarPart
             | Self::TnefContent
-            | Self::ZipMemberListedBehindBytes => true,
+            | Self::BinHexContent
+            | Self::SymbianContent
+            | Self::InstallShieldContent
+            | Self::ZipMemberListedBehindBytes
+            | Self::PdfStream => true,
             Self::Zip64Entry
             | Self::PdfAttachment
             | Self::RarExtraContent

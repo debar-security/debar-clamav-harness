@@ -447,7 +447,8 @@ fn every_tnef_fixture_is_held_to_what_debar_must_report_and_must_not_claim() {
 }
 
 #[test]
-fn every_help_file_szdd_and_onenote_fixture_is_held_to_what_debar_must_report_and_must_not_claim() {
+fn every_fixture_holding_what_only_debar_reads_is_held_to_what_debar_must_report_and_must_not_claim()
+ {
     let read = |lines: &str| Expectations::read(lines.as_bytes()).unwrap();
     for (required, refused, refused_in_a_normal_scan, holding_extra_content, holding_none) in [
         (
@@ -471,6 +472,27 @@ fn every_help_file_szdd_and_onenote_fixture_is_held_to_what_debar_must_report_an
             14,
             18,
         ),
+        (
+            include_str!("../../debar-expected-binhex-content.jsonl"),
+            include_str!("../../debar-refused-binhex-content.jsonl"),
+            include_str!("../../debar-refused-binhex-content-in-a-normal-scan.jsonl"),
+            13,
+            2,
+        ),
+        (
+            include_str!("../../debar-expected-symbian-content.jsonl"),
+            include_str!("../../debar-refused-symbian-content.jsonl"),
+            include_str!("../../debar-refused-symbian-content-in-a-normal-scan.jsonl"),
+            19,
+            2,
+        ),
+        (
+            include_str!("../../debar-expected-install-shield-content.jsonl"),
+            include_str!("../../debar-refused-install-shield-content.jsonl"),
+            include_str!("../../debar-refused-install-shield-content-in-a-normal-scan.jsonl"),
+            26,
+            3,
+        ),
     ] {
         let (required, refused) = (read(required), read(refused));
         let refused_in_a_normal_scan = read(refused_in_a_normal_scan);
@@ -492,6 +514,9 @@ fn every_help_file_szdd_and_onenote_fixture_is_held_to_what_debar_must_report_an
         (include_str!("../../debar-refused-help-files.jsonl"), 28),
         (include_str!("../../debar-refused-szdd.jsonl"), 19),
         (include_str!("../../debar-refused-onenote.jsonl"), 45),
+        (include_str!("../../debar-refused-binhex.jsonl"), 23),
+        (include_str!("../../debar-refused-symbian.jsonl"), 14),
+        (include_str!("../../debar-refused-install-shield.jsonl"), 18),
     ] {
         let refused = read(refused);
 
