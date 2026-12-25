@@ -126,12 +126,14 @@ class IndependentXmlAndXarParts(unittest.TestCase):
     def test_only_the_elements_and_attributes_of_the_format_are_credited(self):
         for inner in (
             f'<x:binData xmlns:x="u">{coded(FIRST)}</x:binData>',
+            f'<x:binData xmlns:x="http://schemas.microsoft.com/office/WORD/2003/wordml">{coded(FIRST)}</x:binData>',
             f"<w:other>{coded(FIRST)}</w:other>",
             f'<w:p gfxdata="{coded(FIRST)}"/>',
             f'<w:p xmlns:o="urn:schemas-microsoft-com:office:office" o:other="{coded(FIRST)}"/>',
         ):
             with self.subTest(inner=inner[:40]):
                 self.assert_credited(word(inner))
+        self.assert_credited(word(f"<w:BINDATA>{coded(FIRST)}</w:BINDATA>"), FIRST)
         for name, space, attributes in (
             ("chunk", "u", ""),
             ("image", "u", ""),

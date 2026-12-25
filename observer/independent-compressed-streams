@@ -110,6 +110,9 @@ class Xz:
         return last_stop >= ended_at
 
 
+FORMS = (Bzip2, Xz)
+
+
 class ObjectWritten:
     def __init__(self, path, largest):
         self.path, self.largest, self.length = path, largest, 0
@@ -212,10 +215,12 @@ def every_stream(form, content, written, not_sure):
 def main():
     source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
     with open(source, "rb") as file:
+        start = file.read(max(len(form.mark) for form in FORMS))
+        form = next((form for form in FORMS if start.startswith(form.mark)), None)
+        if form is None:
+            return NOT_A_COMPRESSED_FILE
+        file.seek(0)
         content = file.read(min(os.fstat(file.fileno()).st_size, largest + 1))
-    form = next((form for form in (Bzip2, Xz) if content.startswith(form.mark)), None)
-    if form is None:
-        return NOT_A_COMPRESSED_FILE
     if len(content) > largest:
         return STOPPED_BY_A_LIMIT
     written = ObjectWritten(f"{directory}/1", largest)

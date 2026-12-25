@@ -243,6 +243,10 @@ class EveryCompressedStream(unittest.TestCase):
         self.assertEqual((extraction.errors, extraction.status), ("", OPENED))
         self.assertEqual(len(extraction.credited["1"]), unpacked)
 
+    def test_a_large_file_of_another_form_is_told_by_its_start_in_little_memory(self):
+        extraction = Extraction(bytes(400 << 20), largest=1 << 30, most_kib=MOST_KIB_FOR_A_SMALL_FILE)
+        self.assertEqual((extraction.errors, extraction.status), ("", NOT_A_COMPRESSED_FILE))
+
     def test_a_block_asking_for_more_memory_than_the_bound_stops_the_extractor(self):
         greedy = xz_stream(TWO, header=block_header(dictionary=A_1_5_GIB_DICTIONARY))
         self.assertEqual(Extraction(up_to_where_the_reference_stops(xz_stream(ONE)) + greedy).status, STOPPED_BY_A_LIMIT)
