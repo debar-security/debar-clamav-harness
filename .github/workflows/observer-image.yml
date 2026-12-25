@@ -970,7 +970,7 @@ jobs:
             --volume "$RUNNER_TEMP/end-extracted:/extracted" \
             --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
           jq --raw-output 'select(.debar_path | length == 1) | [.input, .debar_path[0]] | @tsv' debar-expected-behind-an-end.jsonl > "$RUNNER_TEMP/end-expected"
-          test "$(wc -l < "$RUNNER_TEMP/end-expected")" -eq 3
+          test "$(wc -l < "$RUNNER_TEMP/end-expected")" -eq 5
           while read -r input content; do
             name="$(cd "$RUNNER_TEMP/end-input" && sha256sum -- * | awk -v input="$input" '$1 == input { print $2 }')"
             find "$RUNNER_TEMP/end-extracted/$name/objects-behind-an-end" -type f -exec sha256sum {} + | cut -d ' ' -f 1 | grep --quiet "^$content$"

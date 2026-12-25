@@ -118,6 +118,19 @@ class ObjectsBehindAnEnd(unittest.TestCase):
         behind = with_comment(ZIP, b"A comment.")
         self.assert_credited(behind + OBJECT, b"A comment." + OBJECT, OBJECT)
 
+    def test_an_object_in_a_comment_and_one_behind_it_are_both_credited(self):
+        self.assert_credited(with_comment(ZIP, OBJECT) + b"\r\n" + ZIP, OBJECT + b"\r\n" + ZIP, b"\r\n" + ZIP, ZIP)
+
+    def test_each_file_of_a_row_is_credited_while_the_end_of_the_one_before_it_is_proved(self):
+        archived, last = OUTER_FILES["7z"], b"\0" + OBJECT
+        self.assert_credited(ZIP + archived + last, archived + last, OBJECT)
+        self.assert_credited(ZIP + with_a_byte_changed(archived, -9) + last, with_a_byte_changed(archived, -9) + last)
+        self.assert_credited(ZIP + archived + b"other" + OBJECT, archived + b"other" + OBJECT, b"other" + OBJECT)
+
+    def test_a_row_of_files_whose_objects_pass_the_bound_together_stops_the_extraction(self):
+        large = seven_zip_archive(bytes(LARGEST * 3 // 4))
+        self.assert_not_opened(ZIP * 4 + large, STOPPED_BY_A_LIMIT)
+
     def test_a_zip_archive_behind_a_zip_archive_is_credited(self):
         self.assert_credited(ZIP + bytes(9) + ZIP, ZIP)
 

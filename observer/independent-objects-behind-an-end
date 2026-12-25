@@ -9,6 +9,7 @@ import zlib
 
 NOTHING_BEHIND_A_PROVED_END = 3
 STOPPED_BY_A_LIMIT = 4
+BOUNDS_FOR_ALL_OBJECTS = 2
 ZEROS = b"\0"
 BLANKS = b"\0\t\n\f\r "
 NO_PASSWORD = "-pindependent-objects-behind-an-end:no-entry-is-ever-decrypted"
@@ -115,7 +116,7 @@ def ends_of_a_pdf_document(content, _, directory):
     if last_lines == -1 or not PDF_LAST_LINES.fullmatch(content, last_lines, end):
         raise NotSureOfTheEnd
     document = f"{directory}.document"
-    with open(document, "xb") as file:
+    with open(document, "wb") as file:
         file.write(content[:end])
     run("qpdf", "--check", document)
     return [end]
@@ -185,31 +186,52 @@ ENDS_OF_WHAT_STARTS_WITH = {
 }
 
 
-def objects_behind(content, ends):
-    if not ends:
-        raise NotSureOfTheEnd
-    starts = {len(content) - len(content[end:].lstrip(passed_over)) for end in ends for passed_over in (ZEROS, BLANKS)}
-    return [content[start:] for start in sorted(starts) if content[start:].strip(BLANKS)]
+def proved_ends_of(content, directory):
+    ends_of = next((ends for mark, ends in ENDS_OF_WHAT_STARTS_WITH.items() if content.startswith(mark)), None)
+    if ends_of is None:
+        return []
+    source = f"{directory}.file"
+    with open(source, "wb") as file:
+        file.write(content)
+    try:
+        return ends_of(content, source, directory)
+    except (NotSureOfTheEnd, struct.error, IndexError, zlib.error):
+        return []
+
+
+def starts_behind(content, end):
+    starts = {len(content) - len(content[end:].lstrip(passed_over)) for passed_over in (ZEROS, BLANKS)}
+    return {start for start in starts if content[start:].strip(BLANKS)}
+
+
+def starts_behind_each_end_in_turn(content, directory, most_bytes):
+    found, waiting = set(), [0]
+    while waiting:
+        file_at = waiting.pop()
+        for end in proved_ends_of(content[file_at:], directory):
+            for start in starts_behind(content, file_at + end) - found:
+                found.add(start)
+                waiting.append(start)
+                most_bytes -= len(content) - start
+                if most_bytes < 0:
+                    raise TooLarge
+    return sorted(found)
 
 
 def main():
     source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
     with open(source, "rb") as file:
         content = file.read(largest + 1)
-    ends_of = next((ends for mark, ends in ENDS_OF_WHAT_STARTS_WITH.items() if content.startswith(mark)), None)
-    if ends_of is None:
+    if not content.startswith(tuple(ENDS_OF_WHAT_STARTS_WITH)):
         return NOTHING_BEHIND_A_PROVED_END
     if len(content) > largest:
         return STOPPED_BY_A_LIMIT
-    try:
-        objects = objects_behind(content, ends_of(content, source, directory))
-    except (NotSureOfTheEnd, struct.error, IndexError, zlib.error):
-        objects = []
-    if not objects:
+    starts = starts_behind_each_end_in_turn(content, directory, BOUNDS_FOR_ALL_OBJECTS * largest)
+    if not starts:
         return NOTHING_BEHIND_A_PROVED_END
-    for number, behind in enumerate(objects, 1):
+    for number, start in enumerate(starts, 1):
         with open(f"{directory}/{number}", "xb") as file:
-            file.write(behind)
+            file.write(content[start:])
     with open(directory + ".failed", "x"):
         return 0
 

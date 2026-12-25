@@ -48,7 +48,7 @@ write(
     + b"\r\n"
     + rar5_archive(filler(300, "the third archive"))
     + arj_archive(arj_file(b"inside.bin", detected("the fourth archive"), ARJ_HUFFMAN))
-    + b" \t\0"
+    + b" \t\f\0"
     + egg_of("the last archive"),
 )
 write(
@@ -62,7 +62,18 @@ write(
     + flash_file(compressed=True)
     + egg_of("an archive behind documents"),
 )
-write("in-a-comment.zip", with_comment(zip_of("an archive with a comment"), egg_of("an archive in a comment")))
+write(
+    "in-a-comment.zip",
+    with_comment(zip_of("an archive with a comment"), egg_of("an archive in a comment"))
+    + b"\r\n"
+    + egg_of("an archive behind a comment"),
+)
+write(
+    "behind-one-the-reference-opens.7z",
+    seven_zip_archive(filler(300, "an archive before two others"))
+    + arj_archive(arj_file(b"inside.bin", detected("an archive the reference opens"), ARJ_HUFFMAN))
+    + egg_of("an archive behind one the reference opens"),
+)
 write("none-behind-other-bytes.zip", zip_of("an archive before other bytes") + b"other bytes" + egg_of("an archive behind other bytes"))
 write("none-behind-an-archive-cut-short.zip", zip_of("an archive cut short")[:-40] + egg_of("an archive behind one cut short"))
 write("none-behind-an-open-group.rtf", rtf_document()[:-1] + egg_of("an archive in an open group"))
@@ -71,5 +82,4 @@ write(
     seven_zip_archive(filler(300, "an archive before one the reference opens"))
     + archive(Member("inside.bin", detected("an archive the reference opens"), flags=0)),
 )
-write("none-with-text-behind.zip", with_comment(zip_of("an archive with text behind"), b"A comment.") + b"\r\n" + filler(300, "text"))
 PYTHON
