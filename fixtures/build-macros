@@ -1,0 +1,93 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import struct
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from ole2_documents import Storage, Stream, filler, ole2_document
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+TYPE_LIBRARY = "*\\G{000204EF-0000-0000-C000-000000000046}#4.0#9#VBE6.DLL#VBA"
+SOURCE_AT = 0x20
+MACRO_TABLE_PLACE_AT, MACRO_TABLE_AT, MACRO_TEXT_AT = 0x118, 0x400, 0x500
+MACRO_KEY = 0x5A
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def compressed_source(source):
+    body = b"".join(b"\x00" + source[at : at + 8] for at in range(0, len(source), 8))
+    return b"\x01" + struct.pack("<H", 0xB000 | len(body) - 1) + body
+
+
+def compiled_project(order, module):
+    def number(value, kind="H"):
+        return struct.pack(order + kind, value)
+
+    def counted(text):
+        written = text.encode("utf-16-le" if order == "<" else "ascii")
+        return number(len(written)) + written
+
+    return (
+        b"\xcc\x61"
+        + bytes(32)
+        + counted(TYPE_LIBRARY)
+        + bytes(34)
+        + b"\xff" * 6
+        + bytes(100)
+        + number(1)
+        + counted(module)
+        + bytes(21)
+        + number(SOURCE_AT, "I")
+        + bytes(2)
+    )
+
+
+def document_with_a_project(order, source):
+    return ole2_document(
+        Stream("WordDocument", filler(4200, "text")),
+        Storage(
+            "Macros",
+            Storage(
+                "VBA",
+                Stream("_VBA_PROJECT", compiled_project(order, "Module1")),
+                Stream("Module1", filler(SOURCE_AT, "a module") + compressed_source(source)),
+            ),
+        ),
+    )
+
+
+def word_6_document(macro):
+    entry = bytes([1, MACRO_KEY]) + bytes(10) + struct.pack("<III", len(macro), 0, MACRO_TEXT_AT)
+    table = b"\xff\x01" + struct.pack("<H", 1) + entry + b"\x40"
+    stream = bytearray(struct.pack("<HH", 0xA5DC, 0x65).ljust(MACRO_TEXT_AT, b"\x00"))
+    stream[MACRO_TABLE_PLACE_AT : MACRO_TABLE_PLACE_AT + 8] = struct.pack("<II", MACRO_TABLE_AT, len(table))
+    stream[MACRO_TABLE_AT : MACRO_TABLE_AT + len(table)] = table
+    stream += bytes(value ^ MACRO_KEY for value in macro)
+    return ole2_document(Stream("WordDocument", bytes(stream)))
+
+
+def visual_basic(comment):
+    return b"Sub Report()\r\n'" + comment + b"\r\nEnd Sub\r\n"
+
+
+def word_basic(comment):
+    return b"Sub MAIN\rREM " + comment + b"\rEnd Sub\r"
+
+
+detected = visual_basic(GENERIC)
+write("ole2-macros-named-by-the-compiled-project.doc", document_with_a_project("<", detected))
+write("ole2-macros-named-by-a-macintosh-compiled-project.doc", document_with_a_project(">", detected))
+write("ole2-macros-word-6-under-a-key.doc", word_6_document(word_basic(GENERIC)))
+write("ole2-macros-word-6-harmless.doc", word_6_document(word_basic(b"A note with nothing to detect.")))
+PYTHON
