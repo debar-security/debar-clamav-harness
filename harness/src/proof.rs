@@ -58,7 +58,7 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 19] = [
         Self::Zip,
         Self::Zip64Entries,
         Self::PdfAttachments,
@@ -67,11 +67,17 @@ impl Extractor {
         Self::RarEndingAnUnsearchedObject,
         Self::MailParts,
         Self::Ole2Parts,
+        Self::HelpFileParts,
+        Self::SzddContent,
+        Self::OneNoteContent,
         Self::ZipContentBeforeDamage,
+        Self::ArjParts,
         Self::LhaParts,
         Self::TnefContent,
         Self::ZipMembersListedBehindBytes,
         Self::ZipMemberRecord,
+        Self::EggParts,
+        Self::AlzParts,
     ];
 
     #[must_use]
@@ -85,11 +91,17 @@ impl Extractor {
             Self::RarEndingAnUnsearchedObject => "rar-ending-an-unsearched-object",
             Self::MailParts => "mail-parts",
             Self::Ole2Parts => "ole2-parts",
+            Self::HelpFileParts => "help-file-parts",
+            Self::SzddContent => "szdd-content",
+            Self::OneNoteContent => "onenote-content",
             Self::ZipContentBeforeDamage => "zip-content-before-damage",
+            Self::ArjParts => "arj-parts",
             Self::LhaParts => "lha-parts",
             Self::TnefContent => "tnef-content",
             Self::ZipMembersListedBehindBytes => "zip-members-listed-behind-bytes",
             Self::ZipMemberRecord => "zip-member-record",
+            Self::EggParts => "egg-parts",
+            Self::AlzParts => "alz-parts",
         }
     }
 
@@ -101,8 +113,14 @@ impl Extractor {
             | Self::RarEndingAnUnsearchedObject
             | Self::MailParts
             | Self::Ole2Parts
+            | Self::HelpFileParts
+            | Self::SzddContent
+            | Self::OneNoteContent
             | Self::ZipContentBeforeDamage
+            | Self::ArjParts
             | Self::LhaParts
+            | Self::EggParts
+            | Self::AlzParts
             | Self::TnefContent
             | Self::ZipMembersListedBehindBytes => true,
             Self::Zip | Self::Rar | Self::ZipMemberRecord => false,
@@ -121,8 +139,14 @@ impl Extractor {
             | Self::RarEndingAnUnsearchedObject
             | Self::MailParts
             | Self::Ole2Parts
+            | Self::HelpFileParts
+            | Self::SzddContent
+            | Self::OneNoteContent
             | Self::ZipContentBeforeDamage
+            | Self::ArjParts
             | Self::LhaParts
+            | Self::EggParts
+            | Self::AlzParts
             | Self::TnefContent
             | Self::ZipMembersListedBehindBytes => true,
         }
@@ -180,11 +204,17 @@ pub enum Extractor {
     RarEndingAnUnsearchedObject,
     MailParts,
     Ole2Parts,
+    HelpFileParts,
+    SzddContent,
+    OneNoteContent,
     ZipContentBeforeDamage,
+    ArjParts,
     LhaParts,
     TnefContent,
     ZipMembersListedBehindBytes,
     ZipMemberRecord,
+    EggParts,
+    AlzParts,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
