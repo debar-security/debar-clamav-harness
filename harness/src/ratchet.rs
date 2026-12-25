@@ -68,6 +68,8 @@ pub enum AdmittedCause {
     EggPart,
     AlzPart,
     CompressedStreams,
+    NsisFile,
+    NsisUninstaller,
 }
 
 struct VerifiedLink {
@@ -619,12 +621,12 @@ fn admitted_cause(
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, tnef-content, zip-member-listed-behind-bytes, compressed-streams, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, tnef-content, zip-member-listed-behind-bytes, compressed-streams, nsis-file, nsis-uninstaller, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
             )
         }),
         _ => Err(malformed(
             line,
-            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, tnef-content, zip-member-listed-behind-bytes, compressed-streams, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
+            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, tnef-content, zip-member-listed-behind-bytes, compressed-streams, nsis-file, nsis-uninstaller, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
         )),
     }
 }
@@ -646,7 +648,7 @@ fn refuse_an_unverified_cause_naming_no_content(
 }
 
 impl AdmittedCause {
-    const ALL: [Self; 20] = [
+    const ALL: [Self; 22] = [
         Self::Zip64Entry,
         Self::PdfAttachment,
         Self::RarExtraContent,
@@ -667,6 +669,8 @@ impl AdmittedCause {
         Self::EggPart,
         Self::AlzPart,
         Self::CompressedStreams,
+        Self::NsisFile,
+        Self::NsisUninstaller,
     ];
 
     #[must_use]
@@ -692,6 +696,8 @@ impl AdmittedCause {
             Self::EggPart => "egg-part",
             Self::AlzPart => "alz-part",
             Self::CompressedStreams => "compressed-streams",
+            Self::NsisFile => "nsis-file",
+            Self::NsisUninstaller => "nsis-uninstaller",
         }
     }
 
@@ -722,6 +728,8 @@ impl AdmittedCause {
             Self::EggPart => Some(Extractor::EggParts),
             Self::AlzPart => Some(Extractor::AlzParts),
             Self::CompressedStreams => Some(Extractor::CompressedStreams),
+            Self::NsisFile => Some(Extractor::NsisFiles),
+            Self::NsisUninstaller => Some(Extractor::NsisUninstallers),
             Self::UpxLzmaImage => None,
         }
     }
@@ -764,7 +772,9 @@ impl AdmittedCause {
             | Self::CompressedStreams
             | Self::XmlOrXarPart
             | Self::TnefContent
-            | Self::ZipMemberListedBehindBytes => {
+            | Self::ZipMemberListedBehindBytes
+            | Self::NsisFile
+            | Self::NsisUninstaller => {
                 inside.is_some_and(|container| container.verified_causes.contains(&self))
                     && !link.extractors.is_empty()
             }
@@ -791,7 +801,9 @@ impl AdmittedCause {
             | Self::CompressedStreams
             | Self::XmlOrXarPart
             | Self::TnefContent
-            | Self::ZipMemberListedBehindBytes => true,
+            | Self::ZipMemberListedBehindBytes
+            | Self::NsisFile
+            | Self::NsisUninstaller => true,
             Self::Zip64Entry
             | Self::PdfAttachment
             | Self::RarExtraContent
