@@ -2404,6 +2404,110 @@ fn bytes_the_mail_extractor_did_not_find_in_the_message_are_never_proved() {
     );
 }
 
+const TNEF_FILE: &[u8] = b"\x78\x9f\x3e\x22 a message with a body";
+const TNEF_BODY: &[u8] = b"the body of the message";
+const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 1] =
+    [(Extractor::TnefContent, TNEF_FILE, TNEF_BODY)];
+
+#[test]
+fn what_only_debar_reads_of_a_tnef_file_is_proved_by_its_extractor_and_a_scan_alone() {
+    for (extractor, file, content) in CONTENT_ONLY_DEBAR_READS {
+        let scratch = Scratch::new(&format!("{}-proved", extractor.name()));
+        let request = scratch.request(file, &[content], "Html.Big");
+        let reference = ReferenceStandIn::default()
+            .scanning(file, sees(Verdict::NothingFound, &[(file, None, &[])]))
+            .scanning(
+                content,
+                sees(Verdict::StrongIndicator, &[(content, None, &["Html.Big"])]),
+            )
+            .extracting_with(extractor, file, &[content]);
+
+        assert_eq!(
+            proof_of(&scratch, &request, &reference),
+            Proof::Confirmed(Confirmation::ExtractedAndScanned {
+                object: content_of(content),
+                scanned_in: content_of(content),
+                links: vec![link(extractor, &[content])],
+                reached_elsewhere_without_it: vec![],
+            }),
+            "{extractor:?}"
+        );
+    }
+}
+
+#[test]
+fn a_detection_debar_invents_in_a_tnef_file_is_never_proved() {
+    for (extractor, file, content) in CONTENT_ONLY_DEBAR_READS {
+        let reference = || {
+            ReferenceStandIn::default()
+                .scanning(file, sees(Verdict::NothingFound, &[(file, None, &[])]))
+                .scanning(
+                    content,
+                    sees(Verdict::NothingFound, &[(content, None, &[])]),
+                )
+                .scanning(
+                    CARVED,
+                    sees(Verdict::StrongIndicator, &[(CARVED, None, &["Html.Big"])]),
+                )
+                .extracting_with(extractor, file, &[content])
+        };
+
+        let scratch = Scratch::new(&format!("{}-another-name", extractor.name()));
+        let request = scratch.request(file, &[content], "Html.Big");
+        assert_eq!(
+            proof_of(&scratch, &request, &reference()),
+            Proof::NotConfirmed(Unconfirmed::NotReportedAlone {
+                object: content_of(content),
+                reported: BTreeSet::new(),
+            })
+        );
+
+        let scratch = Scratch::new(&format!("{}-other-bytes", extractor.name()));
+        let request = scratch.request(file, &[CARVED], "Html.Big");
+        assert_eq!(
+            proof_of(&scratch, &request, &reference()),
+            Proof::NotConfirmed(Unconfirmed::NotAmongExtractedMembers {
+                container: content_of(file),
+                object: content_of(CARVED),
+            })
+        );
+    }
+}
+
+#[test]
+fn what_the_reference_reaches_elsewhere_is_never_what_it_leaves_out_of_a_tnef_file() {
+    for (extractor, file, content) in CONTENT_ONLY_DEBAR_READS {
+        let scratch = Scratch::new(&format!("{}-reached-elsewhere", extractor.name()));
+        let request = scratch.request(file, &[content], "Html.Big");
+        let reference = ReferenceStandIn::default()
+            .scanning(
+                file,
+                sees(
+                    Verdict::StrongIndicator,
+                    &[
+                        (file, None, &[]),
+                        (b"another page", Some(0), &[]),
+                        (content, Some(1), &["Html.Big"]),
+                    ],
+                ),
+            )
+            .scanning(
+                content,
+                sees(Verdict::StrongIndicator, &[(content, None, &["Html.Big"])]),
+            )
+            .extracting_with(extractor, file, &[content]);
+
+        assert!(
+            matches!(
+                proof_of(&scratch, &request, &reference),
+                Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { object, .. })
+                    if object == content_of(content)
+            ),
+            "{extractor:?}"
+        );
+    }
+}
+
 const OLE2_DOCUMENT: &[u8] = b"\xd0\xcf\x11\xe0 a document with a stream the reference leaves out";
 const OLE2_STREAM: &[u8] = b"a stream the reference leaves out";
 
@@ -2584,5 +2688,16 @@ fn a_part_of_an_old_archive_the_reference_reads_somewhere_is_never_one_it_leaves
             proof_of(&scratch, &request, &reference),
             Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
         ));
+    }
+}
+
+#[test]
+fn every_extractor_is_read_where_the_image_writes_what_it_finds() {
+    let written: BTreeSet<&str> = include_str!("../../observer/independent-extract")
+        .split(|character: char| !character.is_ascii_alphanumeric() && character != '-')
+        .collect();
+
+    for extractor in Extractor::ALL {
+        assert!(written.contains(extractor.name()), "{extractor:?}");
     }
 }

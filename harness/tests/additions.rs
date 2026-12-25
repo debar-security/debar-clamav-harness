@@ -1984,6 +1984,95 @@ fn a_detection_in_an_ole2_part_fails_while_the_ole2_extractor_did_not_find_the_p
     );
 }
 
+const TNEF_TYPE: &str = "CL_TYPE_TNEF";
+const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor); 1] =
+    [(TNEF_TYPE, "tnef-content", Extractor::TnefContent)];
+
+fn admission_of(container_type: &str, verified_cause: &str) -> String {
+    format!(
+        r#"{{"kind":"object_only_in_debar","container_type":"{container_type}","cause":"The reference leaves some of what the file holds unscanned","verified_cause":"{verified_cause}"}}"#
+    )
+}
+
+fn an_archive_only_debar_reads_and_its_member(container_type: &str) -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_ZIP", container_type),
+        only_in_debar_at(&[7, 8], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+        detected_at(&[7]),
+        detected_at(&[7, 8]),
+    ]
+}
+
+#[test]
+fn what_only_debar_reads_of_a_tnef_file_passes_with_what_it_holds_by_its_own_proof() {
+    for (container_type, cause, extractor) in CONTENT_ONLY_DEBAR_READS {
+        let admission = admission_of(container_type, cause);
+        let committed = include_str!("../../debar-additions.jsonl");
+        for rules in [admission.as_str(), committed] {
+            for [admitted, detected] in [[1, 2], [1, 3]] {
+                let differences = an_archive_only_debar_reads_and_its_member(container_type);
+                let links: &[Link] = &[(&[7], extractor), (&[7, 8], Extractor::Zip)];
+                let proved = links.get(..detected - 1).unwrap();
+
+                assert_eq!(
+                    judged(
+                        &[rules],
+                        proved,
+                        [0, admitted, detected]
+                            .map(|at| differences[at].clone())
+                            .to_vec(),
+                    ),
+                    [],
+                    "{cause}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_detection_in_a_tnef_file_fails_while_the_extractor_of_its_kind_did_not_find_it() {
+    for (container_type, cause, its_own) in CONTENT_ONLY_DEBAR_READS {
+        let differences = an_archive_only_debar_reads_and_its_member(container_type);
+        for other in Extractor::ALL {
+            if other == its_own {
+                continue;
+            }
+
+            assert_eq!(
+                judged(
+                    &[&admission_of(container_type, cause)],
+                    &[(&[7], other)],
+                    differences[..3].to_vec(),
+                ),
+                [failing(
+                    detected_at(&[7]),
+                    AdditionFailure::AdmittedCauseNotVerified {
+                        debar_path: ObjectPath(vec![sha(7)]),
+                        extractors: BTreeSet::from([other]),
+                    }
+                )],
+                "{cause} {other:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_part_of_a_tnef_file_is_admitted_in_no_container_of_another_type() {
+    for (container_type, cause, extractor) in CONTENT_ONLY_DEBAR_READS {
+        let elsewhere = an_archive_only_debar_reads_and_its_member("CL_TYPE_MSCAB");
+
+        let failures = judged(
+            &[&admission_of(container_type, cause)],
+            &[(&[7], extractor), (&[7, 8], Extractor::Zip)],
+            elsewhere,
+        );
+
+        assert_eq!(failures.len(), 4, "{cause}");
+    }
+}
+
 #[test]
 fn an_ole2_document_attached_to_a_mail_message_is_admitted_as_both_kinds_say() {
     let differences = || {
