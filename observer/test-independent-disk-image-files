@@ -1,0 +1,109 @@
+#!/usr/bin/python3 -I
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+EXTRACTOR, FIXTURES = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, FIXTURES)
+from disk_images import SECTOR, UdfFile, UdfVolume, filler, iso_9660_image, udf_image
+
+LARGEST = 1 << 20
+OPENED = 0
+NOT_A_DISK_IMAGE = 3
+STOPPED_BY_A_LIMIT = 4
+
+FIRST = filler(5000, "the first file")
+SECOND = filler(300, "the second file")
+THIRD = filler(SECTOR, "the third file")
+
+
+def iso(*files, **more):
+    return bytes(iso_9660_image(files, **more).sectors)
+
+
+class Extraction:
+    def __init__(self, content, largest=LARGEST):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "image")
+            source.write_bytes(content)
+            files = pathlib.Path(scratch, "files")
+            files.mkdir()
+            run = subprocess.run(
+                [sys.executable, "-I", EXTRACTOR, source, files, str(largest)], stderr=subprocess.PIPE, timeout=60
+            )
+            self.status = run.returncode
+            self.errors = run.stderr.decode()
+            self.credited = sorted(file.read_bytes() for file in files.iterdir())
+            failed = pathlib.Path(scratch, "files.failed")
+            self.refused = failed.read_text().splitlines() if failed.exists() else []
+            self.left_behind = {path.name for path in pathlib.Path(scratch).iterdir()} - {"image", "files", "files.failed"}
+
+
+class DiskImageFiles(unittest.TestCase):
+    def assert_credited(self, content, *files, refused=()):
+        extraction = Extraction(content)
+        self.assertEqual(extraction.errors, "")
+        self.assertEqual(extraction.status, OPENED)
+        self.assertEqual(extraction.credited, sorted(files))
+        self.assertEqual(extraction.refused, list(refused))
+        self.assertEqual(extraction.left_behind, set())
+
+    def test_each_file_of_an_iso_9660_image_is_credited_as_stored(self):
+        self.assert_credited(iso(("A.;1", [FIRST]), ("B.;1", [SECOND]), ("C.;1", [THIRD])), FIRST, SECOND, THIRD)
+
+    def test_a_file_of_several_extents_is_credited_whole(self):
+        self.assert_credited(iso(("A.;1", [THIRD, SECOND]), ("B.;1", [FIRST])), THIRD + SECOND, FIRST)
+
+    def test_a_boot_image_no_directory_lists_is_credited(self):
+        self.assert_credited(iso(("A.;1", [FIRST]), boot_image=THIRD), FIRST, THIRD)
+
+    def test_each_file_of_a_udf_volume_is_credited_as_stored(self):
+        image = udf_image(
+            UdfFile("a", FIRST),
+            ("inner", [UdfFile("b", SECOND, extended=True), UdfFile("empty")]),
+            UdfFile("c", THIRD, SECOND),
+        )
+        self.assert_credited(image, FIRST, SECOND, THIRD + SECOND)
+
+    def test_names_that_lead_elsewhere_or_look_like_a_listing_change_nothing(self):
+        for name in ("../../escaped", "/rooted", "a\nSize = 5", "a\n\nPath = b\nFolder = -\nSize = 5", "a\n----------\nb"):
+            with self.subTest(name=name):
+                self.assert_credited(udf_image(UdfFile(name, FIRST), UdfFile("b", SECOND)), FIRST, SECOND)
+
+    def test_files_only_the_udf_volume_of_an_iso_9660_image_lists_are_credited(self):
+        both = UdfVolume(iso_9660_image([("A.;1", [FIRST])], free_descriptors=4), 18).finished([UdfFile("b", SECOND)])
+        self.assertIn(SECOND, Extraction(both).credited)
+
+    def test_nothing_of_a_volume_seven_zip_warns_about_is_credited(self):
+        whole = iso(("A.;1", [FIRST]), ("B.;1", [SECOND]))
+        self.assert_credited(whole[: -2 * SECTOR], refused=["iso\twarned-about"])
+        self.assert_credited(whole + b"more" * SECTOR, refused=["iso\twarned-about"])
+        volume = udf_image(UdfFile("a", FIRST))
+        self.assert_credited(volume[: -3 * SECTOR], refused=["udf\twarned-about"])
+        entry = bytearray(volume)
+        entry[(257 + 2) * SECTOR + 40] ^= 1
+        self.assert_credited(bytes(entry), refused=["udf\twarned-about"])
+
+    def test_a_mark_with_no_volume_behind_it_is_credited_with_nothing(self):
+        for volume, mark in ("iso", b"\1CD001\1"), ("udf", b"\0BEA01\1"):
+            with self.subTest(volume=volume):
+                self.assert_credited(bytes(32768) + mark + bytes(9000), refused=[f"{volume}\twarned-about"])
+
+    def test_a_file_without_a_mark_is_not_a_disk_image(self):
+        for content in (b"", b"words", bytes(40000), b"x" + iso(("A.;1", [FIRST]))):
+            with self.subTest(length=len(content)):
+                extraction = Extraction(content)
+                self.assertEqual(extraction.status, NOT_A_DISK_IMAGE)
+                self.assertEqual(extraction.credited, [])
+
+    def test_an_image_or_its_files_past_the_bound_stop_the_extractor(self):
+        self.assertEqual(Extraction(iso(("A.;1", [FIRST])), largest=SECTOR).status, STOPPED_BY_A_LIMIT)
+        repeated = iso(*((f"F{number}.;1", [FIRST]) for number in range(30)))
+        extraction = Extraction(repeated, largest=len(repeated))
+        self.assertEqual((extraction.status, extraction.credited), (STOPPED_BY_A_LIMIT, []))
+
+
+unittest.main(argv=sys.argv[:1])
