@@ -1,0 +1,55 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import sys
+import zipfile
+
+destination = sys.argv[1]
+MARKER = bytes(range(1, 9)) + b"EXPRESSION "
+FORMS = (
+    ("quoted-text-then-a-quantifier", b"qa..z", b"qa.a.z"),
+    ("quoted-empty-text-before-a-quantifier", b"qaaz", b"qaz"),
+    ("spaces-and-a-comment-before-a-quantifier", b"qaaz", b"qz"),
+    ("count-without-a-minimum", b"qaaz", b"qaaaz"),
+    ("count-with-spaces", b"qaz", b"qz"),
+    ("braces-that-hold-no-count", b"qa{,}z", b"qaz"),
+    ("quoted-hyphen-in-a-class", b"q-z", b"qbz"),
+    ("negated-lower-case-letters-without-case", b"q1z", b"qAz"),
+    ("hyphen-after-a-set", b"q-z", b"q z"),
+    ("extended-class", b"q7z", b"qcz"),
+    ("reference-in-its-own-group", b"qabaz", b"qabbz"),
+    ("shared-group-numbers", b"qbbz", b"qabz"),
+    ("spaces-in-an-extended-class", b"qcz", b"q z"),
+    ("line-start-at-the-end", b"q\nz", b"q\n"),
+    ("lookbehind-with-a-group", b"xbqz", b"bbqz"),
+    ("word-edges", b"-qz-", b"aqz"),
+    ("what-a-lookbehind-captured", b"babcbaz", b"babcaz"),
+    ("lookbehind-with-a-reference", b"qabz", b"qbz"),
+    ("group-after-shared-numbers", b"qaddz", b"qadaz"),
+    ("spaces-in-an-escape", b"qz", b"qx"),
+)
+ENTRY_NAMES = (
+    ("end-of-a-word", "evil.txt", "evils.txt"),
+    ("start-of-a-word", "dir/lead", "mislead"),
+    ("unopened-parenthesis", "shut)", "shut"),
+    ("empty-group", "hollow", "holow"),
+    ("named-characters", "e-il", "exil"),
+    ("range-to-a-hyphen", "r)nge", "r.nge"),
+    ("repeated-no-times", "nought", "noxught"),
+)
+
+for name, matching, other in FORMS:
+    for outcome, text in (("matches", matching), ("does-not-match", other)):
+        with open(f"{destination}/expression-{name}-{outcome}.bin", "wb") as file:
+            file.write(MARKER + text)
+
+for name, matching, other in ENTRY_NAMES:
+    for outcome, entry in (("matches", matching), ("does-not-match", other)):
+        path = f"{destination}/entry-name-{name}-{outcome}.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr(zipfile.ZipInfo(entry), b"what the entry holds\n")
+PYTHON
