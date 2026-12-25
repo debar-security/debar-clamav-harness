@@ -1,0 +1,152 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import io
+import sys
+import zipfile
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from help_files import INDEX_CHUNK, LISTING_CHUNK, HelpFile, filled, page
+from lzx_blocks import ALIGNED
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def detected(about, before=900, after=300):
+    return page(about, before) + GENERIC + page(f"what follows {about}", after)
+
+
+def archive(name, content):
+    written = io.BytesIO()
+    with zipfile.ZipFile(written, "w") as members:
+        members.writestr(zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0)), content)
+    return written.getvalue()
+
+
+ending, beginning = GENERIC[:9], GENERIC[9:]
+first, last = page("the first page", 1000), page("the last page", 1000)
+
+unlisted = (
+    HelpFile()
+    .compress(b"/index.htm", first)
+    .compress(None, detected("a stretch nothing lists", 40000, 300))
+    .compress(b"/last.htm", last)
+    .store(b"/#SYSTEM", page("the settings of a help file", 300))
+)
+write("help-parts-compressed-stretch.chm", unlisted.written())
+write(
+    "help-parts-in-a-zip.zip",
+    archive(
+        "manual.chm",
+        HelpFile()
+        .compress(b"/index.htm", page("a page of a help file in a ZIP", 1000))
+        .compress(None, detected("a stretch nothing in the ZIP lists"))
+        .store(b"/#SYSTEM", page("the settings of a help file in a ZIP", 300))
+        .written(),
+    ),
+)
+write(
+    "help-parts-archive-of-the-format.chm",
+    HelpFile(kind=ALIGNED)
+    .compress(b"/index.htm", first)
+    .compress(b"::Archive", archive("member.bin", detected("a member the format keeps for itself")))
+    .compress(b"/last.htm", last)
+    .written(),
+)
+write(
+    "help-parts-across-the-edges-of-a-stretch.chm",
+    HelpFile()
+    .compress(b"/index.htm", first + ending)
+    .compress(None, beginning + page("after the page before it", 700))
+    .compress(b"/middle.htm", page("the middle page", 1000))
+    .compress(None, page("before the page after it", 700) + ending)
+    .compress(b"/last.htm", beginning + last)
+    .written(),
+)
+past_the_end = HelpFile().compress(b"/index.htm", first)
+past_the_end.past_the_end = detected("what follows the end the section declares")
+write("help-parts-past-the-declared-end.chm", past_the_end.written())
+write(
+    "help-parts-stored-stretch.chm",
+    HelpFile()
+    .compress(b"/index.htm", first)
+    .store(b"/stored.htm", page("a stored page", 1000))
+    .store(None, detected("a stored stretch nothing lists"))
+    .store(b"/stored-too.htm", page("another stored page", 1000))
+    .written(),
+)
+write(
+    "help-parts-after-the-parts.chm",
+    HelpFile().compress(b"/index.htm", first).written() + detected("what follows the parts"),
+)
+write(
+    "help-parts-file-of-the-format.chm",
+    HelpFile().compress(b"/index.htm", first).store(b"::Notes", detected("a file of the format's own")).written(),
+)
+in_the_listing = HelpFile().store(b"/#SYSTEM", page("the settings of a help file", 300))
+for number in range(12):
+    in_the_listing.compress(b"/page-%d.htm" % number, page(f"page {number} of twelve", 200))
+in_the_listing.unused_space = {LISTING_CHUNK: detected("what an earlier listing left behind")}
+write("help-parts-unused-space-of-the-listing.chm", in_the_listing.written())
+in_the_index = HelpFile(chunk_bytes=1024)
+for number in range(60):
+    in_the_index.compress(b"/a/folder/of/pages/page-%02d.htm" % number, page(f"page {number} of sixty", 60))
+in_the_index.unused_space = {INDEX_CHUNK: detected("what an earlier index left behind", 500, 200)}
+write("help-parts-unused-space-of-the-index.chm", in_the_index.written())
+beside_the_listing = HelpFile().compress(b"/index.htm", first)
+beside_the_listing.chunks_beside = [
+    filled(INDEX_CHUNK + bytes(4), [detected("an index that is not as it says")], 4096),
+    filled(b"PMGX", [detected("a chunk of no kind")], 4096),
+]
+write("help-parts-chunks-that-are-no-listing.chm", beside_the_listing.written())
+one_chunk_more = HelpFile().compress(b"/index.htm", first).store(b"/stored.htm", page("a long stored page", 9000))
+one_chunk_more.directory_after_the_content, one_chunk_more.chunks_it_does_not_hold = True, 1
+write(
+    "help-parts-in-a-chunk-the-file-does-not-hold-whole.chm",
+    one_chunk_more.written() + detected("what lies where another chunk should"),
+)
+
+
+def of_free_pascal(**settings):
+    return (
+        HelpFile(by_free_pascal=True, **settings)
+        .compress(b"/index.htm", detected("a page of the compressed section"))
+        .compress(None, detected("a stretch the listing of Free Pascal leaves out"))
+        .compress(b"/plain.htm", page("a page with nothing in it", 1000))
+        .store(b"/#SYSTEM", page("the settings of a help file", 300))
+        .store(b"/stored.htm", detected("a page of the stored section"))
+    )
+
+
+write("help-parts-of-free-pascal.chm", of_free_pascal().written())
+write("help-parts-of-free-pascal-in-a-zip.zip", archive("manual.chm", of_free_pascal(kind=ALIGNED).written()))
+in_several_chunks = of_free_pascal(chunk_bytes=512)
+for number in range(30):
+    in_several_chunks.compress(b"/reference/unit-%02d.htm" % number, page(f"unit {number}", 80))
+in_several_chunks.compress(b"/zz.htm", detected("a page of the last chunk"))
+write("help-parts-of-free-pascal-in-several-chunks.chm", in_several_chunks.written())
+
+
+def with_another_interval_named(content, table):
+    return content, [table[0], table[2], table[1], table[3]]
+
+
+misleading = HelpFile(window_bits=15, frames_an_interval=1)
+for number in range(8):
+    misleading.compress(b"/page-%d.htm" % (7 - number), page(f"page {number} of eight", 16300))
+write("help-parts-misleading-table-nothing-detected.chm", misleading.written(change_table=with_another_interval_named))
+write("help-parts-none-in-a-file-listed-whole.chm", HelpFile().store(b"/index.htm", detected("a stored page")).written())
+write("help-parts-none-in-a-word.txt", b"ITSF is how a help file starts.\r\n" + page("a text", 600))
+write("help-parts-none-without-a-listing.chm", HelpFile().store(b"/index.htm", first).written()[:600])
+PYTHON

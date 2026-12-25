@@ -74,6 +74,16 @@ def lha_archive_of(method, packed, size, crc):
     return bytes([len(header), sum(header) & 0xFF]) + header + packed + b"\0"
 
 
+def unpacked_whole(decoder, packed, size):
+    try:
+        content = decoder.decompress(packed, size + 1)
+    except Exception as error:
+        raise NotSureOfThePart("damaged-data") from error
+    if len(content) != size:
+        raise NotSureOfThePart("damaged-data")
+    return content
+
+
 def extract(marks_such_an_archive, read_parts):
     source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
     with open(source, "rb") as file:

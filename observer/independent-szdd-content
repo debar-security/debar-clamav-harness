@@ -1,0 +1,44 @@
+#!/usr/bin/python3 -I
+import struct
+import subprocess
+import sys
+
+NOT_AN_SZDD_FILE = 3
+STOPPED_BY_A_LIMIT = 4
+MARK_AND_METHOD = b"SZDD\x88\xf0\x27\x33A"
+HEADER_BYTES = 14
+DECLARED_LENGTH_AT = 10
+SEVEN_ZIP_READ_THE_FILE, SEVEN_ZIP_FOUND_AN_ERROR = 0, 2
+DATA_AFTER_THE_CONTENT = b"There are some data after the end of the payload data : "
+
+
+def main():
+    source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as file:
+        content = file.read(largest + 1)
+    if len(content) < HEADER_BYTES or not content.startswith(MARK_AND_METHOD):
+        return NOT_AN_SZDD_FILE
+    declared = struct.unpack_from("<I", content, DECLARED_LENGTH_AT)[0]
+    if len(content) > largest or declared > largest:
+        return STOPPED_BY_A_LIMIT
+    run = subprocess.run(
+        ["7z", "e", "-tmslz", "-so", "-bd", "--", source], stdin=subprocess.DEVNULL, capture_output=True
+    )
+    if run.returncode not in (SEVEN_ZIP_READ_THE_FILE, SEVEN_ZIP_FOUND_AN_ERROR):
+        return STOPPED_BY_A_LIMIT
+    errors = [line for line in run.stderr.splitlines() if line]
+    only_data_follows = len(errors) == 1 and errors[0].startswith(b"ERROR: " + DATA_AFTER_THE_CONTENT)
+    surely_read = run.returncode == SEVEN_ZIP_READ_THE_FILE and not errors or only_data_follows
+    with open(directory + ".failed", "w", encoding="ascii") as not_sure:
+        if not surely_read or declared == 0 or len(run.stdout) != declared:
+            not_sure.write("0\tdamaged-content\n")
+            return 0
+    with open(f"{directory}/content", "xb") as file:
+        file.write(run.stdout)
+    return 0
+
+
+try:
+    sys.exit(main())
+except MemoryError:
+    sys.exit(STOPPED_BY_A_LIMIT)

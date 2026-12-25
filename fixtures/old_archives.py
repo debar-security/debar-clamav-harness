@@ -1,7 +1,11 @@
+import bz2
+import lzma
 import struct
+import zlib
 
 SHORTEST_REPEAT = 3
 FIRST_REPEAT_COMMAND = 256
+STORED = 0
 
 
 class Bits:
@@ -164,6 +168,29 @@ def lhark_coded(content):
     return lzh_coded(content, 6, 65536, length_of=lhark_length, distance_of=lhark_distance)
 
 
+def put_growing(bits, value, narrowest, widest):
+    width = narrowest
+    while width < widest and value >= 1 << width:
+        bits.put(1, 1)
+        value -= 1 << width
+        width += 1
+    if width < widest:
+        bits.put(0, 1)
+    bits.put(value, width)
+
+
+def arj_fastest_coded(content):
+    bits = Bits()
+    for step in with_repeats(content, 15000, 200):
+        if isinstance(step, int):
+            put_growing(bits, 0, 0, 7)
+            bits.put(step, 8)
+        else:
+            put_growing(bits, step[0] - SHORTEST_REPEAT + 1, 0, 7)
+            put_growing(bits, step[1] - 1, 9, 13)
+    return bits.finished()
+
+
 class AdaptiveCode:
     def __init__(self, symbols):
         self.weights = [1] * symbols
@@ -302,6 +329,37 @@ def pm1_coded(content):
     return bits.finished()
 
 
+ARJ_MARK = b"\x60\xea"
+ARJ_END = ARJ_MARK + b"\0\0"
+ARJ_HUFFMAN, ARJ_FASTEST = 1, 4
+
+
+def arj_coded(content):
+    return lzh_coded(content, 5, 26000)
+
+
+def arj_header(fields, name, comment, extended):
+    header = bytes([len(fields) + 1]) + fields + name + b"\0" + comment + b"\0"
+    header = ARJ_MARK + struct.pack("<H", len(header)) + header + struct.pack("<I", zlib.crc32(header))
+    for more in extended:
+        header += struct.pack("<H", len(more)) + more + struct.pack("<I", zlib.crc32(more))
+    return header + b"\0\0"
+
+
+def arj_archive(*files, comment=b"", extended=()):
+    fields = struct.pack("<7B4I3H", 11, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0)
+    return arj_header(fields, b"archive.arj", comment, extended) + b"".join(files) + ARJ_END
+
+
+def arj_file(name, content, method=STORED, packed=None, size=None, crc=None, flags=0, comment=b"", extended=()):
+    if packed is None:
+        packed = {ARJ_HUFFMAN: arj_coded, ARJ_FASTEST: arj_fastest_coded}.get(method, bytes)(content)
+    size = len(content) if size is None else size
+    crc = zlib.crc32(content) if crc is None else crc
+    fields = struct.pack("<7B4I3H", 11, 1, 0, flags, method, 0, 0, 0, len(packed), size, crc, 0, 0, 0)
+    return arj_header(fields, name, comment, extended) + packed
+
+
 LHA_CODERS = {
     b"-lh0-": bytes,
     b"-lh1-": lh1_coded,
@@ -382,3 +440,86 @@ def with_its_last_byte_left_out(coder, contents):
         if packed[-1] == 0:
             return content, packed[:-1]
     raise ValueError("no content whose packed form ends in a byte of zeros")
+
+
+EGG_ARCHIVE, EGG_FILE, EGG_BLOCK, EGG_END = 0x41474745, 0x0A8590E3, 0x02B50C13, 0x08E28222
+EGG_NAME, EGG_COMMENT, EGG_SOLID = 0x0A8591AC, 0x04C63672, 0x24E5A060
+EGG_DEFLATE, EGG_BZIP2, EGG_AZO, EGG_LZMA = 1, 2, 3, 4
+EGG_LZMA_HEAD = b"\x04\x41\x05\x00"
+
+
+def deflated(content):
+    packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+    return packer.compress(content) + packer.flush()
+
+
+def egg_lzma(content):
+    alone = lzma.compress(content, lzma.FORMAT_ALONE)
+    return EGG_LZMA_HEAD + alone[:5] + alone[13:]
+
+
+EGG_CODERS = {STORED: bytes, EGG_DEFLATE: deflated, EGG_BZIP2: bz2.compress, EGG_LZMA: egg_lzma}
+
+
+def egg_field(mark, contents, flags=0):
+    return struct.pack("<IBH", mark, flags, len(contents)) + contents
+
+
+def egg_end():
+    return struct.pack("<I", EGG_END)
+
+
+def egg_block(content, method=STORED, crc=None, packed=None):
+    packed = EGG_CODERS[method](content) if packed is None else packed
+    crc = zlib.crc32(content) if crc is None else crc
+    return struct.pack("<IBBIII", EGG_BLOCK, method, 0, len(content), len(packed), crc) + egg_end() + packed
+
+
+def egg_file(name, size, *blocks, comment=None):
+    fields = egg_field(EGG_NAME, name)
+    if comment is not None:
+        fields += egg_field(EGG_COMMENT, comment)
+    return struct.pack("<IIQ", EGG_FILE, 1, size) + fields + egg_end() + b"".join(blocks)
+
+
+def egg_file_of(name, content, method=STORED, crc=None, comment=None):
+    return egg_file(name, len(content), egg_block(content, method, crc), comment=comment)
+
+
+def egg_archive(*records, solid=False):
+    head = struct.pack("<IHII", EGG_ARCHIVE, 0x100, 1, 0)
+    return head + (egg_field(EGG_SOLID, b"") if solid else b"") + egg_end() + b"".join(records) + egg_end()
+
+
+ALZ_HEAD = b"ALZ\1" + bytes(4)
+ALZ_FILE = b"BLZ\1"
+ALZ_END = b"CLZ\1" + bytes(8) + b"CLZ\2"
+ALZ_BZIP2, ALZ_DEFLATE = 1, 2
+ALZ_SIZE_WIDTH_AT = 11
+ALZ_BLOCKS_START, ALZ_BLOCKS_END = b"DLZ\1", b"DLZ\2"
+BZIP2_END_OF_STREAM = format(0x177245385090, "048b")
+BITS_BEFORE_THE_ORIGIN_OF_A_BZIP2_BLOCK = 32 + 48 + 32 + 1
+
+
+def alz_bzip2(content):
+    digits = "".join(format(byte, "08b") for byte in bz2.compress(content))
+    block = digits[BITS_BEFORE_THE_ORIGIN_OF_A_BZIP2_BLOCK : digits.rindex(BZIP2_END_OF_STREAM)]
+    bits = Bits()
+    bits.digits = [*(format(byte, "08b") for byte in ALZ_BLOCKS_START), block]
+    bits.digits += [format(byte, "08b") for byte in ALZ_BLOCKS_END]
+    return bits.finished()
+
+
+ALZ_CODERS = {STORED: bytes, ALZ_BZIP2: alz_bzip2, ALZ_DEFLATE: deflated}
+
+
+def alz_file(name, content, method=STORED, packed=None, crc=None, size_bytes=4):
+    packed = ALZ_CODERS[method](content) if packed is None else packed
+    crc = zlib.crc32(content) if crc is None else crc
+    head = struct.pack("<HBIBBBBI", len(name), 0x20, 0, size_bytes << 4, 0, method, 0, crc)
+    sizes = len(packed).to_bytes(size_bytes, "little") + len(content).to_bytes(size_bytes, "little")
+    return ALZ_FILE + head + sizes + name + packed
+
+
+def alz_archive(*files):
+    return ALZ_HEAD + b"".join(files) + ALZ_END

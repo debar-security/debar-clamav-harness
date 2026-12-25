@@ -79,6 +79,34 @@ jobs:
       - run: |
           "$RUNNER_TEMP/olefile/bin/python" -I observer/test-independent-ole2-parts observer/independent-ole2-parts fixtures
 
+  seven-zip-extractors:
+    name: test the independent extractors of help files and SZDD files
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned 7-Zip under the name the extractors run
+        run: |
+          malware-coverage/install-7zz "$RUNNER_TEMP/7zz"
+          ln -s 7zz "$RUNNER_TEMP/7zz/7z"
+          echo "$RUNNER_TEMP/7zz" >> "$GITHUB_PATH"
+      - run: python3 -I observer/test-independent-help-file-parts observer/independent-help-file-parts fixtures
+      - run: python3 -I observer/test-independent-szdd-content observer/independent-szdd-content fixtures
+
+  onenote-extractor:
+    name: test the independent extractor of OneNote sections
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I observer/test-independent-onenote-content observer/independent-onenote-content fixtures
+
   damaged-zip-extractor:
     name: test the independent extractor of damaged ZIP members
     runs-on: ubuntu-24.04
@@ -91,7 +119,7 @@ jobs:
       - run: python3 -I observer/test-independent-zip-content-before-damage observer/independent-zip-content-before-damage
 
   old-archive-extractor:
-    name: test the independent extractor of old archives
+    name: test the independent extractors of old archives
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -99,10 +127,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the pinned lhasa
+      - name: Install the pinned lhasa and 7-Zip
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends lhasa=0.4.0-1build1
+          sudo apt-get install --yes --no-install-recommends lhasa=0.4.0-1build1 7zip=23.01+dfsg-11
       - run: python3 -I observer/test-independent-old-archive-parts observer fixtures
 
   tnef-extractor:
