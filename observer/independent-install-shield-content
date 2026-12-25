@@ -24,6 +24,7 @@ FIRST_VERSION_WITH_NEWER_FILES, NO_PLACE = 6, 0x7FFFFFFF
 SPLIT, SCRAMBLED, COMPRESSED = 1, 2, 4
 SCRAMBLE_REPEATS_AFTER = 0x47
 UNSCRAMBLED = bytes(((byte ^ 0xD5) >> 2 | (byte ^ 0xD5) << 6) & 0xFF for byte in range(256))
+ONE_BYTE_REPEATED = re.compile(rb"(.)\1*", re.DOTALL)
 CHUNK_BYTES, SHORTEST_REST, READ_AT_ONCE = 10240, 5, 4096
 PROGRAM, PROGRAM_HEADER_AT, PROGRAM_OF_32_BITS, PROGRAM_OF_64_BITS = b"MZ", 0x3C, 0x10B, 0x20B
 CERTIFICATES_AT = {PROGRAM_OF_32_BITS: 128, PROGRAM_OF_64_BITS: 144}
@@ -332,14 +333,14 @@ class Cabinets:
         return content, used
 
     def in_chunks(self, data, up_to_a_short_chunk):
-        content, at = b"", 0
+        content, at = bytearray(), 0
         while at + 2 <= len(data):
             length = int.from_bytes(data[at : at + 2], "little")
-            chunk = data[at + 2 : at + 2 + length]
+            chunk = bytes(data[at + 2 : at + 2 + length])
             if length:
                 piece, is_whole, used = self.setup.unpacked(chunk, RAW_STREAM)
                 if not (is_whole and used == length):
-                    return content + (piece if content else b""), at
+                    return bytes(content + (piece if content else b"")), at
                 content += piece
                 if len(content) > self.setup.largest:
                     raise TooLarge
@@ -348,13 +349,14 @@ class Cabinets:
             at += 2 + length
             if up_to_a_short_chunk and (not length or len(piece) != CHUNK_BYTES):
                 break
-        return content, at
+        return bytes(content), at
 
     def bytes_no_table_lists(self, number, cabinet):
         at = 0
+        whole = memoryview(cabinet)
         for start, end in [*sorted(self.read[number]), (len(cabinet), len(cabinet))]:
-            while start - at >= SHORTEST_REST and len(set(cabinet[at:start])) > 1:
-                content, used = self.in_chunks(cabinet[at:start], True)
+            while start - at >= SHORTEST_REST and ONE_BYTE_REPEATED.match(cabinet, at, start).end() < start:
+                content, used = self.in_chunks(whole[at:start], True)
                 if not used:
                     self.setup.not_sure_of.append("other-bytes")
                     yield cabinet[at:start]
