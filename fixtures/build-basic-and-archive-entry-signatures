@@ -1,0 +1,95 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import base64
+import struct
+import sys
+import zlib
+
+destination = sys.argv[1]
+MARKER = b"BASIC-MARKER"
+FIRST = b"the first of the entries of an archive\n"
+SECOND = b"and the second\n"
+DIGEST = bytes(range(1, 33))
+WORDS = b"plain words on a line\n"
+PAGE = b"<html><!-- Written-Marker --><title>Late Words</title><body>words</body></html>\n"
+
+
+def write(name, content):
+    with open(f"{destination}/signature-{name}", "wb") as file:
+        file.write(content)
+
+
+def zip_of(entries):
+    archive, directory = b"", b""
+    for name, content, flags, check, listed_check in entries:
+        def header(check):
+            return struct.pack("<HHHHHIIIHH", 20, flags, 0, 0, 0x21, check, len(content),
+                               len(content), len(name), 0)
+        directory += (b"PK\x01\x02" + struct.pack("<H", 20) + header(listed_check)
+                      + struct.pack("<HHHII", 0, 0, 0, 0, len(archive)) + name)
+        archive += b"PK\x03\x04" + header(check) + name + content
+    return archive + directory + b"PK\x05\x06" + struct.pack(
+        "<HHHHIIH", 0, 0, len(entries), len(entries), len(directory), len(archive), 0)
+
+
+def rar4_of(entries):
+    def block(kind, flags, body):
+        fields = struct.pack("<BHH", kind, flags, 7 + len(body)) + body
+        return struct.pack("<H", zlib.crc32(fields) & 0xffff) + fields
+
+    archive = b"Rar!\x1a\x07\x00" + block(0x73, 0, bytes(6))
+    for name, content, check in entries:
+        archive += block(0x74, 0x8000, struct.pack(
+            "<IIBIIBBHI", len(content), len(content), 3, check, 0x5c210000, 20, 0x30, len(name),
+            0o100644) + name) + content
+    return archive + block(0x7b, 0x4000, b"")
+
+
+def rar5_of(entries):
+    def number(value):
+        written = bytearray()
+        while value > 0x7f:
+            written.append(value & 0x7f | 0x80)
+            value >>= 7
+        return bytes([*written, value])
+
+    def block(fields):
+        sized = number(len(fields)) + fields
+        return struct.pack("<I", zlib.crc32(sized)) + sized
+
+    archive = b"Rar!\x1a\x07\x01\x00" + block(b"\x01\x00\x00")
+    for name, content, check, digest in entries:
+        extra = b"" if digest is None else b"\x22\x02\x00" + digest
+        fields = b"\x02" + (b"\x03" + number(len(extra)) if extra else b"\x02")
+        fields += number(len(content)) + (b"\x00" if check is None else b"\x04")
+        fields += number(len(content)) + number(0o100644)
+        fields += b"" if check is None else struct.pack("<I", check)
+        archive += block(fields + b"\x00\x01" + number(len(name)) + name + extra) + content
+    return archive + block(b"\x05\x00\x00")
+
+
+first, second = zlib.crc32(FIRST), zlib.crc32(SECOND)
+write("in-a-text.txt", WORDS + MARKER + b"\n" + WORDS)
+write("in-binary-data.bin", bytes(range(1, 32)) * 20 + MARKER + bytes(100))
+write("in-a-zip-member.zip", zip_of([(b"a.txt", WORDS + MARKER, 0, zlib.crc32(WORDS + MARKER),
+                                      zlib.crc32(WORDS + MARKER))]))
+write("of-a-page.html", PAGE)
+write("of-a-page-in-mail.eml",
+      b"From: a@sender.test\nSubject: news\nMIME-Version: 1.0\nContent-Type: text/html\n"
+      b"Content-Transfer-Encoding: base64\n\n" + base64.encodebytes(PAGE))
+write("of-entries.zip", zip_of([(b"first.txt", FIRST, 0, first, first),
+                                (b"second.txt", SECOND, 0, second, second)]))
+write("of-entries-listed-otherwise.zip", zip_of([(b"first.txt", FIRST, 0, first, 0x01020304)]))
+write("of-an-encrypted-entry.zip", zip_of([(b"first.txt", FIRST, 1, first, first)]))
+write("of-entries.rar", rar4_of([(b"first.txt", FIRST, first), (b"second.txt", SECOND, second)]))
+write("of-entries-of-version-5.rar", rar5_of([(b"first.txt", FIRST, first, None),
+                                              (b"second.txt", SECOND, second, None)]))
+write("of-entries-stating-no-crc.rar", rar5_of([(b"first.txt", FIRST, first, None),
+                                                (b"unchecked.txt", SECOND, None, None),
+                                                (b"digested.txt", SECOND, None, DIGEST)]))
+PYTHON
