@@ -1,0 +1,102 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import io
+import sys
+import zipfile
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from disk_images import SECTOR, UdfFile, UdfVolume, filler, iso_9660_image, udf_image
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+SHARED_SECTOR = 300
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def detected(length, seed):
+    return filler(length, seed) + GENERIC + filler(200, f"after {seed}")
+
+
+def split_in_the_signature(seed):
+    whole = filler(SECTOR - len(GENERIC) // 2, seed) + GENERIC + filler(900, f"after {seed}")
+    return whole[:SECTOR], whole[SECTOR:]
+
+
+def archive(seed):
+    written = io.BytesIO()
+    with zipfile.ZipFile(written, "w", zipfile.ZIP_DEFLATED) as members:
+        entry = zipfile.ZipInfo("member.bin", date_time=(1980, 1, 1, 0, 0, 0))
+        members.writestr(entry, detected(3000, f"a member of {seed}"), compress_type=zipfile.ZIP_STORED)
+    return written.getvalue()
+
+
+def archive_no_search_of_the_image_finds(name, seed, **more):
+    whole = archive(seed)
+    return UdfFile(name, whole[:SECTOR], whole[SECTOR:], last_extent_first=True, **more)
+
+
+beside = filler(300, "a file beside the others")
+write(
+    "disk-images-iso-two-trees.iso",
+    bytes(
+        iso_9660_image(
+            [("FIRST.BIN;1", [detected(3000, "a file of both trees")]), ("BESIDE.TXT;1", [beside])],
+            joliet=[
+                ("the first.bin", [detected(3000, "a file of both trees")]),
+                ("only here.zip", [archive("an archive only Joliet lists")]),
+            ],
+        ).sectors
+    ),
+)
+write(
+    "disk-images-iso-boot-image.iso",
+    bytes(iso_9660_image([("BESIDE.TXT;1", [beside])], boot_image=detected(1500, "a boot image").ljust(SECTOR, b"b")).sectors),
+)
+first, last = split_in_the_signature("a file of two extents")
+write(
+    "disk-images-iso-two-extents.iso",
+    bytes(iso_9660_image([("BESIDE.TXT;1", [beside]), ("LARGE.BIN;1", [first, last])]).sectors),
+)
+write(
+    "disk-images-udf-plain.udf",
+    udf_image(
+        UdfFile("first.bin", detected(3000, "the first file of a volume")),
+        UdfFile("second.zip", archive("an archive of a volume")),
+    ),
+)
+one, other = split_in_the_signature("a file of two extents of a volume")
+write(
+    "disk-images-udf-passed-over.udf",
+    udf_image(
+        UdfFile("beside.txt", beside),
+        ("inner", [UdfFile("extended.bin", detected(2500, "a file of an extended entry"), extended=True)]),
+        archive_no_search_of_the_image_finds("archive.zip", "an archive of an extended entry", extended=True),
+        UdfFile("extents.bin", one, other, last_extent_first=True),
+    ),
+)
+shared = detected(2000, "a file of both volumes")
+shared_at = (SHARED_SECTOR, len(shared))
+bridge = iso_9660_image([("SHARED.BIN;1", [shared_at])], free_descriptors=4)
+bridge.put(SHARED_SECTOR, shared)
+write(
+    "disk-images-iso-and-udf.iso",
+    UdfVolume(bridge, 18).finished(
+        [
+            UdfFile("shared.bin", shared_at),
+            archive_no_search_of_the_image_finds("only udf.zip", "an archive only the UDF volume lists"),
+        ]
+    ),
+)
+write("disk-images-none-in-a-plain-iso.iso", bytes(iso_9660_image([("FILE.BIN;1", [detected(900, "a plain file")])]).sectors))
+write("disk-images-none-in-a-mark-alone.bin", filler(32768, "words") + b"\0BEA01\1" + filler(5000, "more words"))
+PYTHON

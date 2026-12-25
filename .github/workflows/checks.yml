@@ -78,6 +78,21 @@ jobs:
       - run: |
           "$RUNNER_TEMP/olefile/bin/python" -I observer/test-independent-ole2-parts observer/independent-ole2-parts fixtures
 
+  disk-image-extractor:
+    name: test the independent extractor of disk image files
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run its tests with the observer image's own Python and 7-Zip
+        run: |
+          docker run --rm --network none --volume "$PWD/observer:/observer:ro" --volume "$PWD/fixtures:/fixtures:ro" \
+            --entrypoint /usr/bin/python3 "$(cat observer-image)" \
+            -I /observer/test-independent-disk-image-files /observer/independent-disk-image-files /fixtures
+
   damaged-zip-extractor:
     name: test the independent extractor of damaged ZIP members
     runs-on: ubuntu-24.04

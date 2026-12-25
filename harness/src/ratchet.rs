@@ -55,6 +55,7 @@ pub enum AdmittedCause {
     RarEndingAnUnsearchedObject,
     MailPart,
     Ole2Part,
+    DiskImageFile,
     ZipContentBeforeDamage,
     LhaPart,
     TnefContent,
@@ -610,12 +611,12 @@ fn admitted_cause(
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, zip-content-before-damage, lha-part, tnef-content, zip-member-listed-behind-bytes, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, disk-image-file, zip-content-before-damage, lha-part, tnef-content, zip-member-listed-behind-bytes, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
             )
         }),
         _ => Err(malformed(
             line,
-            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, zip-content-before-damage, lha-part, tnef-content, zip-member-listed-behind-bytes, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
+            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, disk-image-file, zip-content-before-damage, lha-part, tnef-content, zip-member-listed-behind-bytes, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
         )),
     }
 }
@@ -637,7 +638,7 @@ fn refuse_an_unverified_cause_naming_no_content(
 }
 
 impl AdmittedCause {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Zip64Entry,
         Self::PdfAttachment,
         Self::RarExtraContent,
@@ -645,6 +646,7 @@ impl AdmittedCause {
         Self::UpxLzmaImage,
         Self::MailPart,
         Self::Ole2Part,
+        Self::DiskImageFile,
         Self::ZipContentBeforeDamage,
         Self::LhaPart,
         Self::TnefContent,
@@ -661,6 +663,7 @@ impl AdmittedCause {
             Self::UpxLzmaImage => "upx-lzma-image",
             Self::MailPart => "mail-part",
             Self::Ole2Part => "ole2-part",
+            Self::DiskImageFile => "disk-image-file",
             Self::ZipContentBeforeDamage => "zip-content-before-damage",
             Self::LhaPart => "lha-part",
             Self::TnefContent => "tnef-content",
@@ -682,6 +685,7 @@ impl AdmittedCause {
             Self::RarEndingAnUnsearchedObject => Some(Extractor::RarEndingAnUnsearchedObject),
             Self::MailPart => Some(Extractor::MailParts),
             Self::Ole2Part => Some(Extractor::Ole2Parts),
+            Self::DiskImageFile => Some(Extractor::DiskImageFiles),
             Self::ZipContentBeforeDamage => Some(Extractor::ZipContentBeforeDamage),
             Self::LhaPart => Some(Extractor::LhaParts),
             Self::TnefContent => Some(Extractor::TnefContent),
@@ -716,6 +720,7 @@ impl AdmittedCause {
             }),
             Self::MailPart
             | Self::Ole2Part
+            | Self::DiskImageFile
             | Self::ZipContentBeforeDamage
             | Self::LhaPart
             | Self::TnefContent
@@ -734,6 +739,7 @@ impl AdmittedCause {
         match self {
             Self::MailPart
             | Self::Ole2Part
+            | Self::DiskImageFile
             | Self::ZipContentBeforeDamage
             | Self::LhaPart
             | Self::TnefContent

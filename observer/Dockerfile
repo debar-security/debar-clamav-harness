@@ -39,7 +39,7 @@ LABEL org.opencontainers.image.source="https://github.com/debar-security/debar-c
       org.opencontainers.image.description="Records what libclamav 1.5.4 reaches and detects, object by object, with the official databases of the pinned clamav/clamav-debian image, and extracts objects independently with 7-Zip, qpdf, Python's email and zipfile packages, zlib, olefile, lhasa and a reader of TNEF files" \
       org.opencontainers.image.licenses="GPL-2.0-only"
 COPY --from=observer /build/clamav-observer /usr/local/bin/clamav-observer
-COPY independent-extract independent-mail-parts independent-ole2-parts independent-zip-content-before-damage independent-tnef-content independent-zip-members-listed-behind-bytes independent-zip-member-record context-bound-signatures /usr/local/bin/
+COPY independent-extract independent-disk-image-files independent-mail-parts independent-ole2-parts independent-zip-content-before-damage independent-tnef-content independent-zip-members-listed-behind-bytes independent-zip-member-record context-bound-signatures /usr/local/bin/
 COPY old_archive_parts.py independent-lha-parts /usr/local/bin/
 COPY reviewed-bytecode-names /usr/local/share/clamav-observer/
 USER clamav

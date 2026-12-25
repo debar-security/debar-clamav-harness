@@ -570,7 +570,7 @@ echo "$1" >> "$SEEN/fetched"
         rows = [json.loads(line) for line in (HARNESS / "debar-comparisons.jsonl").read_text().splitlines()]
         self.assertEqual(json.loads(listed.stdout), [row["name"] for row in rows])
         for row in rows:
-            files = [row["known-differences"], *row.get("expectations", "").split(), row.get("databases", ".")]
+            files = [row["known-differences"], *row.get("expectations", "").split(), row.get("databases", "."), row.get("additions", ".")]
             for file in files:
                 self.assertTrue((HARNESS / file).exists(), f"{row['name']}: {file}")
 
