@@ -13,6 +13,8 @@
 {"name": "inputs built from every logical signature for text", "known-differences": "debar-known-differences-text.jsonl", "built-target": "7", "boundary-sample": "0", "extended-sample": "0", "logical-sample": "1000000"}
 {"name": "the harness's fixtures", "known-differences": "debar-known-differences.jsonl"}
 {"name": "the harness's fixtures, without every match", "known-differences": "debar-known-differences-first-match.jsonl", "matching": "first"}
+{"name": "the encrypted PDF fixtures", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "encrypted-pdfs"}
+{"name": "the encrypted PDF fixtures, without every match", "known-differences": "debar-known-differences-first-match.jsonl", "fixture-sets": "encrypted-pdfs", "matching": "first"}
 {"name": "the scan-core fixtures", "known-differences": "debar-known-differences-scan-core.jsonl", "fixture-sets": "scan-core"}
 {"name": "the scan-core fixtures, without every match", "known-differences": "debar-known-differences-scan-core.jsonl", "fixture-sets": "scan-core", "matching": "first"}
 {"name": "the scan-core fixtures, under lowered limits", "known-differences": "debar-known-differences-scan-core.jsonl", "fixture-sets": "scan-core", "scan-options": "--max-files 3 --max-scan-size 1500000 --max-file-size 2000000 --max-recursion 2 --alert-exceeds-max"}
