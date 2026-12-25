@@ -1,0 +1,204 @@
+#!/usr/bin/python3 -I
+import bz2
+import io
+import pathlib
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+import zlib
+
+EXTRACTOR = sys.argv[1]
+LARGEST = 1 << 20
+OPENED = 0
+NOT_A_ZIP_ARCHIVE = 3
+STOPPED_BY_A_LIMIT = 4
+STORED, DEFLATED, DEFLATE64, BZIP2 = 0, 8, 9, 12
+ENCRYPTED = 1
+SIZES_FOLLOW_THE_DATA = 8
+
+COPY_FROM_BEFORE_THE_START = bytes.fromhex("03deff0f00")
+BLOCK_WITH_NO_CODE_TO_END_IT = b"\x05" + bytes(49)
+BLOCK_OF_NO_KIND = b"\x07"
+TEXT = b"".join(b"line %d of the member. " % line for line in range(400))
+
+
+def flushed(text):
+    deflating = zlib.compressobj(9, zlib.DEFLATED, -15)
+    return deflating.compress(text) + deflating.flush(zlib.Z_SYNC_FLUSH)
+
+
+def finished(text):
+    deflating = zlib.compressobj(9, zlib.DEFLATED, -15)
+    return deflating.compress(text) + deflating.flush()
+
+
+class Member:
+    def __init__(self, data, method=DEFLATED, size=None, name=b"m", flags=0, local=None, extra=b""):
+        self.data, self.method, self.name, self.flags, self.extra = data, method, name, flags, extra
+        self.size = len(TEXT) if size is None else size
+        self.local = local or {}
+
+    def local_record(self):
+        stated = {
+            "method": self.method,
+            "compressed": len(self.data),
+            "size": self.size,
+            "name": self.name,
+            "flags": self.flags,
+        } | self.local
+        header = struct.pack(
+            "<4sHHHHHIIIHH",
+            b"PK\x03\x04", 20, stated["flags"], stated["method"], 0, 0x21, 0,
+            stated["compressed"], stated["size"], len(stated["name"]), len(self.extra),
+        )
+        return header + stated["name"] + self.extra + self.data
+
+    def central_record(self, offset):
+        header = struct.pack(
+            "<4sHHHHHHIIIHHHHHII",
+            b"PK\x01\x02", 20, 20, self.flags, self.method, 0, 0x21, 0,
+            len(self.data), self.size, len(self.name), 0, 0, 0, 0, 0, offset,
+        )
+        return header + self.name
+
+
+def archive(*members, offsets=None, after_the_records=b""):
+    records, central = b"", b""
+    for number, member in enumerate(members):
+        central += member.central_record(len(records) if offsets is None else offsets[number])
+        records += member.local_record()
+    records += after_the_records
+    end = struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, len(members), len(members), len(central), len(records), 0)
+    return records + central + end
+
+
+class Extraction:
+    def __init__(self, content):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "archive")
+            source.write_bytes(content)
+            parts = pathlib.Path(scratch, "parts")
+            parts.mkdir()
+            run = subprocess.run(
+                [sys.executable, "-I", EXTRACTOR, source, parts, str(LARGEST)],
+                stderr=subprocess.PIPE,
+                timeout=60,
+            )
+            self.status = run.returncode
+            self.errors = run.stderr.decode()
+            self.credited = {part.name: part.read_bytes() for part in parts.iterdir()}
+            failed = pathlib.Path(scratch, "parts.failed")
+            self.refused = failed.read_text().splitlines() if failed.exists() else []
+
+
+class ZipContentBeforeDamage(unittest.TestCase):
+    def assert_credited(self, content, credited, refused=()):
+        extraction = Extraction(content)
+        self.assertEqual(extraction.errors, "")
+        self.assertEqual(extraction.status, OPENED)
+        self.assertEqual(extraction.credited, credited)
+        self.assertEqual(extraction.refused, list(refused))
+
+    def test_everything_a_damaged_member_decodes_to_before_its_damage_is_credited(self):
+        for damage in (COPY_FROM_BEFORE_THE_START, BLOCK_WITH_NO_CODE_TO_END_IT, BLOCK_OF_NO_KIND):
+            for text in (b"a", TEXT, bytes(30_000)):
+                with self.subTest(damage=damage[:4].hex(), length=len(text)):
+                    self.assert_credited(archive(Member(flushed(text) + damage)), {"1": text})
+
+    def test_a_member_longer_than_any_copy_reaches_is_credited_whole(self):
+        text = TEXT * 60
+        self.assert_credited(archive(Member(flushed(text) + BLOCK_OF_NO_KIND)), {"1": text})
+
+    def test_bytes_made_by_the_block_that_is_damaged_are_credited(self):
+        def bits(*fields):
+            value = "".join(f"{field:0{count}b}"[::-1 if low_first else 1] for field, count, low_first in fields)
+            value += "0" * (-len(value) % 8)
+            return bytes(int(value[at : at + 8][::-1], 2) for at in range(0, len(value), 8))
+
+        literal = [(0x30 + byte, 8, False) for byte in b"abc"]
+        copy_four_back = [(1, 7, False), (3, 5, False)]
+        self.assert_credited(archive(Member(bits((1, 1, True), (1, 2, True), *literal, *copy_four_back))), {"1": b"abc"})
+
+    def test_each_damaged_member_is_credited_by_its_place_and_the_others_are_not(self):
+        content = archive(
+            Member(TEXT, method=STORED),
+            Member(flushed(b"first") + BLOCK_OF_NO_KIND),
+            Member(finished(TEXT)),
+            Member(flushed(b"second") + BLOCK_OF_NO_KIND, name=b"n"),
+        )
+        self.assert_credited(content, {"2": b"first", "4": b"second"})
+
+    def test_a_member_that_ends_early_or_makes_nothing_is_not_credited(self):
+        whole = finished(TEXT)
+        for data in (whole, whole[: len(whole) // 2], flushed(TEXT), BLOCK_OF_NO_KIND, b""):
+            with self.subTest(length=len(data)):
+                self.assert_credited(archive(Member(data)), {})
+
+    def test_an_encrypted_member_is_not_credited(self):
+        damaged = flushed(TEXT) + BLOCK_OF_NO_KIND
+        for member in (Member(damaged, flags=ENCRYPTED), Member(damaged, local={"flags": ENCRYPTED})):
+            self.assert_credited(archive(member), {}, ["1\tencrypted"])
+
+    def test_a_member_compressed_another_way_is_not_credited(self):
+        compressed = bytearray(bz2.compress(TEXT))
+        compressed[-1] ^= 0x80
+        self.assert_credited(archive(Member(bytes(compressed), method=BZIP2)), {}, ["1\tbzip2"])
+        self.assert_credited(archive(Member(flushed(TEXT) + BLOCK_OF_NO_KIND, method=DEFLATE64)), {}, ["1\tdeflate64"])
+
+    def test_a_member_whose_two_headers_disagree_is_not_credited(self):
+        damaged = flushed(TEXT) + BLOCK_OF_NO_KIND
+        for local in ({"method": STORED}, {"compressed": 5}, {"size": 5}, {"name": b"x"}, {"compressed": 0, "size": 0}):
+            with self.subTest(local=local):
+                self.assert_credited(archive(Member(damaged, local=local)), {}, ["1\theaders-disagree"])
+
+    def test_a_member_whose_sizes_follow_its_data_is_credited(self):
+        damaged = flushed(TEXT) + BLOCK_OF_NO_KIND
+        member = Member(damaged, flags=SIZES_FOLLOW_THE_DATA, local={"compressed": 0, "size": 0})
+        self.assert_credited(archive(member, after_the_records=b"PK\x07\x08" + bytes(12)), {"1": TEXT})
+
+    def test_a_member_with_zip64_sizes_is_not_credited(self):
+        damaged = flushed(TEXT) + BLOCK_OF_NO_KIND
+        member = Member(damaged, extra=struct.pack("<HHQQ", 1, 16, len(TEXT), len(damaged)))
+        self.assert_credited(archive(member), {}, ["1\tzip64-sizes"])
+
+    def test_nothing_of_an_archive_whose_structure_is_in_doubt_is_credited(self):
+        damaged = Member(flushed(TEXT) + BLOCK_OF_NO_KIND)
+        whole = archive(damaged, damaged)
+        cases = {
+            "no central directory": damaged.local_record(),
+            "a record listed twice": archive(damaged, damaged, offsets=[0, 0]),
+            "a record that is no local header": archive(damaged, damaged, offsets=[0, 3]),
+            "a first record past the start": damaged.local_record() + archive(damaged),
+            "an end cut short": whole[:-4],
+            "one volume of several": whole[:-18] + b"\x01" + whole[-17:],
+        }
+        for case, content in cases.items():
+            with self.subTest(case=case):
+                self.assert_credited(content, {}, ["0\tdamaged-structure"])
+
+    def test_a_file_that_is_not_a_zip_archive_is_not_opened(self):
+        for content in (b"", b"words", b"x" + archive(Member(finished(TEXT)))):
+            with self.subTest(length=len(content)):
+                extraction = Extraction(content)
+                self.assertEqual(extraction.status, NOT_A_ZIP_ARCHIVE)
+                self.assertEqual(extraction.credited, {})
+
+    def test_an_archive_or_a_member_larger_than_the_bound_stops_the_extractor(self):
+        for content in (
+            archive(Member(bytes(LARGEST), method=STORED)),
+            archive(Member(flushed(bytes(LARGEST + 1)) + BLOCK_OF_NO_KIND)),
+        ):
+            with self.subTest(length=len(content)):
+                self.assertEqual(Extraction(content).status, STOPPED_BY_A_LIMIT)
+
+    def test_what_is_credited_is_what_pythons_own_zlib_gives_the_same_data_cut_before_its_damage(self):
+        for kept in range(1, len(TEXT), 997):
+            data = flushed(TEXT[:kept])
+            self.assertEqual(zlib.decompressobj(-15).decompress(data), TEXT[:kept])
+            self.assert_credited(archive(Member(data + BLOCK_OF_NO_KIND)), {"1": TEXT[:kept]})
+
+
+unittest.main(argv=sys.argv[:1])

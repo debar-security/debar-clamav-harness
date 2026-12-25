@@ -2054,6 +2054,138 @@ fn the_committed_additions_admit_the_parts_of_an_ole2_document_and_what_they_hol
     );
 }
 
+const ZIP_TYPE: &str = "CL_TYPE_ZIP";
+
+fn damaged_member_admission() -> &'static str {
+    r#"{"kind":"object_only_in_debar","container_type":"CL_TYPE_ZIP","cause":"The reference drops what a ZIP member decodes to when its data is damaged","verified_cause":"zip-content-before-damage"}"#
+}
+
+fn a_damaged_member_holding_an_archive_and_its_member() -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_ZIP", ZIP_TYPE),
+        only_in_debar_at(&[7, 8], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+        detected_at(&[7]),
+        detected_at(&[7, 8]),
+    ]
+}
+
+#[test]
+fn what_a_damaged_zip_member_held_admits_what_lies_in_it_and_each_detection_passes_by_its_own_proof()
+ {
+    let member_alone = &a_damaged_member_holding_an_archive_and_its_member()[..3];
+    assert_eq!(
+        judged(
+            &[damaged_member_admission()],
+            &[(&[7], Extractor::ZipContentBeforeDamage)],
+            member_alone.to_vec(),
+        ),
+        []
+    );
+
+    let its_member = [0, 1, 3]
+        .map(|at| a_damaged_member_holding_an_archive_and_its_member()[at].clone())
+        .to_vec();
+    assert_eq!(
+        judged(
+            &[damaged_member_admission()],
+            &[
+                (&[7], Extractor::ZipContentBeforeDamage),
+                (&[7, 8], Extractor::Zip)
+            ],
+            its_member,
+        ),
+        []
+    );
+}
+
+#[test]
+fn a_detection_in_a_damaged_zip_member_fails_while_only_7_zip_found_what_it_held() {
+    let member_only = [0, 1, 3]
+        .map(|at| a_damaged_member_holding_an_archive_and_its_member()[at].clone())
+        .to_vec();
+
+    assert_eq!(
+        judged(
+            &[damaged_member_admission()],
+            &[(&[7], Extractor::Zip), (&[7, 8], Extractor::Zip)],
+            member_only,
+        ),
+        [failing(
+            detected_at(&[7, 8]),
+            AdditionFailure::AdmittedCauseNotVerified {
+                debar_path: ObjectPath(vec![sha(7)]),
+                extractors: BTreeSet::from([Extractor::Zip]),
+            }
+        )]
+    );
+}
+
+#[test]
+fn a_zip_attached_to_a_mail_message_is_admitted_as_both_kinds_say() {
+    let differences = || {
+        vec![
+            only_in_debar_at(&[7], ZIP_TYPE, MAIL_TYPE),
+            only_in_debar_at(&[7, 8], "CL_TYPE_ZIP", ZIP_TYPE),
+            only_in_debar_at(&[7, 8, 9], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+            detected_at(&[7, 8, 9]),
+        ]
+    };
+    let links: &[Link] = &[
+        (&[7], Extractor::MailParts),
+        (&[7, 8], Extractor::ZipContentBeforeDamage),
+        (&[7, 8, 9], Extractor::Zip),
+    ];
+
+    for rules in [
+        [mail_part_admission(), damaged_member_admission()],
+        [damaged_member_admission(), mail_part_admission()],
+    ] {
+        assert_eq!(judged(&rules, links, differences()), [], "{rules:?}");
+    }
+}
+
+#[test]
+fn the_committed_additions_admit_what_a_damaged_zip_member_held_and_what_lies_in_it() {
+    let member_only = [0, 1, 3]
+        .map(|at| a_damaged_member_holding_an_archive_and_its_member()[at].clone())
+        .to_vec();
+
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions-zip-damage.jsonl")],
+            &[
+                (&[7], Extractor::ZipContentBeforeDamage),
+                (&[7, 8], Extractor::Zip)
+            ],
+            member_only,
+        ),
+        []
+    );
+}
+
+#[test]
+fn an_object_only_debar_reached_in_a_zip_archive_fails_every_job_but_the_one_over_damaged_members()
+{
+    let invented = only_in_debar_at(&[7], "CL_TYPE_BINARY_DATA", ZIP_TYPE);
+
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions.jsonl")],
+            &[(&[7], Extractor::Zip)],
+            vec![invented.clone()],
+        ),
+        [failing(invented.clone(), AdditionFailure::NotListed)]
+    );
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions-zip-damage.jsonl")],
+            &[(&[7], Extractor::Zip)],
+            vec![invented],
+        ),
+        []
+    );
+}
+
 const ISO_9660_TYPE: &str = "CL_TYPE_ISO9660";
 const UDF_TYPE: &str = "CL_TYPE_UDF";
 

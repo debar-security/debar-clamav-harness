@@ -155,7 +155,7 @@ class CompareDebar(unittest.TestCase):
                           "debar-options": "--unproved-extra-content", "additions": "its-own.jsonl"},
                          {"name": "without", "known-differences": "passes"})
 
-        compared = self.compare(MATCHING="first", DATABASES="elsewhere", INPUTS_DIRECTORY="elsewhere",
+        compared = self.compare(MATCHING="first", DATABASES="elsewhere", ADDITIONS="elsewhere", INPUTS_DIRECTORY="elsewhere",
                                 SAMPLE_SEED="7", BUILDER_TOOLCHAIN_IMAGE="another",
                                 DEBAR_TOOLCHAIN_IMAGE="another", CARGO_TARGET_DIR="elsewhere", DOCKER_HOST="unix:///its-own",
                                 CARGO_HTTP_CAINFO="certificates", SSH_AUTH_SOCK="agent")
@@ -163,6 +163,7 @@ class CompareDebar(unittest.TestCase):
         self.assertEqual(compared.returncode, 0, compared.stdout)
         first, second = ((self.seen / name).read_text().splitlines() for name in ("one-with-settings", "without"))
         self.assertIn("SCAN_OPTIONS=--raw-only --max-files 3", first)
+        self.assertIn("ADDITIONS=its-own.jsonl", first)
         self.assertTrue(any(line.startswith("DEBAR_COMMAND=") and line.endswith(" --unproved-extra-content") for line in first))
         for name in ("MATCHING=", "DATABASES=", "INPUTS_DIRECTORY=", "SCAN_OPTIONS=", "SAMPLE_SEED=", "BUILDER_TOOLCHAIN_IMAGE=",
                      "DEBAR_TOOLCHAIN_IMAGE=", "CARGO_TARGET_DIR="):
@@ -172,6 +173,19 @@ class CompareDebar(unittest.TestCase):
         for passed_on in ("DOCKER_HOST=unix:///its-own", "CARGO_HTTP_CAINFO=certificates", "SSH_AUTH_SOCK=agent"):
             self.assertIn(passed_on, second)
         self.assertTrue(any(line.startswith(f'DEBAR_COMMAND="{self.workspace()}/harness/debar-comparison-report" ') for line in second))
+
+    def test_a_comparison_may_be_judged_without_any_additions(self):
+        self.comparisons({"name": "switched", "known-differences": "passes", "additions": ""})
+
+        self.assertEqual(self.compare().returncode, 0)
+
+        self.assertIn("ADDITIONS=", (self.seen / "switched").read_text().splitlines())
+
+    def test_every_comparison_with_switching_databases_is_judged_without_additions(self):
+        rows = [json.loads(line) for line in (HARNESS / "debar-comparisons.jsonl").read_text().splitlines()]
+        switching = [row for row in rows if "fixtures/switches-" in row.get("databases", "")]
+
+        self.assertEqual([row.get("additions") for row in switching], ["", ""])
 
     def test_nothing_an_earlier_run_built_is_there_for_the_next_build(self):
         for checkout, repository in (("harness", self.harness), ("debar", self.debar)):
