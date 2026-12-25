@@ -529,6 +529,21 @@ echo "2 inputs compared: 1 new"; exit 1
         self.assertIn("the build broke", compared.stderr)
         self.assertEqual(list(self.seen.iterdir()), [])
 
+    def test_the_crates_of_the_two_programs_are_fetched_in_turn_into_the_store_they_share(self):
+        self.program("harness/fetch-crates", """#!/bin/sh
+mkdir "$SEEN/fetching" || exit 1
+sleep 0.5
+rmdir "$SEEN/fetching"
+echo "$1" >> "$SEEN/fetched"
+""")
+        self.comparisons({"name": "the fixtures", "known-differences": "passes"})
+
+        compared = self.compare()
+
+        self.assertEqual(compared.returncode, 0, compared.stdout + compared.stderr)
+        self.assertEqual([pathlib.Path(checkout).name for checkout in (self.seen / "fetched").read_text().split()],
+                         ["debar", "harness"])
+
     def test_the_caller_owns_the_build_directories_and_not_the_container_that_builds_in_them(self):
         self.program("harness/in-toolchain", "#!/bin/sh\ntest -d target\n")
         self.program("debar/in-toolchain", "#!/bin/sh\ntest -d target\n")
