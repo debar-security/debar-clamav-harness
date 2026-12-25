@@ -1,0 +1,343 @@
+#!/usr/bin/python3 -I
+import binascii
+import os
+import pathlib
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+EXTRACTOR, FIXTURES = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, FIXTURES)
+from tnef_files import (
+    AN_EMBEDDED_MESSAGE,
+    AN_EMBEDDED_STORAGE,
+    BINARY,
+    BODY,
+    DATA,
+    FIRST_NAMED,
+    MESSAGE_PROPERTIES,
+    OBJECT,
+    PACKED,
+    RECIPIENTS,
+    RICH_TEXT_PROPERTY,
+    SEVERAL_VALUES,
+    STORED,
+    SUBJECT,
+    TEXT,
+    TITLE,
+    attachment_properties,
+    attribute,
+    checksum_of,
+    copy_from,
+    grouped,
+    listed,
+    mac_binary,
+    message_properties,
+    message_text,
+    number_property,
+    of_an_attachment,
+    of_the_message,
+    packed_rich_text,
+    property_of,
+    recipients,
+    rich_text,
+    steps_that_write,
+    stored_rich_text,
+    tnef_file,
+)
+
+LARGEST_PART = 1 << 20
+OPENED = 0
+NOT_A_TNEF_FILE = 3
+STOPPED_BY_A_LIMIT = 4
+MOST_PARTS = 100000
+MOST_KIB_FOR_A_SMALL_FILE = 128 << 10
+ONE, TWO, THREE = (message_text(400, f"file {number}") for number in (1, 2, 3))
+SUBJECT_TEXT = b"About the files\x00"
+TIME, SMALL_NUMBER = 0x0040, 0x0002
+
+
+class Extraction:
+    def __init__(self, content, largest=LARGEST_PART):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "file")
+            source.write_bytes(content)
+            found = pathlib.Path(scratch, "found")
+            found.mkdir()
+            run = subprocess.run(
+                [sys.executable, "-I", EXTRACTOR, source, found, str(largest)],
+                stderr=subprocess.PIPE,
+                timeout=60,
+            )
+            self.status = run.returncode
+            self.errors = run.stderr.decode()
+            self.credited = {part.read_bytes() for part in found.iterdir()}
+            failed = pathlib.Path(scratch, "found.failed")
+            refused = failed.read_text().splitlines() if failed.exists() else []
+            self.refused = [line.split("\t")[1] for line in refused]
+
+
+class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
+    def assert_credited(self, content, parts, refused=()):
+        extraction = Extraction(content)
+        self.assertEqual(extraction.status, OPENED, extraction.errors)
+        self.assertEqual(extraction.credited, set(parts))
+        self.assertEqual(extraction.refused, list(refused))
+
+    def assert_properties(self, properties, parts, refused=()):
+        self.assert_credited(tnef_file(message_properties(*properties)), parts, refused)
+
+    def test_attached_files_are_credited_alone_and_joined_until_an_attribute_of_the_message(self):
+        files = [of_an_attachment(DATA, content) for content in (ONE, TWO)]
+        self.assert_credited(tnef_file(*files), [ONE, TWO, ONE + TWO])
+        self.assert_credited(
+            tnef_file(files[0], of_the_message(SUBJECT, SUBJECT_TEXT), files[1]), [ONE, TWO, SUBJECT_TEXT]
+        )
+
+    def test_the_value_of_every_attribute_is_credited_whatever_its_tag_and_checksum(self):
+        self.assert_credited(
+            tnef_file(of_the_message(BODY, ONE, checksum=1), of_an_attachment(0x00061234, TWO)), [ONE, TWO]
+        )
+
+    def test_every_value_of_a_property_is_credited_with_the_text_that_names_it(self):
+        self.assert_properties(
+            [
+                property_of(TEXT, 0x1000, ONE),
+                property_of(BINARY, FIRST_NAMED, TWO, name="a name"),
+                property_of(TEXT, FIRST_NAMED, b"by a number", name=0x8501),
+                property_of(BINARY | SEVERAL_VALUES, 0x6FF0, THREE, b"another value"),
+            ],
+            [ONE, TWO, THREE, "a name\x00".encode("utf-16-le"), b"by a number", b"another value"],
+        )
+
+    def test_numbers_are_passed_over_one_by_one_and_several_are_credited_as_one_run(self):
+        self.assert_properties(
+            [
+                number_property(0x0017, 7),
+                struct.pack("<HHQ", TIME, 0x0039, 1),
+                struct.pack("<HHHH", SMALL_NUMBER, 0x0040, 1, 0),
+                struct.pack("<HHI4H", SMALL_NUMBER | SEVERAL_VALUES, 0x0041, 2, 1, 0, 2, 0),
+                property_of(TEXT, 0x1000, ONE),
+            ],
+            [ONE, struct.pack("<4H", 1, 0, 2, 0)],
+        )
+
+    def test_the_properties_of_recipients_and_of_attached_files_are_read(self):
+        self.assert_credited(
+            tnef_file(
+                recipients([property_of(TEXT, 0x3001, ONE)], [number_property(0x0C15, 1), property_of(TEXT, 0x3001, TWO)]),
+                attachment_properties(property_of(BINARY, 0x3702, THREE)),
+            ),
+            [ONE, TWO, THREE],
+        )
+
+    def test_an_embedded_object_is_credited_without_the_identifier_of_its_interface(self):
+        self.assert_properties(
+            [property_of(OBJECT, 0x3701, AN_EMBEDDED_MESSAGE + tnef_file()), property_of(OBJECT, 0x3701, AN_EMBEDDED_STORAGE + ONE)],
+            [tnef_file(), ONE],
+        )
+        self.assert_properties([property_of(OBJECT, 0x1009, AN_EMBEDDED_STORAGE + packed_rich_text(TWO))], [TWO])
+        self.assert_properties([property_of(BINARY, 0x3701, AN_EMBEDDED_STORAGE + ONE)], [AN_EMBEDDED_STORAGE + ONE])
+
+    def test_an_object_behind_an_unknown_identifier_is_credited_with_it_and_without_it(self):
+        self.assert_properties(
+            [property_of(OBJECT, 0x3701, bytes(range(16)) + ONE), property_of(OBJECT, 0x3701, b"short")],
+            [bytes(range(16)) + ONE, ONE, b"short"],
+            ["unknown-interface"],
+        )
+
+    def test_a_file_in_mac_binary_is_credited_with_its_data_and_its_resources(self):
+        with_a_second_header = bytearray(mac_binary(b"a file", ONE, TWO))
+        struct.pack_into(">H", with_a_second_header, 120, 200)
+        struct.pack_into(">H", with_a_second_header, 124, binascii.crc_hqx(bytes(with_a_second_header[:124]), 0))
+        with_a_second_header[128:128] = bytes(256)
+        for file, forks in (
+            (mac_binary(b"a file", ONE, TWO), [ONE, TWO]),
+            (mac_binary(b"a file", ONE, TWO, of_the_first_version=True), [ONE, TWO]),
+            (mac_binary(b"a file", ONE, TWO).rstrip(b"\x00"), [ONE, TWO]),
+            (mac_binary(b"a file", ONE, TWO) + THREE, [ONE, TWO]),
+            (mac_binary(b"a file", ONE, b"").rstrip(b"\x00"), [ONE]),
+            (mac_binary(b"a file", b"", TWO), [TWO]),
+            (bytes(with_a_second_header), [ONE, TWO]),
+        ):
+            with self.subTest(length=len(file)):
+                self.assert_credited(tnef_file(of_an_attachment(DATA, file)), [file, *forks])
+
+    def test_a_file_that_is_no_sound_mac_binary_is_credited_only_whole(self):
+        def changed(at, value):
+            file = bytearray(mac_binary(b"a file", ONE, TWO, of_the_first_version=True))
+            file[at : at + len(value)] = value
+            return bytes(file)
+
+        for file in (
+            changed(0, b"\x01"),
+            changed(74, b"\x01"),
+            changed(82, b"\x01"),
+            changed(1, b"\x00"),
+            changed(1, b"\x40"),
+            changed(83, struct.pack(">I", 9000)),
+            changed(87, struct.pack(">I", 9000)),
+            changed(83, b"\xff" * 8),
+            mac_binary(b"a file", ONE, TWO)[:127],
+        ):
+            with self.subTest(header=file[:100]):
+                self.assert_credited(tnef_file(of_an_attachment(DATA, file)), [file])
+        damaged = mac_binary(b"a file", ONE, TWO, checksum=1)
+        self.assert_credited(tnef_file(of_an_attachment(DATA, damaged)), [damaged], ["damaged-mac-binary"])
+
+    def rich(self, value):
+        return property_of(BINARY, RICH_TEXT_PROPERTY, value)
+
+    def test_rich_text_unpacks_whatever_kind_of_value_it_is_said_to_be(self):
+        for kind in (TEXT, BINARY, TEXT | SEVERAL_VALUES):
+            with self.subTest(kind=kind):
+                self.assert_properties([property_of(kind, RICH_TEXT_PROPERTY, packed_rich_text(ONE))], [ONE])
+
+    def test_rich_text_is_credited_as_it_unpacks(self):
+        for text in (b"", b"{\\rtf1 }", b"ab" * 40, message_text(20000, "a long rich text"), bytes(range(256)) * 40):
+            with self.subTest(length=len(text)):
+                self.assert_properties([self.rich(packed_rich_text(text)), self.rich(stored_rich_text(text))], [text] if text else [])
+
+    def test_a_copy_that_reads_what_it_writes_is_followed(self):
+        held = grouped([(0, b"x"), (1, copy_from(207, 17)), (1, copy_from(225, 2))])
+        self.assert_properties([self.rich(rich_text(PACKED, held, 18, checksum_of(held)))], [b"x" * 18])
+
+    def test_rich_text_that_does_not_unpack_as_it_states_credits_nothing(self):
+        held = grouped(steps_that_write(ONE))
+        without_its_end = grouped([(0, b"a"), (0, b"b")])
+        before_the_history = grouped([(1, copy_from(3000, 4)), (1, copy_from(211, 2))])
+        for name, value in {
+            "checksum": rich_text(PACKED, held, len(ONE), checksum_of(held) ^ 1),
+            "length": rich_text(PACKED, held, len(ONE) + 1, checksum_of(held)),
+            "shorter length": rich_text(PACKED, held, len(ONE) - 1, checksum_of(held)),
+            "other bytes after it": packed_rich_text(ONE) + b"more",
+            "no end": rich_text(PACKED, without_its_end, 2, checksum_of(without_its_end)),
+            "history never written": rich_text(PACKED, before_the_history, 4, checksum_of(before_the_history)),
+            "stored length": rich_text(STORED, ONE, len(ONE) + 1, 0),
+            "stored checksum": rich_text(STORED, ONE, len(ONE), 1),
+        }.items():
+            with self.subTest(name):
+                self.assert_properties([self.rich(value)], [], ["damaged-rich-text"])
+
+    def test_rich_text_packed_another_way_is_credited_as_it_is(self):
+        value = rich_text(b"NONE", ONE, len(ONE), 0)
+        self.assert_properties([self.rich(value), self.rich(b"short")], [value, b"short"], ["unknown-rich-text"])
+
+    def test_what_follows_a_list_of_properties_is_credited_as_one_part(self):
+        self.assert_credited(
+            tnef_file(of_the_message(MESSAGE_PROPERTIES, listed([property_of(TEXT, 0x1000, ONE)]) + TWO)),
+            [ONE, TWO],
+            ["damaged-properties"],
+        )
+
+    def test_a_property_that_does_not_add_up_is_credited_to_the_end_of_its_list_from_each_of_its_fields(self):
+        after = property_of(TEXT, 0x1001, TWO)
+        for name, fields in {
+            "unknown kind": [struct.pack("<HH", 0x0077, 0x6FF0)],
+            "two values where one belongs": [struct.pack("<HH", TEXT, 0x6FF0), struct.pack("<I", 2)],
+            "a value longer than the list": [struct.pack("<HH", TEXT, 0x6FF0), struct.pack("<I", 1), struct.pack("<I", 9000)],
+            "a name of no kind": [struct.pack("<HH", TEXT, FIRST_NAMED), bytes(range(16)), struct.pack("<I", 7)],
+        }.items():
+            with self.subTest(name):
+                rests = [b"".join(fields[place:]) + THREE + after for place in range(len(fields) + 1)]
+                self.assert_properties(
+                    [property_of(TEXT, 0x1000, ONE), b"".join(fields) + THREE, after], [ONE, *rests], ["damaged-properties"]
+                )
+
+    def test_an_embedded_object_cut_short_is_credited_without_the_identifier_too(self):
+        cut = struct.pack("<II", 1, 9000) + AN_EMBEDDED_STORAGE + ONE
+        extraction = Extraction(tnef_file(message_properties(struct.pack("<HH", OBJECT, 0x3701) + cut)))
+        self.assertEqual(extraction.refused, ["damaged-properties"], extraction.errors)
+        self.assertLessEqual({AN_EMBEDDED_STORAGE + ONE, ONE}, extraction.credited)
+
+    def test_a_list_that_counts_more_than_it_holds_credits_what_it_holds(self):
+        self.assert_credited(
+            tnef_file(of_the_message(RECIPIENTS, struct.pack("<I", 3) + listed([property_of(TEXT, 0x3001, ONE)]))), [ONE]
+        )
+
+    def test_an_attribute_cut_short_is_credited_from_its_start_and_from_its_value(self):
+        whole = tnef_file(of_an_attachment(DATA, ONE), of_the_message(BODY, TWO))
+        start = len(tnef_file(of_an_attachment(DATA, ONE)))
+        for lost in (1, 2, 50):
+            with self.subTest(lost=lost):
+                cut = whole[:-lost]
+                self.assert_credited(cut, {ONE, cut[start:], cut[start + 9 :], cut[start + 9 :][: len(TWO)]}, ["damaged-structure"])
+
+    def test_bytes_that_start_no_attribute_are_credited_as_one_part(self):
+        for rest in (attribute(3, BODY, TWO), attribute(0, BODY, TWO), bytes(4) + TWO, b"\x01\x02\x03", b"\r\n\x00"):
+            with self.subTest(rest=rest[:12]):
+                self.assert_credited(tnef_file(of_the_message(BODY, ONE)) + rest, [ONE, rest], ["damaged-structure"])
+
+    def test_zeros_or_a_line_end_after_the_last_attribute_are_nothing(self):
+        for rest in (b"\x00", bytes(50), b"\n", b"\r\n", bytes(9) + b"\r\n"):
+            with self.subTest(rest=rest[:3]):
+                self.assert_credited(tnef_file(of_the_message(BODY, ONE)) + rest, [ONE])
+
+    def test_nothing_is_joined_with_a_file_cut_short(self):
+        whole = tnef_file(of_an_attachment(DATA, ONE), of_an_attachment(DATA, TWO))
+        self.assertNotIn(ONE + TWO[:-10], Extraction(whole[:-12]).credited)
+
+    def test_a_file_without_the_mark_and_its_key_is_not_opened(self):
+        for content in (b"", b"\x78\x9f\x3e\x22\x01", b"\x78\x9f\x3e" + ONE, b"x" + tnef_file(of_the_message(BODY, ONE))):
+            with self.subTest(content=content[:8]):
+                extraction = Extraction(content)
+                self.assertEqual(extraction.status, NOT_A_TNEF_FILE, extraction.errors)
+                self.assertEqual(extraction.credited, set())
+
+    def test_a_file_or_its_parts_over_the_bound_stop_the_extraction(self):
+        file = tnef_file(of_the_message(BODY, ONE))
+        self.assertEqual(Extraction(file, largest=len(file)).status, OPENED)
+        self.assertEqual(Extraction(file, largest=len(file) - 1).status, STOPPED_BY_A_LIMIT)
+        growing = tnef_file(message_properties(self.rich(packed_rich_text(b"a" * 9000))))
+        self.assertEqual(Extraction(growing, largest=len(growing)).status, STOPPED_BY_A_LIMIT)
+
+    def test_a_part_and_all_parts_together_are_bounded_each_by_itself(self):
+        text = self.rich(packed_rich_text(b"a" * 9000))
+        for texts, largest, status in ((1, 9000, OPENED), (1, 8999, STOPPED_BY_A_LIMIT), (2, 9000, OPENED), (3, 9000, STOPPED_BY_A_LIMIT)):
+            with self.subTest(texts=texts, largest=largest):
+                self.assertEqual(Extraction(tnef_file(message_properties(*[text] * texts)), largest).status, status)
+
+    def test_the_parts_of_a_file_are_counted(self):
+        for parts, status in ((MOST_PARTS, OPENED), (MOST_PARTS + 1, STOPPED_BY_A_LIMIT)):
+            with self.subTest(parts=parts):
+                file = tnef_file(of_the_message(SUBJECT, b"x") * parts)
+                self.assertEqual(Extraction(file, largest=len(file)).status, status)
+
+    def test_a_long_damaged_property_is_not_held_once_for_each_of_its_values(self):
+        values = 20000
+        damaged = struct.pack("<HHI", BINARY | SEVERAL_VALUES, 0x6FF0, values + 5) + bytes(4 * values) + b"\xff" * 4
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "file")
+            source.write_bytes(tnef_file(message_properties(damaged)))
+            found = pathlib.Path(scratch, "found")
+            found.mkdir()
+            run = subprocess.Popen([sys.executable, "-I", EXTRACTOR, source, found, str(LARGEST_PART)])
+            _, status, used = os.wait4(run.pid, 0)
+            run.returncode = os.waitstatus_to_exitcode(status)
+        self.assertEqual(run.returncode, STOPPED_BY_A_LIMIT)
+        self.assertLess(used.ru_maxrss, MOST_KIB_FOR_A_SMALL_FILE)
+
+    def test_only_the_data_of_attached_files_is_joined(self):
+        title = b"a title\x00"
+        self.assert_credited(
+            tnef_file(of_an_attachment(DATA, ONE), of_an_attachment(TITLE, title), of_an_attachment(DATA, TWO)),
+            [ONE, title, TWO, ONE + TWO],
+        )
+        self.assert_credited(
+            tnef_file(of_an_attachment(DATA, ONE), of_the_message(DATA, THREE), of_an_attachment(DATA, TWO)), [ONE, THREE, TWO]
+        )
+
+    def test_hostile_files_are_read_in_time_that_grows_with_their_length(self):
+        empty_attributes = of_the_message(SUBJECT, b"") * 90000
+        many_numbers = of_the_message(MESSAGE_PROPERTIES, listed([number_property(0x0017, 1)] * 120000))
+        one_long_copy = message_properties(self.rich(packed_rich_text(b"a" * 900000)))
+        for hostile in (empty_attributes, many_numbers, one_long_copy):
+            with self.subTest(hostile=hostile[:12]):
+                extraction = Extraction(tnef_file(hostile))
+                self.assertEqual(extraction.status, OPENED, extraction.errors)
+
+
+unittest.main(argv=sys.argv[:1])

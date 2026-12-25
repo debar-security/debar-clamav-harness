@@ -6,25 +6,31 @@ use harness_report::Sha256;
 use serde::Deserialize;
 
 use crate::difference::{Difference, DifferenceKind, ObjectPath};
+use crate::printable_name::printable;
 
 #[derive(Debug, Default, Clone)]
 pub struct Expectations {
-    required: BTreeMap<Sha256, Vec<RequiredArchive>>,
-    required_detections: BTreeMap<Sha256, Vec<RequiredDetection>>,
+    required: BTreeMap<Sha256, Vec<Required>>,
     refused: BTreeSet<Sha256>,
 }
 
 #[derive(Debug, Clone)]
-struct RequiredArchive {
-    archive: Sha256,
-    files: Vec<Sha256>,
+enum Required {
+    Archive {
+        archive: Sha256,
+        files: Vec<Sha256>,
+    },
+    Object {
+        debar_path: ObjectPath,
+        detections: BTreeSet<String>,
+    },
+    Detection {
+        debar_path: ObjectPath,
+        signature: String,
+    },
 }
 
-#[derive(Debug, Clone)]
-struct RequiredDetection {
-    path: ObjectPath,
-    signature: String,
-}
+type DetectionsOfTheObjectsReported<'d> = BTreeMap<(Sha256, &'d ObjectPath), Vec<&'d [String]>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unmet {
@@ -39,6 +45,10 @@ pub enum Unmet {
         input: Sha256,
         archive: Sha256,
         file: Sha256,
+    },
+    ObjectNotReported {
+        input: Sha256,
+        debar_path: ObjectPath,
     },
     DetectionNotReported {
         input: Sha256,
@@ -58,21 +68,28 @@ pub enum ExpectationsError {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", deny_unknown_fields)]
 enum Line {
-    ExtraContentRequired {
+    #[serde(rename = "extra_content_required")]
+    ContentRequired {
         input: Sha256,
         archive: Sha256,
         files: Vec<Sha256>,
     },
+    #[serde(rename = "extra_object_required")]
+    ObjectRequired {
+        input: Sha256,
+        debar_path: ObjectPath,
+        detections: BTreeSet<String>,
+    },
+    #[serde(rename = "detection_required")]
     DetectionRequired {
         input: Sha256,
-        path: Vec<Sha256>,
+        path: ObjectPath,
         signature: String,
     },
-    ExtraContentRefused {
-        input: Sha256,
-    },
+    #[serde(rename = "extra_content_refused")]
+    ContentRefused { input: Sha256 },
 }
 
 impl Expectations {
@@ -89,7 +106,7 @@ impl Expectations {
                     reason: error.to_string(),
                 })?;
             match line {
-                Line::ExtraContentRequired {
+                Line::ContentRequired {
                     input,
                     archive,
                     files,
@@ -97,20 +114,40 @@ impl Expectations {
                     .required
                     .entry(input)
                     .or_default()
-                    .push(RequiredArchive { archive, files }),
+                    .push(Required::Archive { archive, files }),
+                Line::ObjectRequired {
+                    input,
+                    debar_path,
+                    detections,
+                } => {
+                    if debar_path.0.is_empty() {
+                        return Err(ExpectationsError::Malformed {
+                            line: number,
+                            reason: "debar_path names no object".to_owned(),
+                        });
+                    }
+                    expectations
+                        .required
+                        .entry(input)
+                        .or_default()
+                        .push(Required::Object {
+                            debar_path,
+                            detections,
+                        });
+                }
                 Line::DetectionRequired {
                     input,
                     path,
                     signature,
                 } => expectations
-                    .required_detections
+                    .required
                     .entry(input)
                     .or_default()
-                    .push(RequiredDetection {
-                        path: ObjectPath(path),
+                    .push(Required::Detection {
+                        debar_path: path,
                         signature,
                     }),
-                Line::ExtraContentRefused { input } => {
+                Line::ContentRefused { input } => {
                     expectations.refused.insert(input);
                 }
             }
@@ -120,14 +157,8 @@ impl Expectations {
 
     #[must_use]
     pub fn and(mut self, other: Self) -> Self {
-        for (input, archives) in other.required {
-            self.required.entry(input).or_default().extend(archives);
-        }
-        for (input, detections) in other.required_detections {
-            self.required_detections
-                .entry(input)
-                .or_default()
-                .extend(detections);
+        for (input, required) in other.required {
+            self.required.entry(input).or_default().extend(required);
         }
         self.refused.extend(other.refused);
         self
@@ -149,12 +180,7 @@ impl Expectations {
     }
 
     fn inputs_named(&self) -> BTreeSet<Sha256> {
-        self.required
-            .keys()
-            .chain(self.required_detections.keys())
-            .chain(&self.refused)
-            .copied()
-            .collect()
+        self.required.keys().chain(&self.refused).copied().collect()
     }
 
     #[must_use]
@@ -163,7 +189,7 @@ impl Expectations {
         inputs_compared: &BTreeSet<Sha256>,
         differences: &[Difference],
     ) -> Vec<Unmet> {
-        let mut reported: BTreeMap<(Sha256, &ObjectPath), BTreeSet<&str>> = BTreeMap::new();
+        let mut reported = DetectionsOfTheObjectsReported::new();
         for difference in differences {
             if let DifferenceKind::ObjectOnlyInDebar {
                 debar_path,
@@ -174,7 +200,7 @@ impl Expectations {
                 reported
                     .entry((difference.input, debar_path))
                     .or_default()
-                    .extend(detections.iter().map(String::as_str));
+                    .push(detections);
             }
         }
         let mut unmet: Vec<Unmet> = self
@@ -182,44 +208,12 @@ impl Expectations {
             .difference(inputs_compared)
             .map(|input| Unmet::InputNotCompared { input: *input })
             .collect();
-        let compared = |input: &Sha256| inputs_compared.contains(input);
-        for (input, archives) in self.required.iter().filter(|(input, _)| compared(input)) {
-            for required in archives {
-                let reports =
-                    |path: Vec<Sha256>| reported.contains_key(&(*input, &ObjectPath(path)));
-                if !reports(vec![required.archive]) {
-                    unmet.push(Unmet::ArchiveNotReported {
-                        input: *input,
-                        archive: required.archive,
-                    });
-                }
-                for file in &required.files {
-                    if !reports(vec![required.archive, *file]) {
-                        unmet.push(Unmet::FileNotReported {
-                            input: *input,
-                            archive: required.archive,
-                            file: *file,
-                        });
-                    }
-                }
+        for (input, required) in &self.required {
+            if !inputs_compared.contains(input) {
+                continue;
             }
-        }
-        for (input, detections) in self
-            .required_detections
-            .iter()
-            .filter(|(input, _)| compared(input))
-        {
-            for required in detections {
-                if !reported
-                    .get(&(*input, &required.path))
-                    .is_some_and(|names| names.contains(required.signature.as_str()))
-                {
-                    unmet.push(Unmet::DetectionNotReported {
-                        input: *input,
-                        debar_path: required.path.clone(),
-                        signature: required.signature.clone(),
-                    });
-                }
+            for required in required {
+                required.check(*input, &reported, &mut unmet);
             }
         }
         for difference in differences {
@@ -233,6 +227,87 @@ impl Expectations {
             }
         }
         unmet
+    }
+}
+
+impl Required {
+    fn check(
+        &self,
+        input: Sha256,
+        reported: &DetectionsOfTheObjectsReported<'_>,
+        unmet: &mut Vec<Unmet>,
+    ) {
+        match self {
+            Self::Archive { archive, files } => {
+                let reports =
+                    |path: Vec<Sha256>| reported.contains_key(&(input, &ObjectPath(path)));
+                if !reports(vec![*archive]) {
+                    unmet.push(Unmet::ArchiveNotReported {
+                        input,
+                        archive: *archive,
+                    });
+                }
+                for file in files {
+                    if !reports(vec![*archive, *file]) {
+                        unmet.push(Unmet::FileNotReported {
+                            input,
+                            archive: *archive,
+                            file: *file,
+                        });
+                    }
+                }
+            }
+            Self::Object {
+                debar_path,
+                detections,
+            } => {
+                let Some(occurrences) = reported.get(&(input, debar_path)) else {
+                    unmet.push(Unmet::ObjectNotReported {
+                        input,
+                        debar_path: debar_path.clone(),
+                    });
+                    return;
+                };
+                for signature in detections {
+                    if !occurrences.iter().all(|made| made.contains(signature)) {
+                        unmet.push(Unmet::DetectionNotReported {
+                            input,
+                            debar_path: debar_path.clone(),
+                            signature: signature.clone(),
+                        });
+                    }
+                }
+            }
+            Self::Detection {
+                debar_path,
+                signature,
+            } => {
+                if !reported
+                    .get(&(input, debar_path))
+                    .is_some_and(|occurrences| {
+                        occurrences.iter().any(|made| made.contains(signature))
+                    })
+                {
+                    unmet.push(Unmet::DetectionNotReported {
+                        input,
+                        debar_path: debar_path.clone(),
+                        signature: signature.clone(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+struct Along<'p>(&'p ObjectPath);
+
+impl fmt::Display for Along<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (place, object) in self.0.0.iter().enumerate() {
+            let before = if place == 0 { "" } else { " > " };
+            write!(formatter, "{before}{object}")?;
+        }
+        Ok(())
     }
 }
 
@@ -255,10 +330,10 @@ impl fmt::Display for Unmet {
                 formatter,
                 "input {input}: Debar reported no file {file} of the archive {archive} the reference did not reach"
             ),
-            Self::ClaimedOnARefusedInput { input, debar_path } => write!(
+            Self::ObjectNotReported { input, debar_path } => write!(
                 formatter,
-                "input {input}: Debar claimed an object the reference did not reach where it must claim none, at {}",
-                in_full(debar_path)
+                "input {input}: Debar reported no object the reference did not reach at {}",
+                Along(debar_path)
             ),
             Self::DetectionNotReported {
                 input,
@@ -266,19 +341,17 @@ impl fmt::Display for Unmet {
                 signature,
             } => write!(
                 formatter,
-                "input {input}: Debar reported no detection {signature} on an object the reference did not reach, at {}",
-                in_full(debar_path)
+                "input {input}: Debar did not detect {} in the object it must detect it in, at {}",
+                printable(signature),
+                Along(debar_path)
+            ),
+            Self::ClaimedOnARefusedInput { input, debar_path } => write!(
+                formatter,
+                "input {input}: Debar claimed an object the reference did not reach where it must claim none, at {}",
+                Along(debar_path)
             ),
         }
     }
-}
-
-fn in_full(path: &ObjectPath) -> String {
-    path.0
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(" > ")
 }
 
 impl fmt::Display for ExpectationsError {
@@ -301,6 +374,7 @@ impl Unmet {
             Self::InputNotCompared { input }
             | Self::ArchiveNotReported { input, .. }
             | Self::FileNotReported { input, .. }
+            | Self::ObjectNotReported { input, .. }
             | Self::DetectionNotReported { input, .. }
             | Self::ClaimedOnARefusedInput { input, .. } => *input,
         }

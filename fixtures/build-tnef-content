@@ -1,0 +1,204 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import struct
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from ole2_documents import Stream, ole2_document
+from tnef_files import (
+    AN_EMBEDDED_MESSAGE,
+    AN_EMBEDDED_STORAGE,
+    ATTACHED_OBJECT,
+    BINARY,
+    BODY,
+    BODY_PROPERTY,
+    DATA,
+    FIRST_NAMED,
+    HTML_PROPERTY,
+    IN_MAC_BINARY,
+    MESSAGE_PROPERTIES,
+    OBJECT,
+    PACKED,
+    RECIPIENT_NAME,
+    RICH_TEXT_PROPERTY,
+    SEVERAL_VALUES,
+    SUBJECT,
+    TEXT,
+    TITLE,
+    VERSION,
+    archive,
+    attached,
+    attachment_properties,
+    attribute,
+    checksum_of,
+    grouped,
+    letter,
+    listed,
+    mac_binary,
+    message_properties,
+    message_text,
+    number_property,
+    of_an_attachment,
+    of_the_message,
+    opening,
+    packed_rich_text,
+    property_of,
+    recipients,
+    rendering,
+    rich_text,
+    steps_that_write,
+    stored_rich_text,
+    tnef_file,
+)
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+FAR_PAST_THE_END = 1 << 20
+AN_UNKNOWN_IDENTIFIER = bytes.fromhex("0e00000000000000c000000000000046")
+ANOTHER_LEVEL = 3
+A_TAG_THE_FORMAT_DOES_NOT_HAVE = 0x00061234
+A_KIND_THE_FORMAT_DOES_NOT_HAVE = 0x0077
+A_BINARY_PROPERTY, A_TEXT_PROPERTY = 0x6FF0, 0x6FF1
+
+
+def write(name, *attributes, after=b"", cut=None):
+    write_file(name, (tnef_file(opening(), *attributes) + after)[:cut])
+
+
+def write_file(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def detected(about, before=900, after=300):
+    return message_text(before, about) + GENERIC + message_text(after, f"what follows {about}")
+
+
+def holding_packed_rich_text(text):
+    return tnef_file(message_properties(property_of(BINARY, RICH_TEXT_PROPERTY, packed_rich_text(text))))
+
+
+def rich(about):
+    return b"{\\rtf1\\ansi " + detected(about) + b"\\par}"
+
+
+subject = of_the_message(SUBJECT, b"About the files\x00")
+clean = message_text(700, "a file with nothing in it")
+short_opening = of_the_message(VERSION, struct.pack("<I", 0x00010000))
+
+write(
+    "tnef-content-each-of-the-joined.dat",
+    attached(b"one.bin", detected("the first of three joined")),
+    attached(b"two.txt", clean),
+    attached(b"three.bin", detected("the third of three joined")),
+)
+write("tnef-content-untitled-thrown-away.dat", attached(None, detected("an untitled file thrown away")), subject)
+given_up = attached(b"one.bin", detected("the first file given up")) + attached(b"two.bin", detected("the second file given up"))
+write("tnef-content-given-up-for-a-length.dat", given_up, of_the_message(SUBJECT, b"cut\x00", length=FAR_PAST_THE_END))
+write("tnef-content-given-up-for-a-level.dat", given_up, attribute(ANOTHER_LEVEL, SUBJECT, detected("an attribute of no level")))
+write("tnef-content-body.dat", of_the_message(BODY, detected("the body of a message") + b"\x00"), attached(b"one.txt", clean))
+write("tnef-content-subject-and-title.dat", of_the_message(SUBJECT, detected("a long subject")), attached(detected("a long title"), clean))
+write(
+    "tnef-content-property-values.dat",
+    message_properties(
+        number_property(0x0017, 1),
+        property_of(TEXT, BODY_PROPERTY, detected("the text of a property") + b"\x00"),
+        property_of(BINARY, HTML_PROPERTY, b"<html><body>" + message_text(700, "the web page of a message") + b"</body></html>"),
+        property_of(BINARY, A_BINARY_PROPERTY, detected("the bytes of a property")),
+        property_of(BINARY, FIRST_NAMED, detected("a property named by a text"), name="a name of its own"),
+        property_of(TEXT, FIRST_NAMED + 1, detected("a property named by a number") + b"\x00", name=0x8501),
+        property_of(BINARY | SEVERAL_VALUES, A_BINARY_PROPERTY, clean, detected("the second of several values"), detected("the third of several values")),
+        property_of(TEXT | SEVERAL_VALUES, A_TEXT_PROPERTY, detected("the first of several texts") + b"\x00", b"another text\x00"),
+    ),
+    rendering(),
+    attachment_properties(property_of(BINARY, A_BINARY_PROPERTY, detected("a property of an attachment"))),
+)
+write(
+    "tnef-content-recipients.dat",
+    recipients(
+        [number_property(0x0C15, 1), property_of(TEXT, RECIPIENT_NAME, detected("the first recipient") + b"\x00")],
+        [property_of(BINARY, A_BINARY_PROPERTY, detected("the second recipient"))],
+    ),
+)
+write("tnef-content-packed-rich-text.dat", message_properties(property_of(BINARY, RICH_TEXT_PROPERTY, packed_rich_text(rich("a packed rich text")))))
+write(
+    "tnef-content-packed-rich-text-longer-than-its-history.dat",
+    message_properties(property_of(BINARY, RICH_TEXT_PROPERTY, packed_rich_text(b"{\\rtf1 " + detected("a long rich text", 9000, 5000) + b"}"))),
+)
+write("tnef-content-stored-rich-text.dat", message_properties(property_of(BINARY, RICH_TEXT_PROPERTY, stored_rich_text(rich("a stored rich text")))))
+embedded = tnef_file(
+    opening(),
+    of_the_message(BODY, detected("the body of an embedded message")),
+    attached(b"one.bin", detected("the first file of an embedded message")),
+    attached(b"two.bin", detected("the second file of an embedded message")),
+)
+write(
+    "tnef-content-embedded-message.dat",
+    rendering(),
+    attachment_properties(property_of(OBJECT, ATTACHED_OBJECT, AN_EMBEDDED_MESSAGE + embedded)),
+)
+inserted = ole2_document(Stream("CONTENTS", detected("a stream of an embedded document", 5000, 1000)))
+write(
+    "tnef-content-embedded-document.dat",
+    rendering(),
+    attachment_properties(property_of(OBJECT, ATTACHED_OBJECT, AN_EMBEDDED_STORAGE + inserted)),
+)
+seen_only_once_opened = mac_binary(b"a file", holding_packed_rich_text(rich("a compressed file in the data")), holding_packed_rich_text(rich("a compressed file in the resources")))
+write("tnef-content-mac-binary-said-to-be-one.dat", attached(b"a file", seen_only_once_opened, flags=IN_MAC_BINARY))
+write("tnef-content-mac-binary-not-said-to-be-one.dat", attached(b"a file", seen_only_once_opened))
+of_the_first_version = mac_binary(b"an old file", detected("the data of an old file"), detected("the resources of an old file"), of_the_first_version=True)
+write("tnef-content-mac-binary-of-the-first-version.dat", attached(b"one.txt", clean), attached(b"an old file", of_the_first_version, flags=IN_MAC_BINARY))
+write("tnef-content-no-mac-binary-though-said-to-be-one.dat", attached(b"one.bin", detected("a file wrongly said to be MacBinary"), flags=IN_MAC_BINARY), attached(b"two.txt", clean))
+write(
+    "tnef-content-object-behind-an-unknown-identifier.dat",
+    rendering(),
+    attachment_properties(property_of(OBJECT, ATTACHED_OBJECT, AN_UNKNOWN_IDENTIFIER + holding_packed_rich_text(rich("an object behind an unknown identifier")))),
+)
+write("tnef-content-rich-text-said-to-be-a-text.dat", message_properties(property_of(TEXT, RICH_TEXT_PROPERTY, packed_rich_text(rich("a rich text said to be a text")))))
+write("tnef-content-body-holding-a-zip.dat", message_properties(property_of(BINARY, A_BINARY_PROPERTY, archive("member.bin", detected("a member of a ZIP in a property")))))
+write("tnef-content-followed-by-other-bytes.dat", attached(b"one.txt", clean), after=detected("what follows the last attribute"))
+write("tnef-content-cut-in-a-body.dat", attached(b"one.txt", clean), of_the_message(BODY, detected("a body cut short")), cut=-100)
+write("tnef-content-tag-of-no-format.dat", of_the_message(A_TAG_THE_FORMAT_DOES_NOT_HAVE, detected("an attribute of an unknown tag")))
+write(
+    "tnef-content-after-a-list-of-properties.dat",
+    of_the_message(MESSAGE_PROPERTIES, listed([number_property(0x0017, 1)]) + detected("what follows a list of properties")),
+)
+write(
+    "tnef-content-property-of-no-kind.dat",
+    message_properties(
+        property_of(TEXT, A_TEXT_PROPERTY, detected("a property before the damage")),
+        struct.pack("<HH", A_KIND_THE_FORMAT_DOES_NOT_HAVE, A_BINARY_PROPERTY) + detected("a property of an unknown kind"),
+    ),
+)
+write(
+    "tnef-content-wrong-checksums.dat",
+    of_the_message(BODY, detected("a body with a wrong checksum"), checksum=1),
+    of_an_attachment(DATA, detected("a file with a wrong checksum"), checksum=1),
+    subject,
+)
+unknown_way = message_properties(property_of(BINARY, RICH_TEXT_PROPERTY, rich_text(b"NONE", detected("a rich text packed another way"), 1300, 0)))
+write("tnef-content-rich-text-packed-another-way.dat", unknown_way)
+held = grouped(steps_that_write(b"{\\rtf1 " + message_text(600, "a damaged rich text") + b"}"))
+write(
+    "tnef-content-damaged-rich-text-nothing-detected.dat",
+    message_properties(property_of(BINARY, RICH_TEXT_PROPERTY, rich_text(PACKED, held, 608, checksum_of(held) ^ 1))),
+)
+inside = tnef_file(opening(), of_the_message(BODY, detected("the body of a message in a container")))
+write_file("tnef-content-in-mail.eml", letter("winmail.dat", inside, kind="application/ms-tnef"))
+write_file("tnef-content-in-a-zip.zip", archive("winmail.dat", inside))
+write("tnef-content-in-tnef.dat", attached(b"winmail.dat", inside))
+
+one_file = of_an_attachment(TITLE, b"a\x00") + of_an_attachment(DATA, detected("the only file"))
+write_file("tnef-content-none-beside-one-file.dat", tnef_file(short_opening, one_file))
+write_file("tnef-content-none-in-numbers.dat", tnef_file(short_opening, message_properties(number_property(0x0017, 1), number_property(0x0026, 0)), one_file))
+write_file("tnef-content-none-after-the-last-attribute.dat", tnef_file(short_opening, one_file) + bytes(40))
+write_file("tnef-content-none-in-zeros-and-a-line-end.dat", tnef_file(short_opening, one_file) + bytes(40) + b"\r\n")
+write_file("tnef-content-none-in-its-key.dat", tnef_file())
+write_file("tnef-content-none-in-half-a-mark.bin", b"\x78\x9f\x3e" + detected("half a mark"))
+PYTHON

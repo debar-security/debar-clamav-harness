@@ -80,8 +80,11 @@ on:
           damaged headers, nested archives and large entries), autoit (compiled AutoIt scripts of
           both formats, whole, damaged, nested and in a program), ole2 (Word, Excel and PowerPoint
           documents with packaged files, whole and damaged), ole2-parts (OLE2 documents holding
-          parts the reference leaves out, and two that hold none), rar (stored RAR 1.5-4 and RAR 5
-          archives: names, comments, encryption, compression, damage and a lone first volume),
+          parts the reference leaves out, and two that hold none), tnef (TNEF files whose attached
+          files the reference takes out, joins, throws away or gives up), tnef-content (TNEF files
+          holding what the reference leaves out, and others that hold nothing of it), rar (stored
+          RAR 1.5-4 and RAR 5 archives: names, comments, encryption, compression, damage and a lone
+          first volume),
           rar-carriers (a RAR 1.5-4 or RAR 5 archive ending a ZIP, gzip, tar, old CPIO, Office Open
           XML, Hangul or TNEF object, and the look-alikes that no archive ends),
           packed-executables (32-bit Windows executables packed by UPX, and the reference's own
@@ -132,8 +135,8 @@ on:
         description: >-
           The expectations Debar is held to besides the known differences and additions, paths in
           the harness repository separated by spaces, as harness run --expectations takes them: an
-          archive and its files Debar must report on an input, and inputs on which it must claim
-          no object the reference did not reach.
+          archive and its files, or an object and its detections, Debar must report on an input, and
+          inputs on which it must claim no object the reference did not reach.
         required: false
         type: string
         default: ""
