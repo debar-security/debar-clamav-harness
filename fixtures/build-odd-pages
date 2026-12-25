@@ -1,0 +1,126 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import random
+import sys
+
+destination = sys.argv[1]
+generator = random.Random("debar-clamav-harness-odd-pages-1")
+GENERATED_PAGES = 300
+
+
+def write(name, body):
+    with open(f"{destination}/odd-page-{name}.html", "wb") as file:
+        file.write(b"<html>" + body)
+
+
+SPELLED = {
+    "style-tag-opening-before-a-reference": b"<style>B<&quot;-->",
+    "style-tag-opening-before-a-quote": b"<style>B<'-->",
+    "style-tag-opening-before-a-tag-opening": b"<style>a<<b>B</style>c",
+    "style-tag-opening-before-high-bytes": b"<style><\xc3\xa9B",
+    "script-tag-opening-before-a-quote": b"<script>if(a<\"B\"){}</script>c",
+    "script-tag-opening-before-a-reference": b"<script>a<&#65;B</script>c",
+    "script-tag-opening-before-a-tag-opening": b"<script>a<</script>B",
+    "script-tag-opening-before-high-bytes": b"<script><\xe3\x80\x82B</script>",
+    "hexadecimal-reference-behind-a-zero": b"a&#0x41;b",
+    "hexadecimal-reference-behind-zeros": b"a&#00X42;b",
+    "hexadecimal-reference-with-two-marks": b"a&#xx43;b",
+    "decimal-reference-with-a-late-mark": b"a&#1x41;b",
+    "overlong-hexadecimal-reference": b"a&#x800000000000000;b",
+    "overlong-hexadecimal-reference-below-the-limit": b"a&#x7ffffffffffffff;b",
+    "overlong-hexadecimal-reference-at-the-limit": b"a&#x7ffffffffffffff1;b",
+    "overlong-hexadecimal-reference-of-letters": b"a&#xbbbbbbbbbbbbbbb1;b",
+    "overlong-hexadecimal-reference-ending-low": b"a&#x800000000000000f;b",
+    "overlong-decimal-reference": b"a&#922337203685477580;b",
+    "overlong-decimal-reference-at-the-limit": b"a&#9223372036854775807;b",
+    "references-in-a-link": b'<a href="x&#0x41;y&#00X42;z&#x800000000000000f;w">t',
+    "references-in-a-tag-name": b'<&#0x61; href="Word">t<s&#00X63;ript>var a="B";</script>',
+    "references-behind-a-tag-opening": b"<<&#x800000000000000;b&#0x41;>Word",
+    "letters-by-number-in-a-link": b'<a href="&#65;BC&#x44;e">x',
+    "letters-by-number-in-an-image": b"<img src=&#x41;b&#67;d.gif>x",
+    "full-stop-bytes-in-text": b"a\xa1Cb c\xa1Dd e\xa1Of",
+    "full-stop-bytes-in-a-link": b'<a href="a\xa1Cb">x',
+    "full-stop-bytes-in-an-unquoted-link": b"<a href=\xa1D\xa1Ob>x",
+    "full-stop-bytes-before-a-quote": b'<a href=\xa1"Cb">x',
+    "other-quote-in-a-link": b"<a href=\"a'b\">x",
+    "doubled-quotes-in-a-link": b"<a href=\"one<b>\"\"two'>x",
+    "quotes-of-both-kinds-in-a-link": b"<a href='a\"\"b\"c'>x",
+    "quote-after-a-high-byte-in-a-link": b'<a href=\xe9"b c">x',
+    "quote-after-a-letter-in-a-link": b'<a href=e"b c">x',
+    "quote-after-a-closed-quote": b'<a href="a" title=\'b"c\' "d">x',
+    "data-scheme-with-a-numbered-colon": b'<a href="data&#58;text/plain,Colon">x',
+    "data-scheme-with-a-numbered-letter": b"<a href=dat&#97;:text/plain,Letter>x",
+    "data-behind-a-named-quote": b"<a href=&quot;data:text/plain,Named>x",
+    "data-behind-a-numbered-quote": b"<a href=&#34;data:text/plain,Numbered&#34;>x",
+    "data-ending-the-page-after-its-scheme": b'<a href="data:',
+    "data-closed-after-its-scheme": b'<a href="data:">x',
+    "data-with-a-bracket-after-its-scheme": b'<a href="data:> b">x',
+    "data-ending-in-its-media-type": b'<a href="data:text" src=b>x',
+    "data-ending-in-its-media-type-unquoted": b"<img a=data:text src=b>x",
+    "data-ending-in-its-media-type-between-quotes": b"<img a='data:' src='b'>x",
+    "data-ending-after-its-comma": b'<a href="data:,',
+    "data-closed-after-its-comma": b"<img a=data:,b src=b>x",
+    "data-ending-in-an-escape": b'<a href="data:,Escaped%4',
+    "data-ending-after-an-escape": b'<a href="data:,Trailing%41',
+    "data-with-an-escape-of-no-digit": b'<a href="data:,Nodigit%zz">x',
+    "data-with-line-ends-after-its-comma": b'<a x="data:,\r\n\r\nBreaks" y=data:,\rc>',
+    "data-with-a-media-type-and-line-ends": b'<a x="data:text/plain,\n\nTyped Data">',
+    "script-end-before-whitespace": b"<script>'</script>  \t\r\n x",
+    "script-end-before-whitespace-to-the-end": b"<script>'</script> \n",
+    "script-end-with-spaces-inside": b"<script>'</script  >x",
+    "script-end-with-an-argument": b"<script>'</script a>x",
+    "script-end-before-a-tag": b"<script>var a=1;</script>\n\n<b>Bold</b>",
+    "script-end-before-a-script": b"<script>a='b'</script> \r\n <script>c=\"d\"</script> e",
+}
+
+for name, body in SPELLED.items():
+    write(name, body)
+
+BYTES = [
+    b"<", b">", b'"', b"'", b"&", b";", b"#", b"x", b"=", b"/", b"!", b"-", b" ", b"\n", b"\r", b"\t",
+    b"\\", b"%", b",", b":", b"A", b"B", b"C", b"0", b"4", b"1", b"word", b"Two Words", b"<<", b"<>", b"</",
+    b"<!--", b"-->", b"%41", b"%4", b"%zz", b"\x80", b"\xff", b"\xc3\xa9",
+]
+REFERENCES = [
+    b"&#", b"&#x", b"&#0x41;", b"&#00X42;", b"&#65;", b"&#x41;", b"&#58;", b"&colon;", b"&quot;", b"&amp;",
+    b"&lt;", b"&eacute;", b"&#999;", b"&bogus;", b"&#x7fffffffffffffff", b"&#9223372036854775807",
+    b"&#x800000000000000;", b"&#922337203685477580;",
+]
+FULL_STOPS = [b"\xa1", b"\xa1C", b"\xa1D", b"\xa1O", b"\xe3\x80\x82", b"\xef\xbc\x8e"]
+TAGS = [
+    b"<a href=", b'<a href="', b"<a href='", b"<img src=", b'<img src="', b'<A HREF = ', b"<p class=",
+    b"<a title=x href=", b"<a>", b"</a>", b"<b>", b"</b >", b"<br/>", b'<form action="', b'<iframe src=',
+]
+DATA = [
+    b"data:", b"data&#58;", b"dat&#97;:", b'"data:', b"&quot;data:", b"data:text/plain,",
+    b"data:text/html;base64,PGI+aGk8L2I+", b"DATA:", b"data:;base64,QUJD", b"data:,", b"data:,\r\n",
+]
+STYLES = [b"<style>", b"</style>", b'<STYLE type="a">', b"</style >", b"a{b:c}", b"'s'"]
+SCRIPTS = [
+    b"<script>", b"</script>", b"</script >", b" </script>", b"</SCRIPT\n>", b'var a="b"+\'c\';',
+    b"// c\n", b"/* c */", b"if(a<b){", b"a<</script>", b'document.write("<b>x</b>");', b'unescape("%41");',
+    b"function f(x){return x}",
+]
+MIXES = {
+    "text": (b"", [(BYTES, 6), (REFERENCES, 4), (FULL_STOPS, 1), (TAGS, 2)]),
+    "link": (b"", [(TAGS, 3), (DATA, 3), (BYTES, 5), (REFERENCES, 2), (FULL_STOPS, 1)]),
+    "style": (b"<style>", [(BYTES, 6), (REFERENCES, 2), (FULL_STOPS, 1), (STYLES, 3)]),
+    "script": (b"<script>", [(BYTES, 3), (REFERENCES, 1), (FULL_STOPS, 1), (SCRIPTS, 5)]),
+}
+
+made = set()
+for index in range(GENERATED_PAGES):
+    kind, (opening, mix) = list(MIXES.items())[index % len(MIXES)]
+    groups = [tokens for tokens, weight in mix for _ in range(weight)]
+    body = None
+    while body is None or body in made:
+        length = generator.choice((2, 3, 4, 5, 6, 8, 12, 20))
+        body = opening + b"".join(generator.choice(generator.choice(groups)) for _ in range(length))
+    made.add(body)
+    write(f"{kind}-{index:03d}", body)
+PYTHON
