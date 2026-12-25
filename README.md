@@ -72,7 +72,7 @@ The comparison harness for [Debar](https://github.com/debar-security/debar) and 
 | `comparison-job` | The steps of one comparison: builds its fixtures or inputs, then runs the harness on them. `compare-debar` and `compare.yml` both call it |
 | `debar-comparison-report` | The Debar command of every comparison: writes Debar's report of one input, compiling the databases first when no comparison has compiled the same ones |
 | `fetch-crates` | Downloads a checkout's crates into the volume the toolchain image builds from, trusting the certificates `CARGO_HTTP_CAINFO` names when it is set |
-| `comparison-tests/` | The tests of `compare-debar`, against stand-in comparisons, of `comparison-job`, of `fetch-reference-answers` and of `debar-comparison-report` |
+| `comparison-tests/` | The tests of `compare-debar`, against stand-in comparisons, of `comparison-job`, of `fetch-reference-answers`, of `publish-reference-answers` and of `debar-comparison-report` |
 | `.github/workflows/compare.yml` | The reusable workflow that compares one commit of the calling repository, such as the stand-in, with the reference on amd64 and arm64 |
 | `.github/workflows/compare-debar.yml` | Judges one Debar commit with every ratchet: the commit that closed a Debar issue, Debar's `main` after a push here that changes what judging means, or any ref on demand |
 | `.github/workflows/clean-files.yml` | Daily, and on demand, judges Debar's `main` on [clean files](#clean-files): any detection it makes there that the reference does not fails |
