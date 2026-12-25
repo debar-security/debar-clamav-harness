@@ -58,6 +58,7 @@ pub enum AdmittedCause {
     HelpFilePart,
     SzddContent,
     OneNoteContent,
+    DiskImageFile,
     ZipContentBeforeDamage,
     ArjPart,
     LhaPart,
@@ -616,12 +617,12 @@ fn admitted_cause(
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, tnef-content, zip-member-listed-behind-bytes, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, tnef-content, zip-member-listed-behind-bytes, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
             )
         }),
         _ => Err(malformed(
             line,
-            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, tnef-content, zip-member-listed-behind-bytes, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
+            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, tnef-content, zip-member-listed-behind-bytes, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
         )),
     }
 }
@@ -643,7 +644,7 @@ fn refuse_an_unverified_cause_naming_no_content(
 }
 
 impl AdmittedCause {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::Zip64Entry,
         Self::PdfAttachment,
         Self::RarExtraContent,
@@ -654,6 +655,7 @@ impl AdmittedCause {
         Self::HelpFilePart,
         Self::SzddContent,
         Self::OneNoteContent,
+        Self::DiskImageFile,
         Self::ZipContentBeforeDamage,
         Self::ArjPart,
         Self::LhaPart,
@@ -676,6 +678,7 @@ impl AdmittedCause {
             Self::HelpFilePart => "help-file-part",
             Self::SzddContent => "szdd-content",
             Self::OneNoteContent => "onenote-content",
+            Self::DiskImageFile => "disk-image-file",
             Self::ZipContentBeforeDamage => "zip-content-before-damage",
             Self::ArjPart => "arj-part",
             Self::LhaPart => "lha-part",
@@ -703,6 +706,7 @@ impl AdmittedCause {
             Self::HelpFilePart => Some(Extractor::HelpFileParts),
             Self::SzddContent => Some(Extractor::SzddContent),
             Self::OneNoteContent => Some(Extractor::OneNoteContent),
+            Self::DiskImageFile => Some(Extractor::DiskImageFiles),
             Self::ZipContentBeforeDamage => Some(Extractor::ZipContentBeforeDamage),
             Self::ArjPart => Some(Extractor::ArjParts),
             Self::LhaPart => Some(Extractor::LhaParts),
@@ -743,6 +747,7 @@ impl AdmittedCause {
             | Self::HelpFilePart
             | Self::SzddContent
             | Self::OneNoteContent
+            | Self::DiskImageFile
             | Self::ZipContentBeforeDamage
             | Self::ArjPart
             | Self::LhaPart
@@ -767,6 +772,7 @@ impl AdmittedCause {
             | Self::HelpFilePart
             | Self::SzddContent
             | Self::OneNoteContent
+            | Self::DiskImageFile
             | Self::ZipContentBeforeDamage
             | Self::ArjPart
             | Self::LhaPart

@@ -2564,3 +2564,62 @@ fn a_member_whose_own_container_no_extractor_found_is_not_inside_a_part_of_an_ol
         );
     }
 }
+
+const ISO_9660_TYPE: &str = "CL_TYPE_ISO9660";
+const UDF_TYPE: &str = "CL_TYPE_UDF";
+
+fn an_archive_in_a_disk_image_and_its_member(image: &str) -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_ZIP", image),
+        only_in_debar_at(&[7, 8], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+        detected_at(&[7, 8]),
+    ]
+}
+
+#[test]
+fn the_committed_additions_admit_a_file_of_a_disk_image_and_what_lies_in_it() {
+    for image in [ISO_9660_TYPE, UDF_TYPE] {
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions-disk-images.jsonl")],
+                &[(&[7], Extractor::DiskImageFiles), (&[7, 8], Extractor::Zip)],
+                an_archive_in_a_disk_image_and_its_member(image),
+            ),
+            []
+        );
+    }
+}
+
+#[test]
+fn a_detection_in_a_file_of_a_disk_image_fails_while_only_another_extractor_found_the_file() {
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions-disk-images.jsonl")],
+            &[(&[7], Extractor::Zip), (&[7, 8], Extractor::Zip)],
+            an_archive_in_a_disk_image_and_its_member(ISO_9660_TYPE),
+        ),
+        [failing(
+            detected_at(&[7, 8]),
+            AdditionFailure::AdmittedCauseNotVerified {
+                debar_path: ObjectPath(vec![sha(7)]),
+                extractors: BTreeSet::from([Extractor::Zip]),
+            }
+        )]
+    );
+}
+
+#[test]
+fn an_object_only_debar_reached_in_a_disk_image_fails_every_job_but_the_one_over_disk_images() {
+    for image in [ISO_9660_TYPE, UDF_TYPE] {
+        let invented = only_in_debar_at(&[7], "CL_TYPE_BINARY_DATA", image);
+
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions.jsonl")],
+                &[(&[7], Extractor::DiskImageFiles)],
+                vec![invented.clone()],
+            ),
+            [failing(invented, AdditionFailure::NotListed)]
+        );
+    }
+}
