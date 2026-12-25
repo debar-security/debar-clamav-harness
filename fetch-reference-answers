@@ -45,7 +45,7 @@ mkdir "$work/answers"
 (
     ulimit -f "$largest_unpacked_in_blocks_of_512_bytes"
     gzip --decompress --stdout "$work/$archive" > "$work/answers.tar"
+    tar --extract --no-same-owner --file "$work/answers.tar" --directory "$work/answers"
 )
-tar --extract --no-same-owner --file "$work/answers.tar" --directory "$work/answers"
 find "$work/answers" -maxdepth 1 -type f -name '*.jsonl' -exec cp {} "$directory/" \;
 echo "Kept answers: $published, $(sha256sum "$work/$archive" | cut -d ' ' -f 1)"

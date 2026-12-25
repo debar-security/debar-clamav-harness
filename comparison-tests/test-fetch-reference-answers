@@ -21,6 +21,12 @@ exit "$ATTESTED"
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.startswith("/forbidden/"):
+            self.send_error(403)
+        else:
+            super().do_GET()
+
     def log_message(self, *_):
         pass
 
@@ -91,13 +97,24 @@ class FetchReferenceAnswers(unittest.TestCase):
 
     def test_answers_to_believe_that_cannot_be_fetched_fail_where_none_published_do_not(self):
         self.assertEqual(self.fetch("--made-by-main").returncode, 0)
-        self.assertNotEqual(self.fetch("--made-by-main", address="http://127.0.0.1:1").returncode, 0)
+        for address in ("http://127.0.0.1:1", f"{self.address}/forbidden"):
+            with self.subTest(address):
+                self.assertNotEqual(self.fetch("--made-by-main", address=address).returncode, 0)
 
     def test_an_option_it_does_not_know_is_refused(self):
         self.publish(planted="1")
 
         self.assertEqual(self.fetch("--made-by-mian").returncode, 2)
         self.assertFalse(self.kept.exists())
+
+    def test_a_file_of_holes_larger_than_any_set_of_answers_is_refused(self):
+        with open(self.scratch / "holes.jsonl", "wb") as holes:
+            holes.truncate(600 << 20)
+        subprocess.run(["tar", "--create", "--gzip", "--sparse", "--file", str(self.published / ARCHIVE),
+                        "--directory", str(self.scratch), "holes.jsonl"], check=True)
+
+        self.assertNotEqual(self.fetch().returncode, 0)
+        self.assertEqual(self.names(), [])
 
     def test_an_archive_that_unpacks_to_more_than_any_set_of_answers_is_refused(self):
         self.publish(one="1" * (600 << 20))
