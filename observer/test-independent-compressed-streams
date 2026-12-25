@@ -124,6 +124,8 @@ class EveryCompressedStream(unittest.TestCase):
                 self.assert_credited(xz_stream(ONE) + bytes(between) + xz_stream(TWO), None)
         almost = up_to_where_the_reference_stops(xz_stream(ONE))
         self.assert_credited(almost[:-4] + xz_stream(TWO), None)
+        _, just_past = xz_stream_as_long_as(XZ_PIECE_THE_REFERENCE_READS_AT_ONCE + 4, ONE, lambda length: text(length, "filler"))
+        self.assert_credited(just_past + xz_stream(TWO), None)
 
     def test_a_file_with_nothing_in_its_later_streams_is_not_credited(self):
         at_a_boundary = up_to_where_the_reference_stops(xz_stream(ONE))
