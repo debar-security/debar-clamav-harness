@@ -84,7 +84,7 @@ for name, content in (
     ("records-attaching-messages", ATTACHING * 40),
     ("records-attaching-in-words", "".join(f"Name: {number}\nContent-Type: message/rfc822\n\nwords of record {number}\n\n" for number in range(40))),
     ("encoding-of-words", "Name: a\nContent-Transfer-Encoding: base64 or none\n\nSTARTMARK of a text\n" + WORDS),
-    ("encoding-that-is-no-name", "From: a\nTo: b\nContent-Transfer-Encoding: truck\n\nSTARTMARK of a text\n" + WORDS),
+    ("encoding-that-is-no-name", "Report: words\nFrom: a\nTo: b\nContent-Transfer-Encoding: truck\n\nSTARTMARK of a text\n" + WORDS),
     ("base64-of-words", "Name: a\nContent-Transfer-Encoding: base64\n\nSTARTMARK of a text\n" + WORDS),
     ("quoted-printable-without-escapes", "Name: a\nContent-Transfer-Encoding: quoted-printable\n\nSTARTMARK of a text\n" + WORDS),
     ("empty-boundary", "Name: a\nContent-Type: multipart/form-data; boundary=\"\"\n\n" + RULED),
@@ -102,9 +102,9 @@ for name, content in (
       for name, encoding in NAMES_OF_ENCODINGS_THAT_ARE_NOT_USED
       for place, begins in (
           ("", "Accept: a\n"),
-          ("-under-a-sender", "From: June\nTo: July\n"),
+          ("-under-a-sender", "Report: words\nFrom: June\nTo: July\n"),
           ("-attached", ATTACHING + "Name: a\n"),
-          ("-further-down", "From: June\nTo: July\n\nsome words\n"),
+          ("-further-down", "Report: words\nFrom: June\nTo: July\n\nsome words\n"),
       )),
     ("text-quoting-mail", WORDS * 400 + "\n" + QUOTED),
 ):
