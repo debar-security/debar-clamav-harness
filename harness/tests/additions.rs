@@ -2275,6 +2275,92 @@ fn an_object_only_debar_reached_in_a_zip_archive_fails_every_job_but_the_one_ove
     );
 }
 
+const LISTED_BEHIND_BYTES: &str = include_str!("../../debar-additions-zip-behind-bytes.jsonl");
+const OTHER_BYTES_TYPE: &str = "CL_TYPE_BINARY_DATA";
+
+fn a_listed_member_with_what_it_holds() -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_ZIP", OTHER_BYTES_TYPE),
+        only_in_debar_at(&[7, 8], "CL_TYPE_ZIP", "CL_TYPE_ZIP"),
+        only_in_debar_at(&[7, 8, 9], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+        detected_at(&[7]),
+        detected_at(&[7, 8]),
+        detected_at(&[7, 8, 9]),
+    ]
+}
+
+#[test]
+fn a_member_listed_behind_bytes_admits_what_it_holds_and_each_detection_passes_by_its_own_proof() {
+    let member = Extractor::ZipMembersListedBehindBytes;
+    let differences = a_listed_member_with_what_it_holds();
+    let judged_as_far_as = |links: &[Link], detection: usize| {
+        let objects_and_detection = [0, 1, 2, detection].map(|at| differences[at].clone());
+        judged(
+            &[LISTED_BEHIND_BYTES],
+            links,
+            objects_and_detection.to_vec(),
+        )
+    };
+    let links: &[Link] = &[
+        (&[7], member),
+        (&[7, 8], Extractor::ZipMemberRecord),
+        (&[7, 8, 9], Extractor::Zip),
+    ];
+
+    assert_eq!(judged_as_far_as(&links[..1], 3), []);
+    assert_eq!(judged_as_far_as(&links[..2], 4), []);
+    assert_eq!(judged_as_far_as(links, 5), []);
+}
+
+#[test]
+fn a_detection_behind_bytes_fails_while_no_extractor_found_its_member_listed_there() {
+    let differences = [0, 1, 4]
+        .map(|at| a_listed_member_with_what_it_holds()[at].clone())
+        .to_vec();
+
+    for extractor in [Extractor::Zip, Extractor::ZipMemberRecord] {
+        assert_eq!(
+            judged(
+                &[LISTED_BEHIND_BYTES],
+                &[(&[7], extractor), (&[7, 8], Extractor::ZipMemberRecord)],
+                differences.clone(),
+            ),
+            [failing(
+                detected_at(&[7, 8]),
+                AdditionFailure::AdmittedCauseNotVerified {
+                    debar_path: ObjectPath(vec![sha(7)]),
+                    extractors: BTreeSet::from([extractor]),
+                }
+            )]
+        );
+    }
+}
+
+#[test]
+fn a_member_listed_behind_bytes_is_admitted_only_by_the_job_that_asks_for_it() {
+    let member = only_in_debar_at(&[7], "CL_TYPE_ZIP", OTHER_BYTES_TYPE);
+    let links: &[Link] = &[(&[7], Extractor::ZipMembersListedBehindBytes)];
+
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions.jsonl")],
+            links,
+            vec![member.clone()],
+        ),
+        [failing(member, AdditionFailure::NotListed)]
+    );
+    for (invented, container) in [
+        ("CL_TYPE_HTML", OTHER_BYTES_TYPE),
+        ("CL_TYPE_ZIP", "CL_TYPE_ZIP"),
+    ] {
+        let invented = only_in_debar_at(&[7], invented, container);
+        assert_eq!(
+            judged(&[LISTED_BEHIND_BYTES], links, vec![invented.clone()]),
+            [failing(invented, AdditionFailure::NotListed)]
+        );
+    }
+}
+
 #[test]
 fn a_rule_that_admits_nothing_in_a_run_is_reported_and_one_that_admits_an_object_is_not() {
     let judgement = judge(

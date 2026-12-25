@@ -2701,3 +2701,86 @@ fn every_extractor_is_read_where_the_image_writes_what_it_finds() {
         assert!(written.contains(extractor.name()), "{extractor:?}");
     }
 }
+
+const FILE_ENDING_IN_AN_ARCHIVE: &[u8] = b"JM\x01\x00 an archive whose directory alone gives sizes";
+const LISTED_MEMBER: &[u8] = b"PK\x03\x04 a header without sizes and its data";
+const WHAT_THE_MEMBER_HOLDS: &[u8] = b"what the listed member holds";
+
+fn a_reference_that_detects_what_a_listed_member_holds_alone(whole: Seen) -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .scanning(FILE_ENDING_IN_AN_ARCHIVE, whole)
+        .scanning(
+            LISTED_MEMBER,
+            sees(Verdict::NothingFound, &[(LISTED_MEMBER, None, &[])]),
+        )
+        .scanning(
+            WHAT_THE_MEMBER_HOLDS,
+            sees(
+                Verdict::StrongIndicator,
+                &[(WHAT_THE_MEMBER_HOLDS, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(
+            Extractor::ZipMembersListedBehindBytes,
+            FILE_ENDING_IN_AN_ARCHIVE,
+            &[LISTED_MEMBER],
+        )
+        .extracting_with(
+            Extractor::ZipMemberRecord,
+            LISTED_MEMBER,
+            &[WHAT_THE_MEMBER_HOLDS],
+        )
+}
+
+#[test]
+fn what_a_member_listed_behind_bytes_holds_is_proved_link_by_link_and_by_a_scan_alone() {
+    let scratch = Scratch::new("listed-behind-bytes");
+    let request = scratch.request(
+        FILE_ENDING_IN_AN_ARCHIVE,
+        &[LISTED_MEMBER, WHAT_THE_MEMBER_HOLDS],
+        "Html.Big",
+    );
+    let reference = a_reference_that_detects_what_a_listed_member_holds_alone(sees(
+        Verdict::NothingFound,
+        &[(FILE_ENDING_IN_AN_ARCHIVE, None, &[])],
+    ));
+
+    assert_eq!(
+        proof_of(&scratch, &request, &reference),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(WHAT_THE_MEMBER_HOLDS),
+            scanned_in: content_of(WHAT_THE_MEMBER_HOLDS),
+            links: vec![
+                link(Extractor::ZipMembersListedBehindBytes, &[LISTED_MEMBER]),
+                link(
+                    Extractor::ZipMemberRecord,
+                    &[LISTED_MEMBER, WHAT_THE_MEMBER_HOLDS]
+                ),
+            ],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+#[test]
+fn what_a_listed_member_holds_is_never_left_out_when_the_reference_reaches_it_elsewhere() {
+    let scratch = Scratch::new("listed-behind-bytes-reached-elsewhere");
+    let request = scratch.request(
+        FILE_ENDING_IN_AN_ARCHIVE,
+        &[LISTED_MEMBER, WHAT_THE_MEMBER_HOLDS],
+        "Html.Big",
+    );
+    let reference = a_reference_that_detects_what_a_listed_member_holds_alone(sees(
+        Verdict::StrongIndicator,
+        &[
+            (FILE_ENDING_IN_AN_ARCHIVE, None, &[]),
+            (NESTED, Some(0), &[]),
+            (WHAT_THE_MEMBER_HOLDS, Some(1), &["Html.Big"]),
+        ],
+    ));
+
+    assert!(matches!(
+        proof_of(&scratch, &request, &reference),
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
+    ));
+}
