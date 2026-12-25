@@ -771,6 +771,8 @@ while [ $# -ge 2 ]; do
     extract_pdf_attachments "$object" "$directory"
     extract_parts_with mail-parts "$object" "$directory"
     extract_parts_with ole2-parts "$object" "$directory"
+    extract_parts_with help-file-parts "$object" "$directory"
+    extract_parts_with szdd-content "$object" "$directory"
     extract_parts_with zip-content-before-damage "$object" "$directory"
     extract_parts_with lha-parts "$object" "$directory"
     extract_parts_with tnef-content "$object" "$directory"

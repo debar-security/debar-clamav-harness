@@ -1985,8 +1985,13 @@ fn a_detection_in_an_ole2_part_fails_while_the_ole2_extractor_did_not_find_the_p
 }
 
 const TNEF_TYPE: &str = "CL_TYPE_TNEF";
-const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor); 1] =
-    [(TNEF_TYPE, "tnef-content", Extractor::TnefContent)];
+const HELP_FILE_TYPE: &str = "CL_TYPE_MSCHM";
+const SZDD_TYPE: &str = "CL_TYPE_MSSZDD";
+const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor); 3] = [
+    (TNEF_TYPE, "tnef-content", Extractor::TnefContent),
+    (HELP_FILE_TYPE, "help-file-part", Extractor::HelpFileParts),
+    (SZDD_TYPE, "szdd-content", Extractor::SzddContent),
+];
 
 fn admission_of(container_type: &str, verified_cause: &str) -> String {
     format!(
@@ -2004,7 +2009,7 @@ fn an_archive_only_debar_reads_and_its_member(container_type: &str) -> Vec<Diffe
 }
 
 #[test]
-fn what_only_debar_reads_of_a_tnef_file_passes_with_what_it_holds_by_its_own_proof() {
+fn what_only_debar_reads_of_a_file_passes_with_what_it_holds_by_its_own_proof() {
     for (container_type, cause, extractor) in CONTENT_ONLY_DEBAR_READS {
         let admission = admission_of(container_type, cause);
         let committed = include_str!("../../debar-additions.jsonl");
@@ -2031,7 +2036,7 @@ fn what_only_debar_reads_of_a_tnef_file_passes_with_what_it_holds_by_its_own_pro
 }
 
 #[test]
-fn a_detection_in_a_tnef_file_fails_while_the_extractor_of_its_kind_did_not_find_it() {
+fn a_detection_in_what_only_debar_reads_fails_while_the_extractor_of_its_kind_did_not_find_it() {
     for (container_type, cause, its_own) in CONTENT_ONLY_DEBAR_READS {
         let differences = an_archive_only_debar_reads_and_its_member(container_type);
         for other in Extractor::ALL {
@@ -2059,7 +2064,7 @@ fn a_detection_in_a_tnef_file_fails_while_the_extractor_of_its_kind_did_not_find
 }
 
 #[test]
-fn a_part_of_a_tnef_file_is_admitted_in_no_container_of_another_type() {
+fn what_only_debar_reads_of_a_file_is_admitted_in_no_container_of_another_type() {
     for (container_type, cause, extractor) in CONTENT_ONLY_DEBAR_READS {
         let elsewhere = an_archive_only_debar_reads_and_its_member("CL_TYPE_MSCAB");
 

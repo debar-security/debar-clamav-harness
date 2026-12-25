@@ -445,3 +445,49 @@ fn every_tnef_fixture_is_held_to_what_debar_must_report_and_must_not_claim() {
     assert_eq!(files.refused_inputs().len(), 41);
     assert!(files.required_inputs().is_empty());
 }
+
+#[test]
+fn every_help_file_and_szdd_fixture_is_held_to_what_debar_must_report_and_must_not_claim() {
+    let read = |lines: &str| Expectations::read(lines.as_bytes()).unwrap();
+    for (required, refused, refused_in_a_normal_scan, holding_extra_content, holding_none) in [
+        (
+            include_str!("../../debar-expected-help-file-parts.jsonl"),
+            include_str!("../../debar-refused-help-file-parts.jsonl"),
+            include_str!("../../debar-refused-help-file-parts-in-a-normal-scan.jsonl"),
+            16,
+            3,
+        ),
+        (
+            include_str!("../../debar-expected-szdd-content.jsonl"),
+            include_str!("../../debar-refused-szdd-content.jsonl"),
+            include_str!("../../debar-refused-szdd-content-in-a-normal-scan.jsonl"),
+            8,
+            3,
+        ),
+    ] {
+        let (required, refused) = (read(required), read(refused));
+        let refused_in_a_normal_scan = read(refused_in_a_normal_scan);
+
+        assert!(required.refused_inputs().is_empty());
+        assert_eq!(required.required_inputs().len(), holding_extra_content);
+        assert_eq!(
+            required.required_inputs(),
+            refused_in_a_normal_scan.refused_inputs()
+        );
+        assert_eq!(refused.refused_inputs().len(), holding_none);
+        assert!(
+            refused
+                .refused_inputs()
+                .is_disjoint(&required.required_inputs())
+        );
+    }
+    for (refused, fixtures) in [
+        (include_str!("../../debar-refused-help-files.jsonl"), 28),
+        (include_str!("../../debar-refused-szdd.jsonl"), 19),
+    ] {
+        let refused = read(refused);
+
+        assert_eq!(refused.refused_inputs().len(), fixtures);
+        assert!(refused.required_inputs().is_empty());
+    }
+}

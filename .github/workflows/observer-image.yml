@@ -857,6 +857,54 @@ jobs:
           test ! -e "$RUNNER_TEMP/ole2-extracted/text/ole2-parts.stopped"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Credit only what the extractors of help files and SZDD files are sure of, with the image's own Python and 7-Zip
+        run: |
+          for extractor in help-file-parts szdd-content; do
+            docker run --rm --network none \
+              --volume "$PWD/observer/test-independent-$extractor:/test-independent-$extractor:ro" \
+              --volume "$PWD/fixtures:/fixtures:ro" \
+              --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+              -I "/test-independent-$extractor" "/usr/local/bin/independent-$extractor" /fixtures
+          done
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Find what a help file and an SZDD file hold, never in a file that is neither or in one cut short
+        run: |
+          mkdir -p "$RUNNER_TEMP/packed-input" "$RUNNER_TEMP/packed-extracted"
+          chmod 777 "$RUNNER_TEMP/packed-extracted"
+          fixtures/build-help-file-parts "$RUNNER_TEMP/packed-input"
+          fixtures/build-szdd-content "$RUNNER_TEMP/packed-input"
+          head --bytes 5000 "$RUNNER_TEMP/packed-input/help-parts-compressed-stretch.chm" > "$RUNNER_TEMP/packed-input/cut-short.chm"
+          head --bytes 500 "$RUNNER_TEMP/packed-input/szdd-content-keeps-a-letter.ex_" > "$RUNNER_TEMP/packed-input/cut-short.ex_"
+          set --
+          for name in $(ls "$RUNNER_TEMP/packed-input"); do set -- "$@" "/input/$name" "/extracted/$name"; done
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/packed-input:/input:ro" \
+            --volume "$RUNNER_TEMP/packed-extracted:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
+          found() {
+            find "$RUNNER_TEMP/packed-extracted/$1/$2" -type f -exec sha256sum {} + | cut -d ' ' -f 1
+          }
+          for kind in help-file-parts szdd-content; do
+            jq --raw-output 'select(.debar_path | length == 1) | [.input, .debar_path[0]] | @tsv' "debar-expected-$kind.jsonl" | while read -r input content; do
+              name="$(cd "$RUNNER_TEMP/packed-input" && sha256sum -- * | awk -v input="$input" '$1 == input { print $2 }')"
+              case "$name" in
+                szdd-content-early-method-*) test ! -e "$RUNNER_TEMP/packed-extracted/$name/$kind.opened" ;;
+                help-parts-misleading-table-*) grep --quiet damaged-compression "$RUNNER_TEMP/packed-extracted/$name/$kind.failed" ;;
+                *) found "$name" "$kind" | grep --quiet "^$content$" ;;
+              esac
+            done
+          done
+          for cut in cut-short.chm/help-file-parts cut-short.ex_/szdd-content; do
+            test -f "$RUNNER_TEMP/packed-extracted/$cut.opened"
+            test -s "$RUNNER_TEMP/packed-extracted/$cut.failed"
+            test -z "$(find "$RUNNER_TEMP/packed-extracted/$cut" -type f)"
+          done
+          for neither in help-parts-none-in-a-word.txt/help-file-parts szdd-content-none-in-a-word.txt/szdd-content; do
+            test -f "$RUNNER_TEMP/packed-extracted/${neither%/*}/extraction.finished"
+            test ! -e "$RUNNER_TEMP/packed-extracted/$neither.opened"
+            test ! -e "$RUNNER_TEMP/packed-extracted/$neither.stopped"
+          done
       - name: Credit only what a damaged ZIP member surely held, with the image's own Python and zlib
         run: |
           docker run --rm --network none \
