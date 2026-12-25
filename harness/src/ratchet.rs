@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 
 use crate::difference::{DetectionClass, Difference, DifferenceKind, ObjectPath};
 use crate::proof::{
-    AddedDetection, Confirmation, ExtractedLink, Extractor, Proof, Proofs, Unconfirmed,
+    AddedDetection, Confirmation, ExtractedLink, Extractor, FoundObject, Proof, Proofs, Unconfirmed,
 };
 
 const INPUT_FIELD: &str = "input";
@@ -211,9 +211,12 @@ fn judge_additions(
             _ => verdicts.push(difference),
         }
     }
-    let objects = additions.admitted_kinds.sort(inputs_compared, objects);
+    let objects = additions
+        .admitted_kinds
+        .sort(inputs_compared, objects, proofs);
     let admitted = admitted_with_what_their_parts_hold(
         &additions.admitted_kinds,
+        proofs,
         &objects.covered,
         &objects.uncovered,
     );
@@ -267,10 +270,10 @@ fn judge_additions(
         .rules
         .iter()
         .filter(|rule| {
-            !judgement
-                .passing
-                .iter()
-                .any(|passing| rule.covers(&passing.difference))
+            !judgement.passing.iter().any(|passing| {
+                rule.covers(&passing.difference)
+                    && rule.admission.admits(&passing.difference, proofs)
+            })
         })
         .cloned()
         .collect();
@@ -307,6 +310,7 @@ impl AdmittedObject {
 
 fn admitted_with_what_their_parts_hold(
     kinds: &AdmittedKinds,
+    proofs: &Proofs,
     covered: &[(Difference, Admission)],
     uncovered: &[Difference],
 ) -> Vec<AdmittedObject> {
@@ -314,7 +318,11 @@ fn admitted_with_what_their_parts_hold(
         .iter()
         .flat_map(|(difference, admission)| {
             std::iter::once(admission)
-                .chain(kinds.rules_covering(difference))
+                .chain(
+                    kinds
+                        .rules_covering(difference)
+                        .filter(|admission| admission.admits(difference, proofs)),
+                )
                 .filter_map(|admission| AdmittedObject::by(difference, admission))
         })
         .collect();
@@ -599,6 +607,14 @@ impl Additions {
     }
 
     #[must_use]
+    pub fn admit_only_what_an_extractor_finds(&self) -> bool {
+        self.admitted_kinds
+            .rules
+            .iter()
+            .any(|rule| rule.admission.verified_cause == AdmittedCause::MailPart)
+    }
+
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.admitted_kinds.is_empty() && self.decided_detections.is_empty()
     }
@@ -614,23 +630,84 @@ fn admitted_cause(
             "an admitted kind names the cause its extractor verifies on each link, as verified_cause, not an extractor",
         ));
     }
-    if !matches!(fields.get(CONTAINER_TYPE_FIELD), Some(Value::String(_))) {
-        return Err(malformed(
-            line,
-            "an admitted kind names the type of the container its objects lie in, as container_type",
-        ));
-    }
-    match fields.remove(VERIFIED_CAUSE_FIELD) {
+    let names_the_container = match fields.get(CONTAINER_TYPE_FIELD) {
+        None => false,
+        Some(Value::String(_)) => true,
+        Some(_) => {
+            return Err(malformed(
+                line,
+                "the type of the container an admitted kind's objects lie in, container_type, is text",
+            ));
+        }
+    };
+    let cause = match fields.remove(VERIFIED_CAUSE_FIELD) {
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
                 "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, object-behind-an-end, tnef-content, zip-member-listed-behind-bytes, compressed-streams, binhex-content, symbian-content, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
             )
-        }),
-        _ => Err(malformed(
+        })?,
+        _ => {
+            return Err(malformed(
+                line,
+                "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, object-behind-an-end, tnef-content, zip-member-listed-behind-bytes, compressed-streams, binhex-content, symbian-content, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
+            ));
+        }
+    };
+    if cause == AdmittedCause::MailPart && names_the_container {
+        return Err(malformed(
             line,
-            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, object-behind-an-end, tnef-content, zip-member-listed-behind-bytes, compressed-streams, binhex-content, symbian-content, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
-        )),
+            "a mail part is admitted in a container of any type, and only when the mail reader finds it there, so its line names no container_type",
+        ));
+    }
+    if cause != AdmittedCause::MailPart && !names_the_container {
+        return Err(malformed(
+            line,
+            "an admitted kind other than mail-part names the type of the container its objects lie in, as container_type",
+        ));
+    }
+    Ok(cause)
+}
+
+impl Admission {
+    fn admits(&self, difference: &Difference, proofs: &Proofs) -> bool {
+        match (self.verified_cause, &difference.kind) {
+            (AdmittedCause::MailPart, DifferenceKind::ObjectOnlyInDebar { debar_path, .. }) => {
+                proofs.finds(&FoundObject {
+                    input: difference.input,
+                    debar_path: debar_path.clone(),
+                    extractor: Extractor::MailParts,
+                })
+            }
+            (AdmittedCause::MailPart, _) => false,
+            (
+                AdmittedCause::Zip64Entry
+                | AdmittedCause::PdfAttachment
+                | AdmittedCause::Ole2Part
+                | AdmittedCause::UpxLzmaImage
+                | AdmittedCause::RarExtraContent
+                | AdmittedCause::RarEndingAnUnsearchedObject
+                | AdmittedCause::HelpFilePart
+                | AdmittedCause::SzddContent
+                | AdmittedCause::OneNoteContent
+                | AdmittedCause::DiskImageFile
+                | AdmittedCause::ZipContentBeforeDamage
+                | AdmittedCause::ArjPart
+                | AdmittedCause::LhaPart
+                | AdmittedCause::XmlOrXarPart
+                | AdmittedCause::TnefContent
+                | AdmittedCause::ZipMemberListedBehindBytes
+                | AdmittedCause::EggPart
+                | AdmittedCause::AlzPart
+                | AdmittedCause::CompressedStreams
+                | AdmittedCause::PdfStream
+                | AdmittedCause::InstallShieldContent
+                | AdmittedCause::BinHexContent
+                | AdmittedCause::SymbianContent
+                | AdmittedCause::ObjectBehindAnEnd,
+                _,
+            ) => true,
+        }
     }
 }
 
@@ -1034,10 +1111,14 @@ impl AdmittedKinds {
         &self,
         inputs_compared: &BTreeSet<Sha256>,
         differences: Vec<Difference>,
+        proofs: &Proofs,
     ) -> Sorted<Admission> {
         let mut sorted = self.pinned.sort(inputs_compared, differences);
         for difference in std::mem::take(&mut sorted.uncovered) {
-            let admission = self.rules_covering(&difference).next().cloned();
+            let admission = self
+                .rules_covering(&difference)
+                .find(|admission| admission.admits(&difference, proofs))
+                .cloned();
             match admission {
                 Some(admission) => sorted.covered.push((difference, admission)),
                 None => sorted.uncovered.push(difference),

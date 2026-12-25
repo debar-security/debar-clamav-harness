@@ -14,8 +14,9 @@ use harness::difference::{Difference, DifferenceKind, ObjectPath};
 use harness::inputs::Inputs;
 use harness::observer::ObserverError;
 use harness::proof::{
-    AddedDetection, Confirmation, ExtractedLink, Extractor, Proof, ProofError, ProofReference,
-    ProofRequest, Proofs, ProvableIn, ReachedElsewhere, Unconfirmed, proof_requests, prove,
+    AddedDetection, Confirmation, ExtractedLink, Extractor, FoundObject, ObjectRequest, Proof,
+    ProofError, ProofReference, ProofRequest, Proofs, ProvableIn, ReachedElsewhere, Unconfirmed,
+    find_objects, proof_requests, prove,
 };
 use harness::ratchet::{Additions, KnownDifferences, judge};
 use harness::run::ComparedInput;
@@ -2771,6 +2772,103 @@ fn a_detection_a_scan_alone_does_not_make_reading_the_object_again_is_refused() 
         );
         assert_eq!(matches!(proof, Proof::Confirmed(_)), is_proved, "{proof:?}");
     }
+}
+
+fn parts_found_in(name: &str, message: &[u8], parts: &[&'static [u8]]) -> Vec<ObjectPath> {
+    let scratch = Scratch::new(name);
+    let exported = scratch.request(message, parts, "Html.Big");
+    let requests: Vec<ObjectRequest> = parts
+        .iter()
+        .map(|part| ObjectRequest {
+            input: content_of(message),
+            debar_path: ObjectPath(vec![content_of(part)]),
+            input_file: exported.input_file.clone(),
+            exported_objects: exported.exported_objects.clone(),
+        })
+        .collect();
+    let reference =
+        ReferenceStandIn::default().extracting_with(Extractor::MailParts, message, parts);
+    find_objects(&requests, &scratch.0.join("found"), &reference)
+        .unwrap()
+        .into_iter()
+        .map(|object| object.debar_path)
+        .collect()
+}
+
+#[test]
+fn a_text_as_it_is_written_is_never_a_part_of_a_message_at_any_depth() {
+    const TEXT: &[u8] = b"words of a text\n";
+    let attached = "Accept: a\nContent-Type: message/rfc822\n\n";
+    for depth in 0..4 {
+        let message = [
+            attached.repeat(depth).as_bytes(),
+            b"Accept: a\nContent-Type: the type\n\n",
+            TEXT,
+        ]
+        .concat();
+        assert_eq!(
+            parts_found_in("text-as-written", &message, &[TEXT, MAIL_PART]),
+            [ObjectPath(vec![content_of(MAIL_PART)])],
+            "{depth}"
+        );
+    }
+}
+
+#[test]
+fn a_boundary_that_is_empty_or_only_dashes_shows_no_part_at_any_depth() {
+    for boundary in ["\"\"", "-", "\"--\""] {
+        for ahead in ["", "Accept: a\nContent-Type: message/rfc822\n\n"] {
+            let message = format!(
+                "{ahead}Accept: a\nContent-Type: multipart/x; boundary={boundary}\n\n--\n\nwords\n----\n\n"
+            );
+            assert_eq!(
+                parts_found_in("boundary-of-dashes", message.as_bytes(), &[MAIL_PART]),
+                [],
+                "{message}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_object_is_found_only_by_the_extractor_that_took_those_bytes_out_of_its_own_container() {
+    let scratch = Scratch::new("objects-found");
+    let exported = scratch.request(MAIL_MESSAGE, &[MAIL_PART, CARVED], "Html.Big");
+    scratch.export(MAIL_PART);
+    let request = |path: &[&[u8]]| ObjectRequest {
+        input: content_of(MAIL_MESSAGE),
+        debar_path: ObjectPath(path.iter().map(|content| content_of(content)).collect()),
+        input_file: exported.input_file.clone(),
+        exported_objects: exported.exported_objects.clone(),
+    };
+    let reference = ReferenceStandIn::default()
+        .extracting_with(Extractor::MailParts, MAIL_MESSAGE, &[MAIL_PART])
+        .extracting_with(Extractor::Zip, MAIL_PART, &[CARVED]);
+
+    let found = find_objects(
+        &[
+            request(&[MAIL_PART]),
+            request(&[CARVED]),
+            request(&[MAIL_PART, CARVED]),
+            request(&[NESTED, MAIL_PART]),
+        ],
+        &scratch.0.join("found"),
+        &reference,
+    )
+    .unwrap();
+
+    let expected = |path: &[&[u8]], extractor| FoundObject {
+        input: content_of(MAIL_MESSAGE),
+        debar_path: request(path).debar_path,
+        extractor,
+    };
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            expected(&[MAIL_PART], Extractor::MailParts),
+            expected(&[MAIL_PART, CARVED], Extractor::Zip),
+        ])
+    );
 }
 
 const OLE2_DOCUMENT: &[u8] = b"\xd0\xcf\x11\xe0 a document with a stream the reference leaves out";
