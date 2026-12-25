@@ -59,7 +59,7 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 22] = [
         Self::Zip,
         Self::Zip64Entries,
         Self::PdfAttachments,
@@ -68,6 +68,20 @@ impl Extractor {
         Self::RarEndingAnUnsearchedObject,
         Self::MailParts,
         Self::Ole2Parts,
+        Self::HelpFileParts,
+        Self::SzddContent,
+        Self::OneNoteContent,
+        Self::DiskImageFiles,
+        Self::ZipContentBeforeDamage,
+        Self::ArjParts,
+        Self::LhaParts,
+        Self::XmlAndXarParts,
+        Self::TnefContent,
+        Self::ZipMembersListedBehindBytes,
+        Self::ZipMemberRecord,
+        Self::EggParts,
+        Self::AlzParts,
+        Self::CompressedStreams,
     ];
 
     #[must_use]
@@ -81,6 +95,20 @@ impl Extractor {
             Self::RarEndingAnUnsearchedObject => "rar-ending-an-unsearched-object",
             Self::MailParts => "mail-parts",
             Self::Ole2Parts => "ole2-parts",
+            Self::HelpFileParts => "help-file-parts",
+            Self::SzddContent => "szdd-content",
+            Self::OneNoteContent => "onenote-content",
+            Self::DiskImageFiles => "disk-image-files",
+            Self::ZipContentBeforeDamage => "zip-content-before-damage",
+            Self::ArjParts => "arj-parts",
+            Self::LhaParts => "lha-parts",
+            Self::XmlAndXarParts => "xml-and-xar-parts",
+            Self::TnefContent => "tnef-content",
+            Self::ZipMembersListedBehindBytes => "zip-members-listed-behind-bytes",
+            Self::ZipMemberRecord => "zip-member-record",
+            Self::EggParts => "egg-parts",
+            Self::AlzParts => "alz-parts",
+            Self::CompressedStreams => "compressed-streams",
         }
     }
 
@@ -91,8 +119,49 @@ impl Extractor {
             | Self::RarExtraContent
             | Self::RarEndingAnUnsearchedObject
             | Self::MailParts
-            | Self::Ole2Parts => true,
-            Self::Zip | Self::Rar => false,
+            | Self::Ole2Parts
+            | Self::HelpFileParts
+            | Self::SzddContent
+            | Self::OneNoteContent
+            | Self::DiskImageFiles
+            | Self::ZipContentBeforeDamage
+            | Self::ArjParts
+            | Self::LhaParts
+            | Self::EggParts
+            | Self::AlzParts
+            | Self::CompressedStreams
+            | Self::XmlAndXarParts
+            | Self::TnefContent
+            | Self::ZipMembersListedBehindBytes => true,
+            Self::Zip | Self::Rar | Self::ZipMemberRecord => false,
+        }
+    }
+
+    fn counts_directly_below(self, link_to_the_container: Option<&ExtractedLink>) -> bool {
+        match self {
+            Self::ZipMemberRecord => link_to_the_container
+                .is_some_and(|link| link.extractors.contains(&Self::ZipMembersListedBehindBytes)),
+            Self::Zip
+            | Self::Zip64Entries
+            | Self::PdfAttachments
+            | Self::Rar
+            | Self::RarExtraContent
+            | Self::RarEndingAnUnsearchedObject
+            | Self::MailParts
+            | Self::Ole2Parts
+            | Self::HelpFileParts
+            | Self::SzddContent
+            | Self::OneNoteContent
+            | Self::DiskImageFiles
+            | Self::ZipContentBeforeDamage
+            | Self::ArjParts
+            | Self::LhaParts
+            | Self::EggParts
+            | Self::AlzParts
+            | Self::CompressedStreams
+            | Self::XmlAndXarParts
+            | Self::TnefContent
+            | Self::ZipMembersListedBehindBytes => true,
         }
     }
 }
@@ -148,6 +217,20 @@ pub enum Extractor {
     RarEndingAnUnsearchedObject,
     MailParts,
     Ole2Parts,
+    HelpFileParts,
+    SzddContent,
+    OneNoteContent,
+    DiskImageFiles,
+    ZipContentBeforeDamage,
+    ArjParts,
+    LhaParts,
+    XmlAndXarParts,
+    TnefContent,
+    ZipMembersListedBehindBytes,
+    ZipMemberRecord,
+    EggParts,
+    AlzParts,
+    CompressedStreams,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -878,6 +961,7 @@ impl LoneProofs {
                 .iter()
                 .filter(|(_, members)| members.contains(object))
                 .map(|(extractor, _)| *extractor)
+                .filter(|extractor| extractor.counts_directly_below(links.last()))
                 .collect();
             if extractors.is_empty() {
                 let opened = self

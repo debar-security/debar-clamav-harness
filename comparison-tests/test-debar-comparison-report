@@ -43,7 +43,7 @@ class DebarComparisonReport(unittest.TestCase):
             [str(REPORT), str(self.scratch), str(self.scratch / "images"), str(self.scratch / f"{job}.image"), *options],
             env={**os.environ, "COMPILED": str(self.compiled), "HARNESS_DATABASES": str(databases), "HARNESS_MATCHING": matching,
                  "HARNESS_SCAN_OPTIONS": scan_options, "HARNESS_OBJECTS": str(self.scratch / "objects"),
-                 "HARNESS_STARTED_AT": "17", "HARNESS_INPUT": "input", "HARNESS_REPORT": str(self.scratch / f"{job}-{number}")})
+                 "HARNESS_JUDGED_AT": "17", "HARNESS_INPUT": "input", "HARNESS_REPORT": str(self.scratch / f"{job}-{number}")})
 
     def report(self, job, number=0):
         return (self.scratch / f"{job}-{number}").read_text().splitlines()

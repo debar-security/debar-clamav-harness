@@ -1,0 +1,61 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from xml_and_xar_documents import EXCEL, WORD, filler, hwpml, office_document, xar_of_members, xdp
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def detected(what, length=900):
+    return filler(length, what) + f"harness-marker-{what}".encode() + b"\n" + filler(200, f"after {what}")
+
+
+for name, flavour in ("word", WORD), ("excel", EXCEL):
+    write(
+        f"xml-and-xar-{name}.xml",
+        office_document(
+            flavour,
+            plain=[detected(f"{name}-binary-data")],
+            in_cdata=[detected(f"{name}-binary-data-in-cdata")],
+            drawings=[detected(f"{name}-drawing")],
+        ),
+    )
+write("xml-and-xar-hwpml.hml", hwpml(detected("hwpml-binary-data")))
+write(
+    "xml-and-xar-package.xdp",
+    xdp(
+        [b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n% " + detected("xdp-chunk") + b"%%EOF\n"],
+        [detected("xdp-picture")],
+    ),
+)
+members, _ = xar_of_members(
+    [
+        (detected("xar-stored"), None),
+        (detected("xar-gzip"), "gzip"),
+        (detected("xar-lzma"), "lzma"),
+        (detected("xar-bzip2"), "bzip2"),
+    ]
+)
+write("xml-and-xar-members.xar", members)
+stopping, _ = xar_of_members(
+    [(detected("xar-before-the-incomplete-element"), "gzip")],
+    incomplete_before=[(detected("xar-after-the-incomplete-element"), "gzip")],
+)
+write("xml-and-xar-incomplete-element.xar", stopping)
+left_over, _ = xar_of_members(
+    [(detected("xar-listed"), "gzip")], unlisted=__import__("zlib").compress(detected("xar-unlisted"))
+)
+write("xml-and-xar-unlisted-file.xar", left_over)
+PYTHON

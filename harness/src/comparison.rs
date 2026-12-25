@@ -246,6 +246,7 @@ impl Bound {
             | Limit::SignatureTrustMemory
             | Limit::SpillSpace
             | Limit::ProgramWork
+            | Limit::ProgramTime
             | Limit::ProgramState
             | Limit::ProgramBuffers
             | Limit::HeldTypeFinds

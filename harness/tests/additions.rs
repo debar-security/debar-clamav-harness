@@ -2059,6 +2059,135 @@ fn a_detection_in_an_ole2_part_fails_while_the_ole2_extractor_did_not_find_the_p
     );
 }
 
+const TNEF_TYPE: &str = "CL_TYPE_TNEF";
+const HELP_FILE_TYPE: &str = "CL_TYPE_MSCHM";
+const SZDD_TYPE: &str = "CL_TYPE_MSSZDD";
+const ONENOTE_TYPE: &str = "CL_TYPE_ONENOTE";
+const BZIP2_TYPE: &str = "CL_TYPE_BZ";
+const XZ_TYPE: &str = "CL_TYPE_XZ";
+const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor, &str); 6] = [
+    (
+        TNEF_TYPE,
+        "tnef-content",
+        Extractor::TnefContent,
+        include_str!("../../debar-additions.jsonl"),
+    ),
+    (
+        HELP_FILE_TYPE,
+        "help-file-part",
+        Extractor::HelpFileParts,
+        include_str!("../../debar-additions.jsonl"),
+    ),
+    (
+        SZDD_TYPE,
+        "szdd-content",
+        Extractor::SzddContent,
+        include_str!("../../debar-additions.jsonl"),
+    ),
+    (
+        ONENOTE_TYPE,
+        "onenote-content",
+        Extractor::OneNoteContent,
+        include_str!("../../debar-additions.jsonl"),
+    ),
+    (
+        BZIP2_TYPE,
+        "compressed-streams",
+        Extractor::CompressedStreams,
+        include_str!("../../debar-additions-compressed-streams.jsonl"),
+    ),
+    (
+        XZ_TYPE,
+        "compressed-streams",
+        Extractor::CompressedStreams,
+        include_str!("../../debar-additions-compressed-streams.jsonl"),
+    ),
+];
+
+fn admission_of(container_type: &str, verified_cause: &str) -> String {
+    format!(
+        r#"{{"kind":"object_only_in_debar","container_type":"{container_type}","cause":"The reference leaves some of what the file holds unscanned","verified_cause":"{verified_cause}"}}"#
+    )
+}
+
+fn an_archive_only_debar_reads_and_its_member(container_type: &str) -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_ZIP", container_type),
+        only_in_debar_at(&[7, 8], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+        detected_at(&[7]),
+        detected_at(&[7, 8]),
+    ]
+}
+
+#[test]
+fn what_only_debar_reads_of_a_file_passes_with_what_it_holds_by_its_own_proof() {
+    for (container_type, cause, extractor, committed) in CONTENT_ONLY_DEBAR_READS {
+        let admission = admission_of(container_type, cause);
+        for rules in [admission.as_str(), committed] {
+            for [admitted, detected] in [[1, 2], [1, 3]] {
+                let differences = an_archive_only_debar_reads_and_its_member(container_type);
+                let links: &[Link] = &[(&[7], extractor), (&[7, 8], Extractor::Zip)];
+                let proved = links.get(..detected - 1).unwrap();
+
+                assert_eq!(
+                    judged(
+                        &[rules],
+                        proved,
+                        [0, admitted, detected]
+                            .map(|at| differences[at].clone())
+                            .to_vec(),
+                    ),
+                    [],
+                    "{cause}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_detection_in_what_only_debar_reads_fails_while_the_extractor_of_its_kind_did_not_find_it() {
+    for (container_type, cause, its_own, _) in CONTENT_ONLY_DEBAR_READS {
+        let differences = an_archive_only_debar_reads_and_its_member(container_type);
+        for other in Extractor::ALL {
+            if other == its_own {
+                continue;
+            }
+
+            assert_eq!(
+                judged(
+                    &[&admission_of(container_type, cause)],
+                    &[(&[7], other)],
+                    differences[..3].to_vec(),
+                ),
+                [failing(
+                    detected_at(&[7]),
+                    AdditionFailure::AdmittedCauseNotVerified {
+                        debar_path: ObjectPath(vec![sha(7)]),
+                        extractors: BTreeSet::from([other]),
+                    }
+                )],
+                "{cause} {other:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn what_only_debar_reads_of_a_file_is_admitted_in_no_container_of_another_type() {
+    for (container_type, cause, extractor, _) in CONTENT_ONLY_DEBAR_READS {
+        let elsewhere = an_archive_only_debar_reads_and_its_member("CL_TYPE_MSCAB");
+
+        let failures = judged(
+            &[&admission_of(container_type, cause)],
+            &[(&[7], extractor), (&[7, 8], Extractor::Zip)],
+            elsewhere,
+        );
+
+        assert_eq!(failures.len(), 4, "{cause}");
+    }
+}
+
 #[test]
 fn an_ole2_document_attached_to_a_mail_message_is_admitted_as_both_kinds_say() {
     let differences = || {
@@ -2140,6 +2269,250 @@ fn the_committed_additions_admit_the_parts_of_an_ole2_document_and_what_they_hol
     );
 }
 
+const ZIP_TYPE: &str = "CL_TYPE_ZIP";
+
+fn damaged_member_admission() -> &'static str {
+    r#"{"kind":"object_only_in_debar","container_type":"CL_TYPE_ZIP","cause":"The reference drops what a ZIP member decodes to when its data is damaged","verified_cause":"zip-content-before-damage"}"#
+}
+
+fn a_damaged_member_holding_an_archive_and_its_member() -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_ZIP", ZIP_TYPE),
+        only_in_debar_at(&[7, 8], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+        detected_at(&[7]),
+        detected_at(&[7, 8]),
+    ]
+}
+
+#[test]
+fn what_a_damaged_zip_member_held_admits_what_lies_in_it_and_each_detection_passes_by_its_own_proof()
+ {
+    let member_alone = &a_damaged_member_holding_an_archive_and_its_member()[..3];
+    assert_eq!(
+        judged(
+            &[damaged_member_admission()],
+            &[(&[7], Extractor::ZipContentBeforeDamage)],
+            member_alone.to_vec(),
+        ),
+        []
+    );
+
+    let its_member = [0, 1, 3]
+        .map(|at| a_damaged_member_holding_an_archive_and_its_member()[at].clone())
+        .to_vec();
+    assert_eq!(
+        judged(
+            &[damaged_member_admission()],
+            &[
+                (&[7], Extractor::ZipContentBeforeDamage),
+                (&[7, 8], Extractor::Zip)
+            ],
+            its_member,
+        ),
+        []
+    );
+}
+
+#[test]
+fn a_detection_in_a_damaged_zip_member_fails_while_only_7_zip_found_what_it_held() {
+    let member_only = [0, 1, 3]
+        .map(|at| a_damaged_member_holding_an_archive_and_its_member()[at].clone())
+        .to_vec();
+
+    assert_eq!(
+        judged(
+            &[damaged_member_admission()],
+            &[(&[7], Extractor::Zip), (&[7, 8], Extractor::Zip)],
+            member_only,
+        ),
+        [failing(
+            detected_at(&[7, 8]),
+            AdditionFailure::AdmittedCauseNotVerified {
+                debar_path: ObjectPath(vec![sha(7)]),
+                extractors: BTreeSet::from([Extractor::Zip]),
+            }
+        )]
+    );
+}
+
+#[test]
+fn a_zip_attached_to_a_mail_message_is_admitted_as_both_kinds_say() {
+    let differences = || {
+        vec![
+            only_in_debar_at(&[7], ZIP_TYPE, MAIL_TYPE),
+            only_in_debar_at(&[7, 8], "CL_TYPE_ZIP", ZIP_TYPE),
+            only_in_debar_at(&[7, 8, 9], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+            detected_at(&[7, 8, 9]),
+        ]
+    };
+    let links: &[Link] = &[
+        (&[7], Extractor::MailParts),
+        (&[7, 8], Extractor::ZipContentBeforeDamage),
+        (&[7, 8, 9], Extractor::Zip),
+    ];
+
+    for rules in [
+        [mail_part_admission(), damaged_member_admission()],
+        [damaged_member_admission(), mail_part_admission()],
+    ] {
+        assert_eq!(judged(&rules, links, differences()), [], "{rules:?}");
+    }
+}
+
+#[test]
+fn the_committed_additions_admit_what_a_damaged_zip_member_held_and_what_lies_in_it() {
+    let member_only = [0, 1, 3]
+        .map(|at| a_damaged_member_holding_an_archive_and_its_member()[at].clone())
+        .to_vec();
+
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions-zip-damage.jsonl")],
+            &[
+                (&[7], Extractor::ZipContentBeforeDamage),
+                (&[7, 8], Extractor::Zip)
+            ],
+            member_only,
+        ),
+        []
+    );
+}
+
+#[test]
+fn an_object_only_debar_reached_in_a_zip_archive_fails_every_job_but_the_one_over_damaged_members()
+{
+    let invented = only_in_debar_at(&[7], "CL_TYPE_BINARY_DATA", ZIP_TYPE);
+
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions.jsonl")],
+            &[(&[7], Extractor::Zip)],
+            vec![invented.clone()],
+        ),
+        [failing(invented.clone(), AdditionFailure::NotListed)]
+    );
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions-zip-damage.jsonl")],
+            &[(&[7], Extractor::Zip)],
+            vec![invented],
+        ),
+        []
+    );
+}
+
+const LISTED_BEHIND_BYTES: &str = include_str!("../../debar-additions-zip-behind-bytes.jsonl");
+const OTHER_BYTES_TYPE: &str = "CL_TYPE_BINARY_DATA";
+
+fn a_listed_member_with_what_it_holds() -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_ZIP", OTHER_BYTES_TYPE),
+        only_in_debar_at(&[7, 8], "CL_TYPE_ZIP", "CL_TYPE_ZIP"),
+        only_in_debar_at(&[7, 8, 9], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+        detected_at(&[7]),
+        detected_at(&[7, 8]),
+        detected_at(&[7, 8, 9]),
+    ]
+}
+
+#[test]
+fn a_member_listed_behind_bytes_admits_what_it_holds_and_each_detection_passes_by_its_own_proof() {
+    let member = Extractor::ZipMembersListedBehindBytes;
+    let differences = a_listed_member_with_what_it_holds();
+    let judged_as_far_as = |links: &[Link], detection: usize| {
+        let objects_and_detection = [0, 1, 2, detection].map(|at| differences[at].clone());
+        judged(
+            &[LISTED_BEHIND_BYTES],
+            links,
+            objects_and_detection.to_vec(),
+        )
+    };
+    let links: &[Link] = &[
+        (&[7], member),
+        (&[7, 8], Extractor::ZipMemberRecord),
+        (&[7, 8, 9], Extractor::Zip),
+    ];
+
+    assert_eq!(judged_as_far_as(&links[..1], 3), []);
+    assert_eq!(judged_as_far_as(&links[..2], 4), []);
+    assert_eq!(judged_as_far_as(links, 5), []);
+}
+
+#[test]
+fn a_detection_behind_bytes_fails_while_no_extractor_found_its_member_listed_there() {
+    let differences = [0, 1, 4]
+        .map(|at| a_listed_member_with_what_it_holds()[at].clone())
+        .to_vec();
+
+    for extractor in [Extractor::Zip, Extractor::ZipMemberRecord] {
+        assert_eq!(
+            judged(
+                &[LISTED_BEHIND_BYTES],
+                &[(&[7], extractor), (&[7, 8], Extractor::ZipMemberRecord)],
+                differences.clone(),
+            ),
+            [failing(
+                detected_at(&[7, 8]),
+                AdditionFailure::AdmittedCauseNotVerified {
+                    debar_path: ObjectPath(vec![sha(7)]),
+                    extractors: BTreeSet::from([extractor]),
+                }
+            )]
+        );
+    }
+}
+
+#[test]
+fn a_member_listed_behind_bytes_is_admitted_only_by_the_job_that_asks_for_it() {
+    let member = only_in_debar_at(&[7], "CL_TYPE_ZIP", OTHER_BYTES_TYPE);
+    let links: &[Link] = &[(&[7], Extractor::ZipMembersListedBehindBytes)];
+
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions.jsonl")],
+            links,
+            vec![member.clone()],
+        ),
+        [failing(member, AdditionFailure::NotListed)]
+    );
+    for (invented, container) in [
+        ("CL_TYPE_HTML", OTHER_BYTES_TYPE),
+        ("CL_TYPE_ZIP", "CL_TYPE_ZIP"),
+    ] {
+        let invented = only_in_debar_at(&[7], invented, container);
+        assert_eq!(
+            judged(&[LISTED_BEHIND_BYTES], links, vec![invented.clone()]),
+            [failing(invented, AdditionFailure::NotListed)]
+        );
+    }
+}
+
+#[test]
+fn an_object_only_debar_reached_in_a_compressed_file_fails_every_job_but_the_one_over_later_streams()
+ {
+    for container_type in [BZIP2_TYPE, XZ_TYPE] {
+        let invented = only_in_debar_at(&[7], "CL_TYPE_BINARY_DATA", container_type);
+        let judged_by = |additions| {
+            judged(
+                &[additions],
+                &[(&[7], Extractor::CompressedStreams)],
+                vec![invented.clone()],
+            )
+        };
+
+        assert_eq!(
+            judged_by(include_str!("../../debar-additions.jsonl")),
+            [failing(invented.clone(), AdditionFailure::NotListed)]
+        );
+        assert_eq!(
+            judged_by(include_str!(
+                "../../debar-additions-compressed-streams.jsonl"
+            )),
+            []
+        );
+    }
+}
+
 #[test]
 fn a_rule_that_admits_nothing_in_a_run_is_reported_and_one_that_admits_an_object_is_not() {
     let judgement = judge(
@@ -2198,4 +2571,277 @@ fn the_additions_count_their_rules_with_the_lines_that_name_an_input() {
 
     assert_eq!(additions.len(), 1);
     assert!(!additions.is_empty());
+}
+
+const OLD_ARCHIVES: [(&str, Extractor); 4] = [
+    ("CL_TYPE_ARJ", Extractor::ArjParts),
+    ("CL_TYPE_LHA_LZH", Extractor::LhaParts),
+    ("CL_TYPE_EGG", Extractor::EggParts),
+    ("CL_TYPE_ALZ", Extractor::AlzParts),
+];
+
+fn an_archive_in_an_old_archive_and_its_member(old_archive: &str) -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_ZIP", old_archive),
+        only_in_debar_at(&[7, 8], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+        detected_at(&[7, 8]),
+    ]
+}
+
+#[test]
+fn the_committed_additions_admit_a_part_of_an_old_archive_and_what_lies_in_it() {
+    for (old_archive, extractor) in OLD_ARCHIVES {
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions-old-archives.jsonl")],
+                &[(&[7], extractor), (&[7, 8], Extractor::Zip)],
+                an_archive_in_an_old_archive_and_its_member(old_archive),
+            ),
+            [],
+            "{old_archive}"
+        );
+    }
+}
+
+#[test]
+fn a_detection_in_a_part_of_an_old_archive_fails_while_only_another_extractor_found_the_part() {
+    let another = Extractor::Ole2Parts;
+    for (old_archive, _) in OLD_ARCHIVES {
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions-old-archives.jsonl")],
+                &[(&[7], another), (&[7, 8], Extractor::Zip)],
+                an_archive_in_an_old_archive_and_its_member(old_archive),
+            ),
+            [failing(
+                detected_at(&[7, 8]),
+                AdditionFailure::AdmittedCauseNotVerified {
+                    debar_path: ObjectPath(vec![sha(7)]),
+                    extractors: BTreeSet::from([another]),
+                }
+            )],
+            "{old_archive}"
+        );
+    }
+}
+
+#[test]
+fn an_object_only_debar_reached_in_an_old_archive_fails_every_job_but_the_one_over_old_archives() {
+    for (old_archive, extractor) in OLD_ARCHIVES {
+        let invented = only_in_debar_at(&[7], "CL_TYPE_BINARY_DATA", old_archive);
+
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions.jsonl")],
+                &[(&[7], extractor)],
+                vec![invented.clone()],
+            ),
+            [failing(invented, AdditionFailure::NotListed)]
+        );
+    }
+}
+
+fn judged_with_the_zip64_cause_too(
+    links: &[Link],
+    differences: Vec<Difference>,
+) -> Vec<FailingAddition> {
+    let zip64 = format!(
+        r#"{{"kind":"object_only_in_debar","container_type":"CL_TYPE_ZIP",{ZIP64_CAUSE},"verified_cause":"zip64-entry"}}"#
+    );
+    judged(
+        &[
+            include_str!("../../debar-additions-old-archives.jsonl").trim_end(),
+            &zip64,
+        ],
+        links,
+        differences,
+    )
+}
+
+#[test]
+fn a_part_only_another_extractor_found_in_an_old_archive_whose_own_cause_is_another_fails() {
+    let another = Extractor::Zip;
+    for (old_archive, extractor) in OLD_ARCHIVES {
+        let through = |part| {
+            judged_with_the_zip64_cause_too(
+                &[(&[7], Extractor::Zip64Entries), (&[7, 8], part)],
+                vec![
+                    only_in_debar_at(&[7], old_archive, "CL_TYPE_ZIP"),
+                    only_in_debar_at(&[7, 8], "CL_TYPE_HTML", old_archive),
+                    detected_at(&[7, 8]),
+                ],
+            )
+        };
+
+        assert_eq!(through(extractor), [], "{old_archive}");
+        assert_eq!(
+            through(another),
+            [failing(
+                detected_at(&[7, 8]),
+                AdditionFailure::AdmittedCauseNotVerified {
+                    debar_path: ObjectPath(vec![sha(7), sha(8)]),
+                    extractors: BTreeSet::from([another]),
+                },
+            )],
+            "{old_archive}"
+        );
+    }
+}
+
+#[test]
+fn a_member_whose_own_container_no_extractor_found_is_not_inside_a_part_of_an_old_archive() {
+    for (old_archive, extractor) in OLD_ARCHIVES {
+        let mut differences = an_archive_in_an_old_archive_and_its_member(old_archive);
+        differences.truncate(2);
+        differences.push(only_in_debar_at(&[7, 8, 9], "CL_TYPE_HTML", "CL_TYPE_ZIP"));
+        differences.push(detected_at(&[7, 8, 9]));
+
+        assert_ne!(
+            judged_with_the_zip64_cause_too(
+                &[(&[7], extractor), (&[7, 8, 9], Extractor::Zip)],
+                differences,
+            ),
+            [],
+            "{old_archive}"
+        );
+    }
+}
+
+const ISO_9660_TYPE: &str = "CL_TYPE_ISO9660";
+const UDF_TYPE: &str = "CL_TYPE_UDF";
+
+fn an_archive_in_a_disk_image_and_its_member(image: &str) -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_ZIP", image),
+        only_in_debar_at(&[7, 8], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+        detected_at(&[7, 8]),
+    ]
+}
+
+#[test]
+fn the_committed_additions_admit_a_file_of_a_disk_image_and_what_lies_in_it() {
+    for image in [ISO_9660_TYPE, UDF_TYPE] {
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions-disk-images.jsonl")],
+                &[(&[7], Extractor::DiskImageFiles), (&[7, 8], Extractor::Zip)],
+                an_archive_in_a_disk_image_and_its_member(image),
+            ),
+            []
+        );
+    }
+}
+
+#[test]
+fn a_detection_in_a_file_of_a_disk_image_fails_while_only_another_extractor_found_the_file() {
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions-disk-images.jsonl")],
+            &[(&[7], Extractor::Zip), (&[7, 8], Extractor::Zip)],
+            an_archive_in_a_disk_image_and_its_member(ISO_9660_TYPE),
+        ),
+        [failing(
+            detected_at(&[7, 8]),
+            AdditionFailure::AdmittedCauseNotVerified {
+                debar_path: ObjectPath(vec![sha(7)]),
+                extractors: BTreeSet::from([Extractor::Zip]),
+            }
+        )]
+    );
+}
+
+#[test]
+fn an_object_only_debar_reached_in_a_disk_image_fails_every_job_but_the_one_over_disk_images() {
+    for image in [ISO_9660_TYPE, UDF_TYPE] {
+        let invented = only_in_debar_at(&[7], "CL_TYPE_BINARY_DATA", image);
+
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions.jsonl")],
+                &[(&[7], Extractor::DiskImageFiles)],
+                vec![invented.clone()],
+            ),
+            [failing(invented, AdditionFailure::NotListed)]
+        );
+    }
+}
+
+const CONTAINERS_OF_XML_AND_XAR_PARTS: [&str; 4] = [
+    "CL_TYPE_XML_WORD",
+    "CL_TYPE_XML_XL",
+    "CL_TYPE_XDP",
+    "CL_TYPE_XAR",
+];
+
+fn a_part_of_a_document_or_an_archive(container: &str) -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_TEXT_ASCII", container),
+        detected_at(&[7]),
+    ]
+}
+
+#[test]
+fn the_committed_additions_admit_a_part_of_an_xml_document_or_a_xar_archive() {
+    for container in CONTAINERS_OF_XML_AND_XAR_PARTS {
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions-xml-and-xar.jsonl")],
+                &[(&[7], Extractor::XmlAndXarParts)],
+                a_part_of_a_document_or_an_archive(container),
+            ),
+            []
+        );
+    }
+}
+
+#[test]
+fn the_committed_additions_admit_what_a_part_of_an_xml_document_or_a_xar_archive_holds() {
+    for container in CONTAINERS_OF_XML_AND_XAR_PARTS {
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions-xml-and-xar.jsonl")],
+                &[(&[7], Extractor::XmlAndXarParts), (&[7, 8], Extractor::Zip),],
+                vec![
+                    only_in_debar_at(&[7], "CL_TYPE_ZIP", container),
+                    only_in_debar_at(&[7, 8], "CL_TYPE_TEXT_ASCII", "CL_TYPE_ZIP"),
+                    detected_at(&[7, 8]),
+                ],
+            ),
+            []
+        );
+    }
+}
+
+#[test]
+fn a_detection_in_a_part_of_a_document_fails_while_only_another_extractor_found_the_part() {
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions-xml-and-xar.jsonl")],
+            &[(&[7], Extractor::Zip)],
+            a_part_of_a_document_or_an_archive("CL_TYPE_XML_WORD"),
+        ),
+        [failing(
+            detected_at(&[7]),
+            AdditionFailure::AdmittedCauseNotVerified {
+                debar_path: ObjectPath(vec![sha(7)]),
+                extractors: BTreeSet::from([Extractor::Zip]),
+            }
+        )]
+    );
+}
+
+#[test]
+fn an_object_only_debar_reached_in_a_document_or_an_archive_fails_every_other_job() {
+    for container in CONTAINERS_OF_XML_AND_XAR_PARTS {
+        let invented = only_in_debar_at(&[7], "CL_TYPE_BINARY_DATA", container);
+
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions.jsonl")],
+                &[(&[7], Extractor::XmlAndXarParts)],
+                vec![invented.clone()],
+            ),
+            [failing(invented, AdditionFailure::NotListed)]
+        );
+    }
 }

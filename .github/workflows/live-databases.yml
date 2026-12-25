@@ -102,6 +102,14 @@ jobs:
           FIXTURE_SETS=scan-core judge scan-core debar-known-differences-scan-core.jsonl
           FIXTURE_SETS=cpio judge cpio debar-known-differences-cpio.jsonl
           FIXTURE_SETS=ole2 judge ole2 debar-known-differences-ole2.jsonl
+          FIXTURE_SETS=tnef judge tnef debar-known-differences-tnef.jsonl \
+            --expectations harness/debar-refused-tnef.jsonl
+          FIXTURE_SETS=help-files judge help-files debar-known-differences-help-files.jsonl \
+            --expectations harness/debar-refused-help-files.jsonl
+          FIXTURE_SETS=szdd judge szdd debar-known-differences-szdd.jsonl \
+            --expectations harness/debar-refused-szdd.jsonl
+          FIXTURE_SETS=onenote judge onenote debar-known-differences-onenote.jsonl \
+            --expectations harness/debar-refused-onenote.jsonl
           FIXTURE_SETS=rar judge rar debar-known-differences-rar.jsonl
           FIXTURE_SETS="basic scan-core containers" judge raw-only debar-known-differences-scan-core.jsonl \
             --scan-options --raw-only
@@ -110,7 +118,7 @@ jobs:
           DEBAR_COMMAND: >-
             mkdir -p "$HARNESS_OBJECTS"
             && debar/target/release/debar comparison-report --image live/published/image --objects "$HARNESS_OBJECTS"
-            --certificate-validity-time "$HARNESS_STARTED_AT" --every-match $HARNESS_SCAN_OPTIONS
+            --certificate-validity-time "$HARNESS_JUDGED_AT" --every-match $HARNESS_SCAN_OPTIONS
             "$HARNESS_INPUT" "$HARNESS_REPORT"
       - name: Say when the databases could not be fetched, which says nothing of Debar
         if: steps.fetch.outcome == 'failure'

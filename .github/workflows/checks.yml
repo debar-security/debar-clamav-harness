@@ -2,6 +2,7 @@ name: Checks
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions: {}
@@ -78,6 +79,110 @@ jobs:
       - run: |
           "$RUNNER_TEMP/olefile/bin/python" -I observer/test-independent-ole2-parts observer/independent-ole2-parts fixtures
 
+  seven-zip-extractors:
+    name: test the independent extractors of help files and SZDD files
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned 7-Zip under the name the extractors run
+        run: |
+          malware-coverage/install-7zz "$RUNNER_TEMP/7zz"
+          ln -s 7zz "$RUNNER_TEMP/7zz/7z"
+          echo "$RUNNER_TEMP/7zz" >> "$GITHUB_PATH"
+      - run: python3 -I observer/test-independent-help-file-parts observer/independent-help-file-parts fixtures
+      - run: python3 -I observer/test-independent-szdd-content observer/independent-szdd-content fixtures
+
+  onenote-extractor:
+    name: test the independent extractor of OneNote sections
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I observer/test-independent-onenote-content observer/independent-onenote-content fixtures
+
+  disk-image-extractor:
+    name: test the independent extractor of disk image files
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run its tests with the observer image's own Python and 7-Zip
+        run: |
+          docker run --rm --network none --volume "$PWD/observer:/observer:ro" --volume "$PWD/fixtures:/fixtures:ro" \
+            --entrypoint /usr/bin/python3 "$(cat observer-image)" \
+            -I /observer/test-independent-disk-image-files /observer/independent-disk-image-files /fixtures
+
+  damaged-zip-extractor:
+    name: test the independent extractor of damaged ZIP members
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I observer/test-independent-zip-content-before-damage observer/independent-zip-content-before-damage
+
+  old-archive-extractor:
+    name: test the independent extractors of old archives
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned lhasa and 7-Zip
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends lhasa=0.4.0-1build1 7zip=23.01+dfsg-11
+      - run: python3 -I observer/test-independent-old-archive-parts observer fixtures
+
+  tnef-extractor:
+    name: test the independent extractor of TNEF files
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I observer/test-independent-tnef-content observer/independent-tnef-content fixtures
+
+  zip-behind-bytes-extractors:
+    name: test the independent extractors of ZIP members listed behind other bytes
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: >-
+          python3 -I observer/test-independent-zip-members-listed-behind-bytes
+          observer/independent-zip-members-listed-behind-bytes observer/independent-zip-member-record fixtures
+
+  compressed-streams-extractor:
+    name: test the independent extractor of every compressed stream
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I observer/test-independent-compressed-streams observer/independent-compressed-streams fixtures
+
   malware-coverage-scripts:
     name: test the malware coverage scripts against a stand-in API
     runs-on: ubuntu-24.04
@@ -92,6 +197,17 @@ jobs:
           malware-coverage/install-7zz "$RUNNER_TEMP/7zz"
           echo "$RUNNER_TEMP/7zz" >> "$GITHUB_PATH"
       - run: malware-coverage/test-scripts
+
+  xml-and-xar-extractor:
+    name: test the independent extractor of XML documents and XAR archives
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I observer/test-independent-xml-and-xar-parts observer/independent-xml-and-xar-parts fixtures
 
   compare-stand-in:
     name: compare the stand-in

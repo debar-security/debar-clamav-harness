@@ -12,12 +12,13 @@ on:
       - debar-comparisons.jsonl
       - check-debar-limit-names
       - fetch-crates
+      - fetch-reference-answers
       - in-toolchain
       - toolchain-image
       - "*known-differences*.jsonl"
       - "debar-expected-*.jsonl"
       - "debar-refused-*.jsonl"
-      - debar-additions.jsonl
+      - debar-additions*.jsonl
       - fixtures/**
       - builder/**
       - harness/**
@@ -54,6 +55,11 @@ on:
         required: false
         type: boolean
         default: false
+      without-kept-answers:
+        description: Throw the reference's kept answers away in this run and ask it everything.
+        required: false
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -69,7 +75,6 @@ jobs:
       contents: read
     outputs:
       debar-sha: ${{ steps.commit.outputs.sha }}
-      comparisons: ${{ steps.jobs.outputs.comparisons }}
       runners: ${{ steps.jobs.outputs.runners }}
       judgement-key: ${{ steps.commit.outputs.judgement-key }}
       reported-key: ${{ steps.commit.outputs.reported-key }}
@@ -79,7 +84,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: List the comparisons and the machines to run them on
+      - name: Choose the machines to run the comparisons on
         id: jobs
         run: |
           if [ -n "$DEBAR_ISSUES" ] || [ "${DEBAR_REF:-main}" = main ] || [ "$ARCHITECTURES" = "amd64 and arm64" ]; then
@@ -89,8 +94,6 @@ jobs:
               echo 'runners=["ubuntu-24.04"]' >> "$GITHUB_OUTPUT"
               echo "judged-on=amd64-alone" >> "$GITHUB_OUTPUT"
           fi
-          comparisons="$(./compare-debar --list)"
-          echo "comparisons=$comparisons" >> "$GITHUB_OUTPUT"
         env:
           DEBAR_REF: ${{ inputs.debar-ref }}
           DEBAR_ISSUES: ${{ inputs.debar-issues }}
@@ -131,13 +134,12 @@ jobs:
           DEBAR_SHA: ${{ steps.commit.outputs.sha }}
 
   compare:
-    name: ${{ matrix.comparison }} (${{ matrix.runner }})
+    name: every comparison (${{ matrix.runner }})
     needs: choose
     if: needs.choose.outputs.judge == 'true'
     strategy:
       fail-fast: false
       matrix:
-        comparison: ${{ fromJSON(needs.choose.outputs.comparisons) }}
         runner: ${{ fromJSON(needs.choose.outputs.runners) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
@@ -147,11 +149,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Fetch the reference's kept answers, made by main and nothing else
+        if: inputs.without-kept-answers != true
+        run: ./fetch-reference-answers "$RUNNER_TEMP/kept-answers" --made-by-main
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Compare Debar with the reference scanner
-        run: ./compare-debar --debar "$DEBAR_SHA" --only "$COMPARISON" --show-output
+        run: |
+          answers=(--without-kept-answers)
+          if [ "$WITHOUT_KEPT_ANSWERS" != true ]; then
+              answers=(--kept-answers "$RUNNER_TEMP/kept-answers")
+              if [ "$GITHUB_REF" = refs/heads/main ]; then
+                  answers+=(--ask-again "$((GITHUB_RUN_NUMBER % SHARES_ASKED_AGAIN_IN_TURN + 1))/$SHARES_ASKED_AGAIN_IN_TURN")
+              fi
+          fi
+          ./compare-debar --debar "$DEBAR_SHA" "${answers[@]}" --show-output
         env:
           DEBAR_SHA: ${{ needs.choose.outputs.debar-sha }}
-          COMPARISON: ${{ matrix.comparison }}
+          WITHOUT_KEPT_ANSWERS: ${{ inputs.without-kept-answers }}
+          SHARES_ASKED_AGAIN_IN_TURN: 7
 
   report:
     name: report the judgement

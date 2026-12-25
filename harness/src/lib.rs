@@ -1,3 +1,4 @@
+pub mod answers;
 pub mod clean;
 pub mod comparison;
 pub mod console;
@@ -8,10 +9,12 @@ pub mod expectations;
 pub mod inputs;
 pub mod matching;
 mod message_body;
+pub mod moment;
 pub mod no_follow;
 pub mod observer;
 mod printable_name;
 pub mod proof;
+pub mod question;
 pub mod ratchet;
 pub mod run;
 pub mod scan_options;
