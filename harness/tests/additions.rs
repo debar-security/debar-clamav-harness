@@ -1988,11 +1988,45 @@ const TNEF_TYPE: &str = "CL_TYPE_TNEF";
 const HELP_FILE_TYPE: &str = "CL_TYPE_MSCHM";
 const SZDD_TYPE: &str = "CL_TYPE_MSSZDD";
 const ONENOTE_TYPE: &str = "CL_TYPE_ONENOTE";
-const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor); 4] = [
-    (TNEF_TYPE, "tnef-content", Extractor::TnefContent),
-    (HELP_FILE_TYPE, "help-file-part", Extractor::HelpFileParts),
-    (SZDD_TYPE, "szdd-content", Extractor::SzddContent),
-    (ONENOTE_TYPE, "onenote-content", Extractor::OneNoteContent),
+const BZIP2_TYPE: &str = "CL_TYPE_BZ";
+const XZ_TYPE: &str = "CL_TYPE_XZ";
+const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor, &str); 6] = [
+    (
+        TNEF_TYPE,
+        "tnef-content",
+        Extractor::TnefContent,
+        include_str!("../../debar-additions.jsonl"),
+    ),
+    (
+        HELP_FILE_TYPE,
+        "help-file-part",
+        Extractor::HelpFileParts,
+        include_str!("../../debar-additions.jsonl"),
+    ),
+    (
+        SZDD_TYPE,
+        "szdd-content",
+        Extractor::SzddContent,
+        include_str!("../../debar-additions.jsonl"),
+    ),
+    (
+        ONENOTE_TYPE,
+        "onenote-content",
+        Extractor::OneNoteContent,
+        include_str!("../../debar-additions.jsonl"),
+    ),
+    (
+        BZIP2_TYPE,
+        "compressed-streams",
+        Extractor::CompressedStreams,
+        include_str!("../../debar-additions-compressed-streams.jsonl"),
+    ),
+    (
+        XZ_TYPE,
+        "compressed-streams",
+        Extractor::CompressedStreams,
+        include_str!("../../debar-additions-compressed-streams.jsonl"),
+    ),
 ];
 
 fn admission_of(container_type: &str, verified_cause: &str) -> String {
@@ -2012,9 +2046,8 @@ fn an_archive_only_debar_reads_and_its_member(container_type: &str) -> Vec<Diffe
 
 #[test]
 fn what_only_debar_reads_of_a_file_passes_with_what_it_holds_by_its_own_proof() {
-    for (container_type, cause, extractor) in CONTENT_ONLY_DEBAR_READS {
+    for (container_type, cause, extractor, committed) in CONTENT_ONLY_DEBAR_READS {
         let admission = admission_of(container_type, cause);
-        let committed = include_str!("../../debar-additions.jsonl");
         for rules in [admission.as_str(), committed] {
             for [admitted, detected] in [[1, 2], [1, 3]] {
                 let differences = an_archive_only_debar_reads_and_its_member(container_type);
@@ -2039,7 +2072,7 @@ fn what_only_debar_reads_of_a_file_passes_with_what_it_holds_by_its_own_proof() 
 
 #[test]
 fn a_detection_in_what_only_debar_reads_fails_while_the_extractor_of_its_kind_did_not_find_it() {
-    for (container_type, cause, its_own) in CONTENT_ONLY_DEBAR_READS {
+    for (container_type, cause, its_own, _) in CONTENT_ONLY_DEBAR_READS {
         let differences = an_archive_only_debar_reads_and_its_member(container_type);
         for other in Extractor::ALL {
             if other == its_own {
@@ -2067,7 +2100,7 @@ fn a_detection_in_what_only_debar_reads_fails_while_the_extractor_of_its_kind_di
 
 #[test]
 fn what_only_debar_reads_of_a_file_is_admitted_in_no_container_of_another_type() {
-    for (container_type, cause, extractor) in CONTENT_ONLY_DEBAR_READS {
+    for (container_type, cause, extractor, _) in CONTENT_ONLY_DEBAR_READS {
         let elsewhere = an_archive_only_debar_reads_and_its_member("CL_TYPE_MSCAB");
 
         let failures = judged(
@@ -2462,6 +2495,32 @@ fn packed_data_a_program_extracts_is_admitted_only_by_the_job_that_asks_for_it()
 }
 
 #[test]
+fn an_object_only_debar_reached_in_a_compressed_file_fails_every_job_but_the_one_over_later_streams()
+ {
+    for container_type in [BZIP2_TYPE, XZ_TYPE] {
+        let invented = only_in_debar_at(&[7], "CL_TYPE_BINARY_DATA", container_type);
+        let judged_by = |additions| {
+            judged(
+                &[additions],
+                &[(&[7], Extractor::CompressedStreams)],
+                vec![invented.clone()],
+            )
+        };
+
+        assert_eq!(
+            judged_by(include_str!("../../debar-additions.jsonl")),
+            [failing(invented.clone(), AdditionFailure::NotListed)]
+        );
+        assert_eq!(
+            judged_by(include_str!(
+                "../../debar-additions-compressed-streams.jsonl"
+            )),
+            []
+        );
+    }
+}
+
+#[test]
 fn a_rule_that_admits_nothing_in_a_run_is_reported_and_one_that_admits_an_object_is_not() {
     let judgement = judge(
         &KnownDifferences::default(),
@@ -2654,6 +2713,145 @@ fn a_member_whose_own_container_no_extractor_found_is_not_inside_a_part_of_an_ol
             ),
             [],
             "{old_archive}"
+        );
+    }
+}
+
+const ISO_9660_TYPE: &str = "CL_TYPE_ISO9660";
+const UDF_TYPE: &str = "CL_TYPE_UDF";
+
+fn an_archive_in_a_disk_image_and_its_member(image: &str) -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_ZIP", image),
+        only_in_debar_at(&[7, 8], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+        detected_at(&[7, 8]),
+    ]
+}
+
+#[test]
+fn the_committed_additions_admit_a_file_of_a_disk_image_and_what_lies_in_it() {
+    for image in [ISO_9660_TYPE, UDF_TYPE] {
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions-disk-images.jsonl")],
+                &[(&[7], Extractor::DiskImageFiles), (&[7, 8], Extractor::Zip)],
+                an_archive_in_a_disk_image_and_its_member(image),
+            ),
+            []
+        );
+    }
+}
+
+#[test]
+fn a_detection_in_a_file_of_a_disk_image_fails_while_only_another_extractor_found_the_file() {
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions-disk-images.jsonl")],
+            &[(&[7], Extractor::Zip), (&[7, 8], Extractor::Zip)],
+            an_archive_in_a_disk_image_and_its_member(ISO_9660_TYPE),
+        ),
+        [failing(
+            detected_at(&[7, 8]),
+            AdditionFailure::AdmittedCauseNotVerified {
+                debar_path: ObjectPath(vec![sha(7)]),
+                extractors: BTreeSet::from([Extractor::Zip]),
+            }
+        )]
+    );
+}
+
+#[test]
+fn an_object_only_debar_reached_in_a_disk_image_fails_every_job_but_the_one_over_disk_images() {
+    for image in [ISO_9660_TYPE, UDF_TYPE] {
+        let invented = only_in_debar_at(&[7], "CL_TYPE_BINARY_DATA", image);
+
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions.jsonl")],
+                &[(&[7], Extractor::DiskImageFiles)],
+                vec![invented.clone()],
+            ),
+            [failing(invented, AdditionFailure::NotListed)]
+        );
+    }
+}
+
+const CONTAINERS_OF_XML_AND_XAR_PARTS: [&str; 4] = [
+    "CL_TYPE_XML_WORD",
+    "CL_TYPE_XML_XL",
+    "CL_TYPE_XDP",
+    "CL_TYPE_XAR",
+];
+
+fn a_part_of_a_document_or_an_archive(container: &str) -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_TEXT_ASCII", container),
+        detected_at(&[7]),
+    ]
+}
+
+#[test]
+fn the_committed_additions_admit_a_part_of_an_xml_document_or_a_xar_archive() {
+    for container in CONTAINERS_OF_XML_AND_XAR_PARTS {
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions-xml-and-xar.jsonl")],
+                &[(&[7], Extractor::XmlAndXarParts)],
+                a_part_of_a_document_or_an_archive(container),
+            ),
+            []
+        );
+    }
+}
+
+#[test]
+fn the_committed_additions_admit_what_a_part_of_an_xml_document_or_a_xar_archive_holds() {
+    for container in CONTAINERS_OF_XML_AND_XAR_PARTS {
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions-xml-and-xar.jsonl")],
+                &[(&[7], Extractor::XmlAndXarParts), (&[7, 8], Extractor::Zip),],
+                vec![
+                    only_in_debar_at(&[7], "CL_TYPE_ZIP", container),
+                    only_in_debar_at(&[7, 8], "CL_TYPE_TEXT_ASCII", "CL_TYPE_ZIP"),
+                    detected_at(&[7, 8]),
+                ],
+            ),
+            []
+        );
+    }
+}
+
+#[test]
+fn a_detection_in_a_part_of_a_document_fails_while_only_another_extractor_found_the_part() {
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions-xml-and-xar.jsonl")],
+            &[(&[7], Extractor::Zip)],
+            a_part_of_a_document_or_an_archive("CL_TYPE_XML_WORD"),
+        ),
+        [failing(
+            detected_at(&[7]),
+            AdditionFailure::AdmittedCauseNotVerified {
+                debar_path: ObjectPath(vec![sha(7)]),
+                extractors: BTreeSet::from([Extractor::Zip]),
+            }
+        )]
+    );
+}
+
+#[test]
+fn an_object_only_debar_reached_in_a_document_or_an_archive_fails_every_other_job() {
+    for container in CONTAINERS_OF_XML_AND_XAR_PARTS {
+        let invented = only_in_debar_at(&[7], "CL_TYPE_BINARY_DATA", container);
+
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions.jsonl")],
+                &[(&[7], Extractor::XmlAndXarParts)],
+                vec![invented.clone()],
+            ),
+            [failing(invented, AdditionFailure::NotListed)]
         );
     }
 }

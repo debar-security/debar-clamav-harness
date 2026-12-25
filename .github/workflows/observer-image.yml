@@ -234,7 +234,7 @@ jobs:
           test ! -e "$RUNNER_TEMP/extracted/pdf/zip.opened"
           joined="$(printf 'AAAABBBB' | sha256sum | cut -d ' ' -f 1)"
           prefix_entry="$(printf 'AAAA' | sha256sum | cut -d ' ' -f 1)"
-          if find "$RUNNER_TEMP/extracted/joined" -type f -exec sha256sum {} + | grep --quiet -e "^$joined " -e "^$prefix_entry "; then exit 1; fi
+          if find "$RUNNER_TEMP/extracted/joined" -type f ! -path '*/zip-data-programs-extract/*' -exec sha256sum {} + | grep --quiet -e "^$joined " -e "^$prefix_entry "; then exit 1; fi
           grep --quiet "prefix-of-another-entry" "$RUNNER_TEMP/extracted/joined/zip.failed"
           grep --quiet "damaged.html" "$RUNNER_TEMP/extracted/damaged/zip.failed"
           test -z "$(find "$RUNNER_TEMP/extracted/encrypted/zip" "$RUNNER_TEMP/extracted/encrypted/zip64-entries" -type f)"
@@ -462,15 +462,20 @@ jobs:
             header-at-the-window-edge header-at-byte-1024 header-at-byte-1025 lowercase-header header-past-the-window; do
             test -f "$RUNNER_TEMP/format/$directory/extraction.finished"
           done
+          said_besides_the_reader_of_any_bytes() {
+            find "$RUNNER_TEMP/format/$1" -maxdepth 1 ! -name 'zip-packed-data.*' \
+              \( -name '*.opened' -o -name '*.stopped' -o -name '*.failed' \) -printf '%f\n' | LC_ALL=C sort | tr '\n' ' '
+          }
           for unopenable in text header-past-the-window; do
-            test -z "$(find "$RUNNER_TEMP/format/$unopenable" -name '*.opened' -o -name '*.stopped' -o -name '*.failed')"
+            test -z "$(said_besides_the_reader_of_any_bytes "$unopenable")"
           done
           for stopped in header-only forged-message header-at-the-window-edge header-at-byte-1024 header-at-byte-1025 lowercase-header; do
-            test "$(cd "$RUNNER_TEMP/format/$stopped" && ls -- *.opened *.stopped *.failed 2> /dev/null)" = "pdf-attachments.stopped"
+            test "$(said_besides_the_reader_of_any_bytes "$stopped")" = "pdf-attachments.stopped "
           done
-          test "$(cd "$RUNNER_TEMP/format/whole" && ls -- *.opened *.stopped 2> /dev/null | tr '\n' ' ')" = "zip-content-before-damage.opened zip.opened zip64-entries.opened "
+          test "$(said_besides_the_reader_of_any_bytes whole)" = "zip-content-before-damage.failed zip-content-before-damage.opened zip-data-programs-extract.failed zip-data-programs-extract.opened zip.failed zip.opened zip64-entries.opened "
+          test "$(said_besides_the_reader_of_any_bytes cut-before-its-header)" = "zip-content-before-damage.failed zip-content-before-damage.opened zip.stopped "
+          test "$(said_besides_the_reader_of_any_bytes one-volume-of-several)" = "zip-content-before-damage.failed zip-content-before-damage.opened zip-data-programs-extract.failed zip-data-programs-extract.opened zip.stopped "
           for doubtful in cut-before-its-header one-volume-of-several; do
-            test "$(cd "$RUNNER_TEMP/format/$doubtful" && ls -- *.opened *.stopped *.failed 2> /dev/null | tr '\n' ' ')" = "zip-content-before-damage.failed zip-content-before-damage.opened zip.stopped "
             grep --quiet "damaged-structure" "$RUNNER_TEMP/format/$doubtful/zip-content-before-damage.failed"
           done
         env:
@@ -907,6 +912,37 @@ jobs:
           done
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Credit only the files of disk images 7-Zip surely reads, with the image's own Python and 7-Zip
+        run: |
+          docker run --rm --network none \
+            --volume "$PWD/observer/test-independent-disk-image-files:/test-independent-disk-image-files:ro" \
+            --volume "$PWD/fixtures:/fixtures:ro" \
+            --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            -I /test-independent-disk-image-files /usr/local/bin/independent-disk-image-files /fixtures
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Find the files of a disk image, never in an image cut short or in a file that is not one
+        run: |
+          mkdir -p "$RUNNER_TEMP/disk-images-input" "$RUNNER_TEMP/disk-images-extracted"
+          chmod 777 "$RUNNER_TEMP/disk-images-extracted"
+          fixtures/build-disk-images "$RUNNER_TEMP/disk-images-input"
+          head --bytes 40000 "$RUNNER_TEMP/disk-images-input/disk-images-iso-boot-image.iso" > "$RUNNER_TEMP/disk-images-input/cut-short"
+          printf 'words' > "$RUNNER_TEMP/disk-images-input/text"
+          set --
+          for name in disk-images-iso-boot-image.iso disk-images-udf-passed-over.udf cut-short text; do set -- "$@" "/input/$name" "/extracted/$name"; done
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/disk-images-input:/input:ro" \
+            --volume "$RUNNER_TEMP/disk-images-extracted:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
+          test "$(find "$RUNNER_TEMP/disk-images-extracted/disk-images-iso-boot-image.iso/disk-image-files" -type f | wc -l)" -eq 2
+          test "$(find "$RUNNER_TEMP/disk-images-extracted/disk-images-udf-passed-over.udf/disk-image-files" -type f | wc -l)" -eq 4
+          test -z "$(find "$RUNNER_TEMP/disk-images-extracted/cut-short/disk-image-files" -type f)"
+          grep --quiet "warned-about" "$RUNNER_TEMP/disk-images-extracted/cut-short/disk-image-files.failed"
+          test -f "$RUNNER_TEMP/disk-images-extracted/text/extraction.finished"
+          test ! -e "$RUNNER_TEMP/disk-images-extracted/text/disk-image-files.opened"
+          test ! -e "$RUNNER_TEMP/disk-images-extracted/text/disk-image-files.stopped"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
       - name: Credit only what a damaged ZIP member surely held, with the image's own Python and zlib
         run: |
           docker run --rm --network none \
@@ -946,6 +982,37 @@ jobs:
             --volume "$PWD/fixtures:/fixtures:ro" \
             --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
             -I /test-independent-old-archive-parts /usr/local/bin /fixtures
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Test the extractor of XML documents and XAR archives with the image's own Python
+        run: |
+          docker run --rm --network none \
+            --volume "$PWD/observer/test-independent-xml-and-xar-parts:/test-independent-xml-and-xar-parts:ro" \
+            --volume "$PWD/fixtures:/fixtures:ro" \
+            --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            -I /test-independent-xml-and-xar-parts /usr/local/bin/independent-xml-and-xar-parts /fixtures
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Find the parts of XML documents and XAR archives, never in a document cut short or in another file
+        run: |
+          mkdir -p "$RUNNER_TEMP/xml-input" "$RUNNER_TEMP/xml-extracted"
+          chmod 777 "$RUNNER_TEMP/xml-extracted"
+          fixtures/build-xml-and-xar "$RUNNER_TEMP/xml-input"
+          head --bytes 700 "$RUNNER_TEMP/xml-input/xml-and-xar-word.xml" > "$RUNNER_TEMP/xml-input/cut-short"
+          printf 'words' > "$RUNNER_TEMP/xml-input/text"
+          set --
+          for name in xml-and-xar-word.xml xml-and-xar-unlisted-file.xar cut-short text; do set -- "$@" "/input/$name" "/extracted/$name"; done
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/xml-input:/input:ro" \
+            --volume "$RUNNER_TEMP/xml-extracted:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
+          test "$(find "$RUNNER_TEMP/xml-extracted/xml-and-xar-word.xml/xml-and-xar-parts" -type f | wc -l)" -eq 3
+          test "$(find "$RUNNER_TEMP/xml-extracted/xml-and-xar-unlisted-file.xar/xml-and-xar-parts" -type f | wc -l)" -eq 4
+          test -z "$(find "$RUNNER_TEMP/xml-extracted/cut-short/xml-and-xar-parts" -type f)"
+          grep --quiet "damaged-structure" "$RUNNER_TEMP/xml-extracted/cut-short/xml-and-xar-parts.failed"
+          test -f "$RUNNER_TEMP/xml-extracted/text/extraction.finished"
+          test ! -e "$RUNNER_TEMP/xml-extracted/text/xml-and-xar-parts.opened"
+          test ! -e "$RUNNER_TEMP/xml-extracted/text/xml-and-xar-parts.stopped"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Credit only what the extractor of TNEF files is sure of, with the image's own Python
@@ -1111,6 +1178,42 @@ jobs:
           test -f "$RUNNER_TEMP/onenote-extracted/onenote-content-none-in-a-text.txt/extraction.finished"
           test ! -e "$RUNNER_TEMP/onenote-extracted/onenote-content-none-in-a-text.txt/onenote-content.opened"
           test ! -e "$RUNNER_TEMP/onenote-extracted/onenote-content-none-in-a-text.txt/onenote-content.stopped"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Credit only what every stream of a compressed file surely holds, with the image's own Python, libbz2 and liblzma
+        run: |
+          docker run --rm --network none \
+            --volume "$PWD/observer/test-independent-compressed-streams:/test-independent-compressed-streams:ro" \
+            --volume "$PWD/fixtures:/fixtures:ro" \
+            --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            -I /test-independent-compressed-streams /usr/local/bin/independent-compressed-streams /fixtures
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Find what every stream of a compressed file holds, never where the reference leaves nothing out or in a file that is none
+        run: |
+          mkdir -p "$RUNNER_TEMP/streams-input" "$RUNNER_TEMP/streams-extracted"
+          chmod 777 "$RUNNER_TEMP/streams-extracted"
+          fixtures/build-compressed-streams "$RUNNER_TEMP/streams-input"
+          printf 'words' > "$RUNNER_TEMP/streams-input/text"
+          set --
+          for name in $(ls "$RUNNER_TEMP/streams-input"); do set -- "$@" "/input/$name" "/extracted/$name"; done
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/streams-input:/input:ro" \
+            --volume "$RUNNER_TEMP/streams-extracted:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
+          for file in "$RUNNER_TEMP/streams-input"/*.bz2 "$RUNNER_TEMP/streams-input"/*.xz; do
+            extracted="$RUNNER_TEMP/streams-extracted/$(basename "$file")/compressed-streams"
+            test -f "$extracted.opened"
+            test ! -e "$extracted.stopped"
+            input="$(sha256sum "$file" | cut -d ' ' -f 1)"
+            expected="$(jq --raw-output --arg input "$input" 'select(.input == $input and (.debar_path | length == 1)) | .debar_path[0]' debar-expected-compressed-streams.jsonl)"
+            found="$(find "$extracted" -type f -exec sha256sum {} + | cut -d ' ' -f 1)"
+            test "$found" = "$expected"
+          done
+          text="$RUNNER_TEMP/streams-extracted/text"
+          test -f "$text/extraction.finished"
+          test ! -e "$text/compressed-streams.opened"
+          test ! -e "$text/compressed-streams.stopped"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Log in to the GitHub container registry

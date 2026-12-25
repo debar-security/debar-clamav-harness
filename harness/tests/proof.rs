@@ -2412,11 +2412,18 @@ const SZDD_FILE: &[u8] = b"SZDD a file that keeps a letter of its name";
 const SZDD_CONTENT: &[u8] = b"what the file that keeps a letter holds";
 const ONENOTE_SECTION: &[u8] = b"\xe4\x52\x5c\x7b a section with a picture";
 const ONENOTE_PICTURE: &[u8] = b"the picture of the section";
-const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 4] = [
+const TWO_BZIP2_STREAMS: &[u8] = b"BZh9 a stream the reference reads, and one it leaves out";
+const EVERY_STREAM: &[u8] = b"what both streams decode to, one after another";
+const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 5] = [
     (Extractor::TnefContent, TNEF_FILE, TNEF_BODY),
     (Extractor::HelpFileParts, HELP_FILE, HELP_FILE_STRETCH),
     (Extractor::SzddContent, SZDD_FILE, SZDD_CONTENT),
     (Extractor::OneNoteContent, ONENOTE_SECTION, ONENOTE_PICTURE),
+    (
+        Extractor::CompressedStreams,
+        TWO_BZIP2_STREAMS,
+        EVERY_STREAM,
+    ),
 ];
 
 #[test]
@@ -2635,6 +2642,61 @@ fn what_a_damaged_zip_member_held_is_never_left_out_when_the_reference_reaches_i
     ));
 }
 
+const DISK_IMAGE: &[u8] = b"a disk image with a file the reference leaves out";
+const FILE_OF_THE_IMAGE: &[u8] = b"a file only the disk image extractor finds";
+
+fn a_reference_that_detects_the_file_of_the_image_alone(whole: Seen) -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .scanning(DISK_IMAGE, whole)
+        .scanning(
+            FILE_OF_THE_IMAGE,
+            sees(
+                Verdict::StrongIndicator,
+                &[(FILE_OF_THE_IMAGE, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(Extractor::DiskImageFiles, DISK_IMAGE, &[FILE_OF_THE_IMAGE])
+}
+
+#[test]
+fn a_file_of_a_disk_image_the_reference_leaves_out_is_proved_by_its_extractor_and_a_scan_alone() {
+    let scratch = Scratch::new("disk-image-file");
+    let request = scratch.request(DISK_IMAGE, &[FILE_OF_THE_IMAGE], "Html.Big");
+    let reference = a_reference_that_detects_the_file_of_the_image_alone(sees(
+        Verdict::NothingFound,
+        &[(DISK_IMAGE, None, &[])],
+    ));
+
+    assert_eq!(
+        proof_of(&scratch, &request, &reference),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(FILE_OF_THE_IMAGE),
+            scanned_in: content_of(FILE_OF_THE_IMAGE),
+            links: vec![link(Extractor::DiskImageFiles, &[FILE_OF_THE_IMAGE])],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+#[test]
+fn a_file_of_a_disk_image_the_reference_reaches_elsewhere_is_never_one_it_leaves_out() {
+    let scratch = Scratch::new("disk-image-file-reached-elsewhere");
+    let request = scratch.request(DISK_IMAGE, &[FILE_OF_THE_IMAGE], "Html.Big");
+    let reference = a_reference_that_detects_the_file_of_the_image_alone(sees(
+        Verdict::StrongIndicator,
+        &[
+            (DISK_IMAGE, None, &[]),
+            (NESTED, Some(0), &[]),
+            (FILE_OF_THE_IMAGE, Some(1), &["Html.Big"]),
+        ],
+    ));
+
+    assert!(matches!(
+        proof_of(&scratch, &request, &reference),
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
+    ));
+}
+
 const OLD_ARCHIVE: &[u8] = b"an old archive with a part the reference leaves out";
 const PART_OF_THE_ARCHIVE: &[u8] = b"a part only the extractor of its format finds";
 const OLD_ARCHIVE_EXTRACTORS: [Extractor; 4] = [
@@ -2704,6 +2766,42 @@ fn a_part_of_an_old_archive_the_reference_reads_somewhere_is_never_one_it_leaves
             Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
         ));
     }
+}
+
+const XML_DOCUMENT: &[u8] = b"an XML document with a drawing the reference leaves out";
+const DRAWING_OF_THE_DOCUMENT: &[u8] = b"a part only the XML and XAR extractor finds";
+
+#[test]
+fn a_part_of_a_document_the_reference_leaves_out_is_proved_by_its_extractor_and_a_scan_alone() {
+    let scratch = Scratch::new("xml-and-xar-part");
+    let request = scratch.request(XML_DOCUMENT, &[DRAWING_OF_THE_DOCUMENT], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            XML_DOCUMENT,
+            sees(Verdict::NothingFound, &[(XML_DOCUMENT, None, &[])]),
+        )
+        .scanning(
+            DRAWING_OF_THE_DOCUMENT,
+            sees(
+                Verdict::StrongIndicator,
+                &[(DRAWING_OF_THE_DOCUMENT, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(
+            Extractor::XmlAndXarParts,
+            XML_DOCUMENT,
+            &[DRAWING_OF_THE_DOCUMENT],
+        );
+
+    assert_eq!(
+        proof_of(&scratch, &request, &reference),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(DRAWING_OF_THE_DOCUMENT),
+            scanned_in: content_of(DRAWING_OF_THE_DOCUMENT),
+            links: vec![link(Extractor::XmlAndXarParts, &[DRAWING_OF_THE_DOCUMENT])],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
 }
 
 #[test]

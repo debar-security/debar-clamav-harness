@@ -58,7 +58,7 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 24] = [
         Self::Zip,
         Self::Zip64Entries,
         Self::PdfAttachments,
@@ -70,9 +70,11 @@ impl Extractor {
         Self::HelpFileParts,
         Self::SzddContent,
         Self::OneNoteContent,
+        Self::DiskImageFiles,
         Self::ZipContentBeforeDamage,
         Self::ArjParts,
         Self::LhaParts,
+        Self::XmlAndXarParts,
         Self::TnefContent,
         Self::ZipMembersListedBehindBytes,
         Self::ZipMemberRecord,
@@ -80,6 +82,7 @@ impl Extractor {
         Self::ZipPackedData,
         Self::EggParts,
         Self::AlzParts,
+        Self::CompressedStreams,
     ];
 
     #[must_use]
@@ -96,9 +99,11 @@ impl Extractor {
             Self::HelpFileParts => "help-file-parts",
             Self::SzddContent => "szdd-content",
             Self::OneNoteContent => "onenote-content",
+            Self::DiskImageFiles => "disk-image-files",
             Self::ZipContentBeforeDamage => "zip-content-before-damage",
             Self::ArjParts => "arj-parts",
             Self::LhaParts => "lha-parts",
+            Self::XmlAndXarParts => "xml-and-xar-parts",
             Self::TnefContent => "tnef-content",
             Self::ZipMembersListedBehindBytes => "zip-members-listed-behind-bytes",
             Self::ZipMemberRecord => "zip-member-record",
@@ -106,6 +111,7 @@ impl Extractor {
             Self::ZipPackedData => "zip-packed-data",
             Self::EggParts => "egg-parts",
             Self::AlzParts => "alz-parts",
+            Self::CompressedStreams => "compressed-streams",
         }
     }
 
@@ -120,11 +126,14 @@ impl Extractor {
             | Self::HelpFileParts
             | Self::SzddContent
             | Self::OneNoteContent
+            | Self::DiskImageFiles
             | Self::ZipContentBeforeDamage
             | Self::ArjParts
             | Self::LhaParts
             | Self::EggParts
             | Self::AlzParts
+            | Self::CompressedStreams
+            | Self::XmlAndXarParts
             | Self::TnefContent
             | Self::ZipMembersListedBehindBytes
             | Self::ZipDataProgramsExtract => true,
@@ -153,11 +162,14 @@ impl Extractor {
             | Self::HelpFileParts
             | Self::SzddContent
             | Self::OneNoteContent
+            | Self::DiskImageFiles
             | Self::ZipContentBeforeDamage
             | Self::ArjParts
             | Self::LhaParts
             | Self::EggParts
             | Self::AlzParts
+            | Self::CompressedStreams
+            | Self::XmlAndXarParts
             | Self::TnefContent
             | Self::ZipMembersListedBehindBytes
             | Self::ZipDataProgramsExtract => true,
@@ -219,9 +231,11 @@ pub enum Extractor {
     HelpFileParts,
     SzddContent,
     OneNoteContent,
+    DiskImageFiles,
     ZipContentBeforeDamage,
     ArjParts,
     LhaParts,
+    XmlAndXarParts,
     TnefContent,
     ZipMembersListedBehindBytes,
     ZipMemberRecord,
@@ -229,6 +243,7 @@ pub enum Extractor {
     ZipPackedData,
     EggParts,
     AlzParts,
+    CompressedStreams,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

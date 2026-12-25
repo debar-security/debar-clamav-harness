@@ -1,0 +1,239 @@
+#!/usr/bin/python3 -I
+import ctypes
+import math
+import os
+import sys
+
+NOT_A_COMPRESSED_FILE = 3
+STOPPED_BY_A_LIMIT = 4
+OUTPUT_PIECE = 1 << 16
+MOST_GIVEN_AT_ONCE = 1 << 30
+ZEROS_READ_AT_ONCE = 1 << 16
+MOST_DECODER_MEMORY = (1 << 30) + (1 << 26)
+XZ_PIECE_THE_REFERENCE_READS_AT_ONCE = 1 << 18
+XZ_ALIGNMENT = 4
+NO_FLAGS = 0
+LZMA_RUN = 0
+
+
+class TooLarge(Exception):
+    pass
+
+
+class NotSureOfTheStream(Exception):
+    pass
+
+
+class Bzip2Decoder(ctypes.Structure):
+    _fields_ = [
+        ("next_in", ctypes.c_void_p),
+        ("avail_in", ctypes.c_uint),
+        ("total_in", ctypes.c_uint * 2),
+        ("next_out", ctypes.c_void_p),
+        ("avail_out", ctypes.c_uint),
+        ("total_out", ctypes.c_uint * 2),
+        ("state", ctypes.c_void_p),
+        ("allocate", ctypes.c_void_p),
+        ("release", ctypes.c_void_p),
+        ("opaque", ctypes.c_void_p),
+    ]
+
+
+class XzDecoder(ctypes.Structure):
+    _fields_ = [
+        ("next_in", ctypes.c_void_p),
+        ("avail_in", ctypes.c_size_t),
+        ("total_in", ctypes.c_uint64),
+        ("next_out", ctypes.c_void_p),
+        ("avail_out", ctypes.c_size_t),
+        ("total_out", ctypes.c_uint64),
+        ("allocator", ctypes.c_void_p),
+        ("internal", ctypes.c_void_p),
+        ("reserved_pointers", ctypes.c_void_p * 4),
+        ("reserved_numbers", ctypes.c_uint64 * 2),
+        ("reserved_sizes", ctypes.c_size_t * 2),
+        ("reserved_choices", ctypes.c_int * 2),
+    ]
+
+
+class Bzip2:
+    mark = b"BZh"
+    going = {0}
+    ended = 4
+    memory_refused = {-3}
+    alignment = 1
+
+    def __init__(self):
+        self.library = ctypes.CDLL("libbz2.so.1.0")
+
+    def begun(self):
+        decoder = Bzip2Decoder()
+        if self.library.BZ2_bzDecompressInit(ctypes.byref(decoder), 0, 0) != 0:
+            raise MemoryError
+        return decoder
+
+    def step(self, decoder):
+        return self.library.BZ2_bzDecompress(ctypes.byref(decoder))
+
+    def finish(self, decoder):
+        self.library.BZ2_bzDecompressEnd(ctypes.byref(decoder))
+
+    def is_left_out(self, _ended_at, _starts_at):
+        return True
+
+
+class Xz:
+    mark = b"\xfd7zXZ\x00"
+    going = {0, 10}
+    ended = 1
+    memory_refused = {5, 6}
+    alignment = XZ_ALIGNMENT
+
+    def __init__(self):
+        self.library = ctypes.CDLL("liblzma.so.5")
+        self.library.lzma_stream_decoder.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint32]
+
+    def begun(self):
+        decoder = XzDecoder()
+        if self.library.lzma_stream_decoder(ctypes.byref(decoder), MOST_DECODER_MEMORY, NO_FLAGS) != 0:
+            raise MemoryError
+        return decoder
+
+    def step(self, decoder):
+        return self.library.lzma_code(ctypes.byref(decoder), LZMA_RUN)
+
+    def finish(self, decoder):
+        self.library.lzma_end(ctypes.byref(decoder))
+
+    def is_left_out(self, ended_at, starts_at):
+        last_stop = starts_at - starts_at % XZ_PIECE_THE_REFERENCE_READS_AT_ONCE
+        return last_stop >= ended_at
+
+
+FORMS = (Bzip2, Xz)
+
+
+class ObjectWritten:
+    def __init__(self, path, largest):
+        self.path, self.largest, self.length = path, largest, 0
+        self.file = open(path, "xb")
+
+    def add(self, piece):
+        self.length += len(piece)
+        if self.length > self.largest:
+            raise TooLarge
+        self.file.write(piece)
+
+    def close(self, kept):
+        self.file.close()
+        if not kept:
+            os.unlink(self.path)
+
+
+def decoding(form, content, at, one_byte_at_a_time_after=math.inf):
+    address = ctypes.cast(content, ctypes.c_void_p).value
+    piece = ctypes.create_string_buffer(OUTPUT_PIECE)
+    decoder = form.begun()
+    length = 0
+    try:
+        while True:
+            given = min(len(content) - at, MOST_GIVEN_AT_ONCE)
+            room = 1 if length >= one_byte_at_a_time_after else OUTPUT_PIECE
+            decoder.next_in, decoder.avail_in = address + at, given
+            decoder.next_out, decoder.avail_out = ctypes.addressof(piece), room
+            status = form.step(decoder)
+            taken = given - decoder.avail_in
+            made = room - decoder.avail_out
+            at += taken
+            length += made
+            if status in form.memory_refused:
+                raise MemoryError
+            damaged = status != form.ended and (status not in form.going or taken == made == 0)
+            yield ctypes.string_at(piece, made), at, damaged
+            if damaged or status == form.ended:
+                return
+    finally:
+        form.finish(decoder)
+
+
+def last_bytes_before_the_damage(form, content, starts_at, after):
+    length, last = 0, []
+    for piece, _, _ in decoding(form, content, starts_at, one_byte_at_a_time_after=after):
+        if length >= after:
+            last.append(piece)
+        length += len(piece)
+    return b"".join(last)
+
+
+def end_of_the_stream_decoded_from(starts_at, form, content, written):
+    length = 0
+    for piece, ended_at, damaged in decoding(form, content, starts_at):
+        if damaged:
+            last = last_bytes_before_the_damage(form, content, starts_at, length)
+            if not piece.startswith(last):
+                raise NotSureOfTheStream
+            written.add(last)
+            return None
+        written.add(piece)
+        length += len(piece)
+    return ended_at
+
+
+def first_byte_other_than_zero(content, at):
+    while at < len(content):
+        piece = content[at : at + ZEROS_READ_AT_ONCE]
+        others = piece.lstrip(b"\x00")
+        if others:
+            return at + len(piece) - len(others)
+        at += len(piece)
+    return None
+
+
+def every_stream(form, content, written, not_sure):
+    number, starts_at, read_by_the_reference = 1, 0, None
+    while True:
+        try:
+            ended_at = end_of_the_stream_decoded_from(starts_at, form, content, written)
+        except NotSureOfTheStream:
+            not_sure.write(f"{number}\tuncertain-end\n")
+            return False
+        if ended_at is None:
+            not_sure.write(f"{number}\tdamaged-stream\n")
+            break
+        number += 1
+        starts_at = first_byte_other_than_zero(content, ended_at)
+        if starts_at is None:
+            break
+        if not content.startswith(form.mark, starts_at) or (starts_at - ended_at) % form.alignment:
+            not_sure.write(f"{number}\tno-stream\n")
+            break
+        if read_by_the_reference is None and form.is_left_out(ended_at, starts_at):
+            read_by_the_reference = written.length
+    return read_by_the_reference is not None and written.length > read_by_the_reference
+
+
+def main():
+    source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as file:
+        start = file.read(max(len(form.mark) for form in FORMS))
+        form = next((form for form in FORMS if start.startswith(form.mark)), None)
+        if form is None:
+            return NOT_A_COMPRESSED_FILE
+        file.seek(0)
+        content = file.read(min(os.fstat(file.fileno()).st_size, largest + 1))
+    if len(content) > largest:
+        return STOPPED_BY_A_LIMIT
+    written = ObjectWritten(f"{directory}/1", largest)
+    credited = False
+    try:
+        with open(directory + ".failed", "w", encoding="ascii") as not_sure:
+            credited = every_stream(form(), content, written, not_sure)
+    finally:
+        written.close(credited)
+    return 0
+
+
+try:
+    sys.exit(main())
+except (MemoryError, TooLarge):
+    sys.exit(STOPPED_BY_A_LIMIT)
