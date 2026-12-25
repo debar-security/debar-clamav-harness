@@ -2412,11 +2412,18 @@ const SZDD_FILE: &[u8] = b"SZDD a file that keeps a letter of its name";
 const SZDD_CONTENT: &[u8] = b"what the file that keeps a letter holds";
 const ONENOTE_SECTION: &[u8] = b"\xe4\x52\x5c\x7b a section with a picture";
 const ONENOTE_PICTURE: &[u8] = b"the picture of the section";
-const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 4] = [
+const TWO_BZIP2_STREAMS: &[u8] = b"BZh9 a stream the reference reads, and one it leaves out";
+const EVERY_STREAM: &[u8] = b"what both streams decode to, one after another";
+const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 5] = [
     (Extractor::TnefContent, TNEF_FILE, TNEF_BODY),
     (Extractor::HelpFileParts, HELP_FILE, HELP_FILE_STRETCH),
     (Extractor::SzddContent, SZDD_FILE, SZDD_CONTENT),
     (Extractor::OneNoteContent, ONENOTE_SECTION, ONENOTE_PICTURE),
+    (
+        Extractor::CompressedStreams,
+        TWO_BZIP2_STREAMS,
+        EVERY_STREAM,
+    ),
 ];
 
 #[test]

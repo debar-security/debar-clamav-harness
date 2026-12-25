@@ -780,6 +780,7 @@ while [ $# -ge 2 ]; do
     extract_parts_with lha-parts "$object" "$directory"
     extract_parts_with xml-and-xar-parts "$object" "$directory"
     extract_parts_with tnef-content "$object" "$directory"
+    extract_parts_with compressed-streams "$object" "$directory"
     extract_parts_with zip-members-listed-behind-bytes "$object" "$directory"
     extract_parts_with zip-member-record "$object" "$directory"
     extract_parts_with egg-parts "$object" "$directory"
