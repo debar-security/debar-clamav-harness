@@ -774,5 +774,6 @@ while [ $# -ge 2 ]; do
     extract_parts_with help-file-parts "$object" "$directory"
     extract_parts_with szdd-content "$object" "$directory"
     extract_parts_with onenote-content "$object" "$directory"
+    extract_parts_with zip-content-before-damage "$object" "$directory"
     : > "$directory/extraction.finished" || exit 1
 done

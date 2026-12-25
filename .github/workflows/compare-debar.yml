@@ -17,7 +17,7 @@ on:
       - "*known-differences*.jsonl"
       - "debar-expected-*.jsonl"
       - "debar-refused-*.jsonl"
-      - debar-additions.jsonl
+      - debar-additions*.jsonl
       - fixtures/**
       - builder/**
       - harness/**
