@@ -444,11 +444,86 @@ fn without_every_match_a_name_of_another_class_than_the_reference_reports_is_a_d
     let debar = top_level_detecting(Verdict::StrongIndicator, &["PUA.Win.Tool.Packed-1"]);
     assert_eq!(
         first_match_kinds(&reference, &reference_every_match, &debar),
-        [DifferenceKind::DetectionOfAnotherClass {
-            debar_path: path(&[]),
-            signature: "PUA.Win.Tool.Packed-1".to_owned(),
-        }]
+        [
+            DifferenceKind::VerdictWithoutItsDetection {
+                debar: Verdict::StrongIndicator,
+            },
+            DifferenceKind::DetectionOfAnotherClass {
+                debar_path: path(&[]),
+                signature: "PUA.Win.Tool.Packed-1".to_owned(),
+            },
+        ]
     );
+}
+
+fn without_its_detection(debar: Verdict) -> DifferenceKind {
+    DifferenceKind::VerdictWithoutItsDetection { debar }
+}
+
+#[test]
+fn without_every_match_a_debar_report_that_says_infected_and_names_nothing_is_a_difference() {
+    for (verdict, signature) in [
+        (Verdict::StrongIndicator, "Win.Trojan.Mini-50"),
+        (Verdict::PotentiallyUnwanted, "PUA.Win.Tool.Packed-1"),
+    ] {
+        let reference = top_level_detecting(verdict, &[signature]);
+        let debar = top_level_detecting(verdict, &[]);
+
+        assert_eq!(
+            first_match_kinds(&reference, &reference, &debar),
+            [without_its_detection(verdict)]
+        );
+    }
+}
+
+#[test]
+fn without_every_match_a_strong_verdict_that_names_only_unwanted_detections_is_a_difference() {
+    let names = ["PUA.Win.Tool.Packed-1", "Win.Trojan.Mini-50"];
+    let reference = top_level_detecting(Verdict::StrongIndicator, &names);
+    let debar = top_level_detecting(Verdict::StrongIndicator, &["PUA.Win.Tool.Packed-1"]);
+
+    assert_eq!(
+        first_match_kinds(&reference, &reference, &debar),
+        [without_its_detection(Verdict::StrongIndicator)]
+    );
+}
+
+#[test]
+fn a_verdict_without_its_detection_is_a_difference_whatever_the_reference_says() {
+    let debar = top_level_detecting(Verdict::StrongIndicator, &[]);
+    let silent = top_level_detecting(Verdict::NothingFound, &[]);
+
+    assert_eq!(
+        kinds(&debar, &debar),
+        [without_its_detection(Verdict::StrongIndicator)]
+    );
+    assert_eq!(
+        kinds(&silent, &debar),
+        [
+            DifferenceKind::VerdictDiffers {
+                reference: Verdict::NothingFound,
+                debar: Verdict::StrongIndicator,
+            },
+            without_its_detection(Verdict::StrongIndicator),
+        ]
+    );
+}
+
+#[test]
+fn a_verdict_with_its_detection_on_any_object_is_no_difference() {
+    let both = report(
+        Verdict::PotentiallyUnwanted,
+        vec![
+            object(0, None, 0, "CL_TYPE_ZIP", 1),
+            detected(
+                object(1, Some(0), 1, "CL_TYPE_HTML", 2),
+                &["Heuristics.Phishing.Email"],
+            ),
+        ],
+    );
+
+    assert_eq!(kinds(&both, &both), []);
+    assert_eq!(first_match_kinds(&both, &both, &both), []);
 }
 
 #[test]
@@ -495,10 +570,13 @@ fn detections_on_the_top_level_object_have_an_empty_path() {
     );
     assert_eq!(
         kinds(&reference, &debar),
-        [DifferenceKind::DetectionOnlyInReference {
-            path: ObjectPath(vec![]),
-            signature: "Eicar".to_owned(),
-        }]
+        [
+            without_its_detection(Verdict::StrongIndicator),
+            DifferenceKind::DetectionOnlyInReference {
+                path: ObjectPath(vec![]),
+                signature: "Eicar".to_owned(),
+            },
+        ]
     );
 }
 
@@ -1167,6 +1245,7 @@ fn a_debar_only_bound_debar_names_is_a_difference_and_never_left_to_the_run() {
         Limit::SignatureTrustMemory,
         Limit::SpillSpace,
         Limit::ProgramWork,
+        Limit::ProgramTime,
         Limit::ProgramState,
         Limit::ProgramBuffers,
         Limit::HeldTypeFinds,
@@ -1235,4 +1314,70 @@ fn a_file_the_reference_detected_inside_a_cabinet_debar_left_undecoded_is_still_
             },
         ]
     );
+}
+
+#[test]
+fn a_difference_says_what_differs_where_and_on_which_side() {
+    let at = path(&[2]);
+    let html = Some("CL_TYPE_HTML".to_owned());
+    let hash = "020202020202";
+    let deeper = format!("{hash} > 030303030303");
+    for (kind, text) in [
+        (
+            without_its_detection(Verdict::StrongIndicator),
+            "Debar's verdict names no detection of its class: strong_indicator".to_owned(),
+        ),
+        (
+            DifferenceKind::ObjectOnlyInReference {
+                path: at.clone(),
+                file_type: html.clone(),
+                detections: vec!["Html.Big".to_owned()],
+            },
+            format!(r#"object only in reference at {hash}: CL_TYPE_HTML ["Html.Big"]"#),
+        ),
+        (
+            DifferenceKind::ObjectOnlyInDebar {
+                path: at.clone(),
+                debar_path: at.clone(),
+                file_type: None,
+                container_type: html,
+                detections: Vec::new(),
+            },
+            format!("object only in Debar at {hash}: untyped []"),
+        ),
+        (
+            DifferenceKind::DepthDiffers {
+                path: at.clone(),
+                reference: 1,
+                debar: 2,
+            },
+            format!("depth differs at {hash}: reference 1, Debar 2"),
+        ),
+        (
+            DifferenceKind::SizeDiffers {
+                path: at.clone(),
+                reference: 3,
+                debar: 4,
+            },
+            format!("size differs at {hash}: reference 3, Debar 4"),
+        ),
+        (
+            DifferenceKind::DetectionOnlyInDebar {
+                path: at.clone(),
+                debar_path: at.clone(),
+                signature: "Html.Big".to_owned(),
+            },
+            format!("detection only in Debar at {hash}: Html.Big"),
+        ),
+        (
+            DifferenceKind::DetectionOnlyInDebar {
+                path: at,
+                debar_path: path(&[2, 3]),
+                signature: "Html.Big".to_owned(),
+            },
+            format!("detection only in Debar at {hash} (Debar's object {deeper}): Html.Big"),
+        ),
+    ] {
+        assert_eq!(kind.to_string(), text);
+    }
 }

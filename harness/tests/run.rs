@@ -13,8 +13,8 @@ use harness::matching::Matching;
 use harness::no_follow;
 use harness::observer::{
     RunUntilStalled, database_copy_arguments, extractor_size_limit_environment,
-    observe_until_settled, observer_container_arguments, observer_error_log, output_within,
-    run_chunks_until_one_fails, run_until_stalled,
+    observe_until_settled, observer_container_arguments, observer_container_name,
+    observer_error_log, output_within, run_chunks_until_one_fails, run_until_stalled,
 };
 use harness::run::{RunError, compare_reports, copy_database_files};
 use harness::scan_options::{ScanOptions, ScanOptionsError, SizeLimitsInForce};
@@ -545,6 +545,27 @@ fn the_debar_command_output_never_reaches_the_harness_output() {
             .matches(FORGED_ROW)
             .count(),
         2
+    );
+}
+
+#[test]
+fn runs_that_each_have_the_same_process_number_in_a_container_of_their_own_name_no_container_alike()
+{
+    let started = SystemTime::now();
+    let a_moment_later = started + Duration::from_nanos(1);
+
+    let names = BTreeSet::from([
+        observer_container_name(1, started, 0),
+        observer_container_name(1, started, 1),
+        observer_container_name(1, a_moment_later, 0),
+        observer_container_name(2, started, 0),
+    ]);
+
+    assert_eq!(names.len(), 4);
+    assert!(
+        names
+            .iter()
+            .all(|name| name.starts_with("harness-observer-"))
     );
 }
 

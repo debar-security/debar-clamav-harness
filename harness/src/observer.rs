@@ -3,17 +3,20 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::io::Read;
+use std::num::NonZeroUsize;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::inputs::Inputs;
 use crate::matching::Matching;
 use crate::no_follow;
 use crate::scan_options::{ScanOptions, SizeLimitsInForce};
+use crate::side_by_side::side_by_side;
 
 pub const PINNED_IMAGE: &str = include_str!("../../observer-image");
 const DATABASE_DIRECTORY_IN_IMAGE: &str = "/var/lib/clamav/.";
@@ -34,6 +37,7 @@ const TIME_LIMIT_PER_DOCKER_CALL: Duration = Duration::from_secs(20);
 const OBSERVER_ERROR_LOG_SUFFIX: &str = ".observer-errors.log";
 
 static CONTAINERS_STARTED: AtomicUsize = AtomicUsize::new(0);
+static FIRST_CONTAINER_NAMED_AT: LazyLock<SystemTime> = LazyLock::new(SystemTime::now);
 const INDEPENDENT_EXTRACTOR_IN_IMAGE: &str = "/usr/local/bin/independent-extract";
 const EXTRACTED_MOUNT: &str = "/extracted";
 const EXTRACTOR_MAX_FILE_SIZE_VARIABLE: &str = "INDEPENDENT_EXTRACT_REFERENCE_MAX_FILE_SIZE";
@@ -47,6 +51,7 @@ pub struct Observer {
     image: String,
     time_limit_per_input: Option<Duration>,
     run_labels: Vec<String>,
+    containers_at_once: NonZeroUsize,
 }
 
 pub enum RunUntilStalled {
@@ -82,12 +87,19 @@ impl Observer {
             image: image.trim().to_owned(),
             time_limit_per_input: None,
             run_labels: Vec::new(),
+            containers_at_once: NonZeroUsize::MIN,
         }
     }
 
     #[must_use]
     pub fn with_run_label(mut self, label: String) -> Self {
         self.run_labels.push(label);
+        self
+    }
+
+    #[must_use]
+    pub fn with_containers_at_once(mut self, containers_at_once: NonZeroUsize) -> Self {
+        self.containers_at_once = containers_at_once;
         self
     }
 
@@ -206,16 +218,20 @@ impl Observer {
         scan: &Observation<'_>,
     ) -> Result<Vec<PathBuf>, ObserverError> {
         let every_input: Vec<usize> = (0..inputs.relative_paths().len()).collect();
-        match self.observe_batch(inputs, scan, &every_input)? {
-            BatchOutcome::EveryInputObserved => Ok(every_input
-                .iter()
-                .map(|index| report_path(scan.reports, *index))
-                .collect()),
-            BatchOutcome::SomeInputsNotObserved(output) => Err(ObserverError::DockerFailed {
-                step: RUN_STEP,
-                output,
-            }),
-        }
+        let batches: Vec<&[usize]> = every_input.chunks(INPUTS_PER_CONTAINER).collect();
+        side_by_side(self.containers_at_once, &batches, |_, batch| {
+            match self.observe_batch(inputs, scan, batch)? {
+                BatchOutcome::EveryInputObserved => Ok(()),
+                BatchOutcome::SomeInputsNotObserved(output) => Err(ObserverError::DockerFailed {
+                    step: RUN_STEP,
+                    output,
+                }),
+            }
+        })?;
+        Ok(every_input
+            .iter()
+            .map(|index| report_path(scan.reports, *index))
+            .collect())
     }
 
     pub fn observe_each(
@@ -275,10 +291,10 @@ impl Observer {
             .collect();
         let mut interrupted = None;
         run_chunks_until_one_fails(&pairs, INPUTS_PER_CONTAINER, |chunk| {
-            let name = format!(
-                "harness-observer-{}-{}",
+            let name = observer_container_name(
                 std::process::id(),
-                CONTAINERS_STARTED.fetch_add(1, Ordering::Relaxed)
+                *FIRST_CONTAINER_NAMED_AT,
+                CONTAINERS_STARTED.fetch_add(1, Ordering::Relaxed),
             );
             let mut arguments = observer_container_arguments(
                 &self.image,
@@ -583,6 +599,18 @@ fn stalled_status() -> ExitStatus {
 }
 
 const WAIT_STATUS_OF_EXIT_CODE_124: i32 = 0x7c00;
+
+#[must_use]
+pub fn observer_container_name(
+    process: u32,
+    first_named_at: SystemTime,
+    containers_before: usize,
+) -> String {
+    let nanoseconds = first_named_at
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    format!("harness-observer-{process}-{nanoseconds}-{containers_before}")
+}
 
 #[must_use]
 pub fn observer_container_arguments(

@@ -174,6 +174,17 @@ fn compare_with(
             debar: debar.verdict(),
         });
     }
+    if let Some(class) = DetectionClass::reported_by(debar.verdict())
+        && !every_detection(debar)
+            .iter()
+            .any(|signature| DetectionClass::of(signature) == class)
+    {
+        comparison
+            .kinds
+            .push(DifferenceKind::VerdictWithoutItsDetection {
+                debar: debar.verdict(),
+            });
+    }
     comparison.kinds.extend(
         limits_only_in_debar
             .iter()
@@ -235,6 +246,7 @@ impl Bound {
             | Limit::SignatureTrustMemory
             | Limit::SpillSpace
             | Limit::ProgramWork
+            | Limit::ProgramTime
             | Limit::ProgramState
             | Limit::ProgramBuffers
             | Limit::HeldTypeFinds
@@ -270,11 +282,6 @@ impl Bound {
             | Limit::EmailMimeParts => Self::SharedWithTheReference,
         }
     }
-}
-
-#[must_use]
-pub const fn left_to_the_run_on_every_input(limit: Limit) -> bool {
-    matches!(Bound::of(limit), Bound::DamageInTheInput)
 }
 
 fn sort_debar_limits(

@@ -1,0 +1,240 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import base64
+import bz2
+import gzip
+import io
+import lzma
+import random
+import struct
+import sys
+import tarfile
+import zipfile
+import zlib
+
+destination = sys.argv[1]
+generator = random.Random("debar-clamav-harness-switches-1")
+AHEAD = bytes(byte if byte < 0x20 else 0x90 for byte in generator.randbytes(3000))
+MAIL = b"From: a@sender.test\nSubject: news\nMIME-Version: 1.0\n"
+ENCODED = b"Content-Transfer-Encoding: base64\n\n"
+LINES_AHEAD = b"plain words on a line\n" * 80
+
+
+def write(name, content):
+    with open(f"{destination}/switch-{name}", "wb") as file:
+        file.write(content)
+
+
+def marked(kind):
+    return f"INSIDE-{kind.upper()}-HERE\n".encode() * 3
+
+
+def gzip_of(content):
+    return gzip.compress(content, mtime=0)
+
+
+def tar_holding(content):
+    archive_bytes = io.BytesIO()
+    with tarfile.open(fileobj=archive_bytes, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+        entry = tarfile.TarInfo("a.gz")
+        entry.size = len(content)
+        archive.addfile(entry, io.BytesIO(content))
+    return archive_bytes.getvalue()
+
+
+def old_tar_holding(content):
+    archive = bytearray(tar_holding(content))
+    archive[257:265] = bytes(8)
+    archive[148:156] = b" " * 8
+    archive[148:156] = b"%06o\0 " % sum(archive[:512])
+    return bytes(archive)
+
+
+def cpio_new(magic):
+    def entry(name, content):
+        checksum = sum(content) if magic == b"070702" else 0
+        fields = (1, 0o100644, 0, 0, 1, 0, len(content), 0, 0, 0, 0, len(name) + 1, checksum)
+        header = magic + b"".join(b"%08X" % field for field in fields) + name + b"\0"
+        header += bytes(-len(header) % 4)
+        return header + content + bytes(-len(content) % 4)
+
+    return lambda content: entry(b"a.gz", content) + entry(b"TRAILER!!!", b"")
+
+
+def cpio_odc(content):
+    def entry(name, content):
+        return (b"070707" + b"%06o" * 7 % (1, 1, 0o100644, 0, 0, 1, 0) + b"%011o%06o%011o"
+                % (0, len(name) + 1, len(content)) + name + b"\0" + content)
+
+    return entry(b"a.gz", content) + entry(b"TRAILER!!!", b"")
+
+
+def cpio_old(content):
+    def entry(name, content):
+        name += b"\0"
+        header = struct.pack("<13H", 0o70707, 1, 1, 0o100644, 0, 0, 1, 0, 0, 0, len(name),
+                             len(content) >> 16, len(content) & 0xffff)
+        return header + name + bytes(len(name) % 2) + content + bytes(len(content) % 2)
+
+    return entry(b"a.gz", content) + entry(b"TRAILER!!!", b"")
+
+
+def zip_holding(content, name="a.gz", ahead=()):
+    archive_bytes = io.BytesIO()
+    with zipfile.ZipFile(archive_bytes, "w") as archive:
+        for entry_name, entry_content in (*ahead, (name, content)):
+            entry = zipfile.ZipInfo(entry_name, date_time=(1980, 1, 1, 0, 0, 0))
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(entry, entry_content)
+    return archive_bytes.getvalue()
+
+
+def word_document_holding(content):
+    return zip_holding(content, "word/media/a.gz",
+                       (("[Content_Types].xml", "<Types/>"), ("word/document.xml", "<a/>")))
+
+
+def seven_zip_holding(content):
+    streams = (b"\x04\x06\x00\x01\x09" + bytes([len(content)]) + b"\x00"
+               + b"\x07\x0b\x01\x00\x01\x01\x00\x0c" + bytes([len(content)])
+               + b"\x00\x08\x0a\x01" + struct.pack("<I", zlib.crc32(content)) + b"\x00\x00")
+    name = "a.gz\0".encode("utf-16-le")
+    header = (b"\x01" + streams + b"\x05\x01\x11" + bytes([1 + len(name)]) + b"\x00" + name
+              + b"\x00\x00")
+    place = struct.pack("<QQI", len(content), len(header), zlib.crc32(header))
+    return (b"7z\xbc\xaf\x27\x1c\x00\x04" + struct.pack("<I", zlib.crc32(place)) + place + content
+            + header)
+
+
+def rar_holding(content):
+    def block(kind, flags, body):
+        fields = struct.pack("<BHH", kind, flags, 7 + len(body)) + body
+        return struct.pack("<H", zlib.crc32(fields) & 0xffff) + fields
+
+    entry = struct.pack("<IIBIIBBHI", len(content), len(content), 3, zlib.crc32(content),
+                        0x5c210000, 20, 0x30, 4, 0o100644) + b"a.gz"
+    return (b"Rar!\x1a\x07\x00" + block(0x73, 0, bytes(6)) + block(0x74, 0x8000, entry) + content
+            + block(0x7b, 0x4000, b""))
+
+
+def cabinet_holding(content):
+    name = b"a.gz\0"
+    folder_at = 36
+    files_at = folder_at + 8
+    data_at = files_at + 16 + len(name)
+    size = data_at + 8 + len(content)
+    header = (b"MSCF" + struct.pack("<IIIIIBBHHHHH", 0, size, 0, files_at, 0, 3, 1, 1, 1, 0, 1, 0))
+    folder = struct.pack("<IHH", data_at, 1, 0)
+    entry = struct.pack("<IIHHHH", len(content), 0, 0, 0x21, 0, 0x20) + name
+    return header + folder + entry + struct.pack("<IHH", 0, len(content), len(content)) + content
+
+
+def ole2_holding(content):
+    sector = 512
+    stream = content.ljust(4096, b"\0")
+    sectors = len(stream) // sector
+    end, free = 0xfffffffe, 0xffffffff
+    table = [0xfffffffd, end] + [2 + index + 1 for index in range(sectors - 1)] + [end]
+    table += [free] * (sector // 4 - len(table))
+
+    def entry(name, kind, start, size, child=free):
+        name = name.encode("utf-16-le")
+        return (name.ljust(64, b"\0") + struct.pack("<HBBIII", len(name) + 2, kind, 1, free, free, child)
+                + bytes(36) + struct.pack("<IQ", start, size))
+
+    directory = entry("Root Entry", 5, end, 0, 1) + entry("Contents", 2, 2, len(stream))
+    header = (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(16)
+              + struct.pack("<HHHHH", 0x3e, 3, 0xfffe, 9, 6) + bytes(6)
+              + struct.pack("<IIIIIIIIII", 0, 1, 1, 0, 4096, end, 0, end, 0, 0) + b"\xff" * 432)
+    return (header + struct.pack(f"<{len(table)}I", *table) + directory.ljust(sector, b"\0")
+            + stream)
+
+
+def pdf_holding(stored, dictionary):
+    return (b"%PDF-1.4\n1 0 obj\n<</Type/EmbeddedFile/Length " + str(len(stored)).encode()
+            + dictionary + b">>\nstream\n" + stored
+            + b"\nendstream\nendobj\ntrailer\n<</Size 2>>\n%%EOF\n")
+
+
+def lzw_in_hexadecimal(content):
+    clear, end = 256, 257
+    bits = "".join(f"{code:09b}" for code in (clear, *content, end))
+    bits += "0" * (-len(bits) % 8)
+    return bytes(int(bits[at:at + 8], 2) for at in range(0, len(bits), 8)).hex().encode() + b">"
+
+
+def rtf_holding(content):
+    package = (b"\x02\x00a.gz\0a.gz\0\x00\x00\x03\x00" + struct.pack("<I", 5) + b"a.gz\0"
+               + struct.pack("<I", len(content)) + content)
+    data = (struct.pack("<III", 0x501, 2, 8) + b"Package\0" + bytes(8)
+            + struct.pack("<I", len(package)) + package)
+    return b"{\\rtf1 {\\object\\objemb{\\*\\objdata " + data.hex().encode() + b"}}}"
+
+
+def flash_holding(content):
+    return b"CWS\x06" + struct.pack("<I", 8 + len(content)) + zlib.compress(content)
+
+
+def mail_holding(content, kind=b"application/x"):
+    return MAIL + b"Content-Type: " + kind + b"\n" + ENCODED + base64.encodebytes(content)
+
+
+def web_archive_holding(content):
+    return (b"MIME-Version: 1.0\nContent-Type: multipart/related; boundary=B\n\n--B\n"
+            b"Content-Type: application/x\n" + ENCODED + base64.encodebytes(content) + b"--B--\n")
+
+
+for kind, holding in (
+    ("tar", tar_holding),
+    ("old-tar", old_tar_holding),
+    ("cpio-newc", cpio_new(b"070701")),
+    ("cpio-crc", cpio_new(b"070702")),
+    ("cpio-odc", cpio_odc),
+    ("cpio-old", cpio_old),
+    ("zip", zip_holding),
+    ("word", word_document_holding),
+    ("7z", seven_zip_holding),
+    ("rar", rar_holding),
+    ("cab", cabinet_holding),
+    ("ole2", ole2_holding),
+    ("rtf", rtf_holding),
+):
+    write(kind, holding(gzip_of(marked(kind))))
+write("rar-of-text", rar_holding(marked("text-in-rar")))
+write("ole2-of-text", ole2_holding(marked("text-in-ole2")))
+for kind, holding in (("zip", zip_holding), ("7z", seven_zip_holding), ("rar", rar_holding),
+                      ("cab", cabinet_holding)):
+    write(f"{kind}-after-other-bytes", AHEAD + holding(gzip_of(marked(kind))))
+for kind, holding in (
+    ("gzip", gzip_of),
+    ("bzip2", bz2.compress),
+    ("xz", lambda content: lzma.compress(content, check=lzma.CHECK_CRC32)),
+    ("pdf", lambda content: pdf_holding(zlib.compress(content), b"/Filter/FlateDecode")),
+    ("pdf-lzw", lambda content: pdf_holding(lzw_in_hexadecimal(content),
+                                            b"/Filter[/ASCIIHexDecode/LZWDecode]")),
+    ("flash", flash_holding),
+    ("mail", mail_holding),
+    ("web-archive", web_archive_holding),
+):
+    write(kind, holding(marked(kind)))
+write("pdf-names", pdf_holding(zlib.compress(b"x"), b"/#46ilter/FlateDecode"))
+write("mail-after-other-lines",
+      LINES_AHEAD + b"some   NORMALISED   words\n" + mail_holding(marked("late-mail")))
+
+PAGE = (b"<html><body>PAGE<!--bytes--><P>PAGE<!--x-->VIEW</P> Caf&Eacute; caf&eacute; "
+        b"<a href=\"a&amp;b\">letter &#65;. wide &#x141;. high &#233;. "
+        b"<script>  call ( \"a\" + \"b\" ) ;  </script> end &eacute")
+TEXT = b"some   NORMALISED   words\tand more\n"
+write("page", PAGE)
+write("page-after-other-lines", LINES_AHEAD + b"some   NORMALISED   words\n" + PAGE)
+write("page-in-mail", mail_holding(PAGE, b"text/html"))
+write("text", TEXT)
+write("text-in-mail", mail_holding(TEXT, b"text/plain"))
+write("expressions", AHEAD[:100] + b"FLAGMARK word one\nword two\nword three\n" + AHEAD[:100])
+write("expressions-at-the-start", b"FLAGMARK word one\nword two\n")
+PYTHON

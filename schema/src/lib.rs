@@ -105,6 +105,7 @@ every_limit! {
     SignatureTrustMemory => "signature-trust-memory",
     SpillSpace => "spill-space",
     ProgramWork => "program-work",
+    ProgramTime => "program-time",
     ProgramState => "program-state",
     ProgramBuffers => "program-buffers",
     HeldTypeFinds => "type-finds",

@@ -788,9 +788,9 @@ fn the_known_differences_refuse_every_kind_of_addition() {
 #[test]
 fn the_known_differences_refuse_a_stronger_verdict_from_debar_and_keep_a_weaker_one() {
     for stronger in [
-        r#"{"kind":"verdict_differs","reference":"nothing_found","debar":"strong_indicator"}"#,
-        r#"{"kind":"verdict_differs","reference":"potentially_unwanted","debar":"strong_indicator"}"#,
-        r#"{"kind":"verdict_differs","reference":"nothing_found","debar":"potentially_unwanted","gap":"a gap"}"#,
+        r#"{"input":"abababababababababababababababababababababababababababababababab","kind":"verdict_differs","reference":"nothing_found","debar":"strong_indicator"}"#,
+        r#"{"input":"abababababababababababababababababababababababababababababababab","kind":"verdict_differs","reference":"potentially_unwanted","debar":"strong_indicator"}"#,
+        r#"{"input":"abababababababababababababababababababababababababababababababab","kind":"verdict_differs","reference":"nothing_found","debar":"potentially_unwanted","gap":"a gap"}"#,
     ] {
         assert!(
             matches!(
@@ -801,9 +801,9 @@ fn the_known_differences_refuse_a_stronger_verdict_from_debar_and_keep_a_weaker_
         );
     }
     for weaker_or_unordered in [
-        r#"{"kind":"verdict_differs","reference":"strong_indicator","debar":"nothing_found"}"#,
-        r#"{"kind":"verdict_differs","reference":"trusted","debar":"strong_indicator"}"#,
-        r#"{"kind":"verdict_differs","debar":"nothing_found","gap":"a gap"}"#,
+        r#"{"input":"abababababababababababababababababababababababababababababababab","kind":"verdict_differs","reference":"strong_indicator","debar":"nothing_found"}"#,
+        r#"{"input":"abababababababababababababababababababababababababababababababab","kind":"verdict_differs","reference":"trusted","debar":"strong_indicator"}"#,
+        r#"{"input":"abababababababababababababababababababababababababababababababab","kind":"verdict_differs","reference":"potentially_unwanted","debar":"nothing_found","gap":"a gap"}"#,
     ] {
         assert!(
             KnownDifferences::read(weaker_or_unordered.as_bytes()).is_ok(),
@@ -2052,4 +2052,199 @@ fn the_committed_additions_admit_the_parts_of_an_ole2_document_and_what_they_hol
         ),
         []
     );
+}
+
+const ZIP_TYPE: &str = "CL_TYPE_ZIP";
+
+fn damaged_member_admission() -> &'static str {
+    r#"{"kind":"object_only_in_debar","container_type":"CL_TYPE_ZIP","cause":"The reference drops what a ZIP member decodes to when its data is damaged","verified_cause":"zip-content-before-damage"}"#
+}
+
+fn a_damaged_member_holding_an_archive_and_its_member() -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_ZIP", ZIP_TYPE),
+        only_in_debar_at(&[7, 8], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+        detected_at(&[7]),
+        detected_at(&[7, 8]),
+    ]
+}
+
+#[test]
+fn what_a_damaged_zip_member_held_admits_what_lies_in_it_and_each_detection_passes_by_its_own_proof()
+ {
+    let member_alone = &a_damaged_member_holding_an_archive_and_its_member()[..3];
+    assert_eq!(
+        judged(
+            &[damaged_member_admission()],
+            &[(&[7], Extractor::ZipContentBeforeDamage)],
+            member_alone.to_vec(),
+        ),
+        []
+    );
+
+    let its_member = [0, 1, 3]
+        .map(|at| a_damaged_member_holding_an_archive_and_its_member()[at].clone())
+        .to_vec();
+    assert_eq!(
+        judged(
+            &[damaged_member_admission()],
+            &[
+                (&[7], Extractor::ZipContentBeforeDamage),
+                (&[7, 8], Extractor::Zip)
+            ],
+            its_member,
+        ),
+        []
+    );
+}
+
+#[test]
+fn a_detection_in_a_damaged_zip_member_fails_while_only_7_zip_found_what_it_held() {
+    let member_only = [0, 1, 3]
+        .map(|at| a_damaged_member_holding_an_archive_and_its_member()[at].clone())
+        .to_vec();
+
+    assert_eq!(
+        judged(
+            &[damaged_member_admission()],
+            &[(&[7], Extractor::Zip), (&[7, 8], Extractor::Zip)],
+            member_only,
+        ),
+        [failing(
+            detected_at(&[7, 8]),
+            AdditionFailure::AdmittedCauseNotVerified {
+                debar_path: ObjectPath(vec![sha(7)]),
+                extractors: BTreeSet::from([Extractor::Zip]),
+            }
+        )]
+    );
+}
+
+#[test]
+fn a_zip_attached_to_a_mail_message_is_admitted_as_both_kinds_say() {
+    let differences = || {
+        vec![
+            only_in_debar_at(&[7], ZIP_TYPE, MAIL_TYPE),
+            only_in_debar_at(&[7, 8], "CL_TYPE_ZIP", ZIP_TYPE),
+            only_in_debar_at(&[7, 8, 9], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+            detected_at(&[7, 8, 9]),
+        ]
+    };
+    let links: &[Link] = &[
+        (&[7], Extractor::MailParts),
+        (&[7, 8], Extractor::ZipContentBeforeDamage),
+        (&[7, 8, 9], Extractor::Zip),
+    ];
+
+    for rules in [
+        [mail_part_admission(), damaged_member_admission()],
+        [damaged_member_admission(), mail_part_admission()],
+    ] {
+        assert_eq!(judged(&rules, links, differences()), [], "{rules:?}");
+    }
+}
+
+#[test]
+fn the_committed_additions_admit_what_a_damaged_zip_member_held_and_what_lies_in_it() {
+    let member_only = [0, 1, 3]
+        .map(|at| a_damaged_member_holding_an_archive_and_its_member()[at].clone())
+        .to_vec();
+
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions-zip-damage.jsonl")],
+            &[
+                (&[7], Extractor::ZipContentBeforeDamage),
+                (&[7, 8], Extractor::Zip)
+            ],
+            member_only,
+        ),
+        []
+    );
+}
+
+#[test]
+fn an_object_only_debar_reached_in_a_zip_archive_fails_every_job_but_the_one_over_damaged_members()
+{
+    let invented = only_in_debar_at(&[7], "CL_TYPE_BINARY_DATA", ZIP_TYPE);
+
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions.jsonl")],
+            &[(&[7], Extractor::Zip)],
+            vec![invented.clone()],
+        ),
+        [failing(invented.clone(), AdditionFailure::NotListed)]
+    );
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions-zip-damage.jsonl")],
+            &[(&[7], Extractor::Zip)],
+            vec![invented],
+        ),
+        []
+    );
+}
+
+#[test]
+fn a_rule_that_admits_nothing_in_a_run_is_reported_and_one_that_admits_an_object_is_not() {
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &additions(&format!("{}\n{}", zip64_admission(), mail_part_admission())),
+        &Proofs::default(),
+        &inputs(&[1]),
+        vec![only_in_debar_at(&[7], "CL_TYPE_HTML", "CL_TYPE_ZIP")],
+    );
+
+    let not_used: Vec<String> = judgement
+        .additions
+        .rules_not_used
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        not_used,
+        [r#"{"container_type":"CL_TYPE_MAIL","kind":"object_only_in_debar"}"#]
+    );
+    assert!(!judgement.fails());
+}
+
+#[test]
+fn an_admitted_object_that_names_an_input_is_admitted_on_that_input_and_no_other() {
+    let object = |input| Difference {
+        input: sha(input),
+        ..only_in_debar_at(&[7], "CL_TYPE_HTML", "CL_TYPE_ZIP")
+    };
+    let line = format!(
+        r#"{},{ZIP64_CAUSE},"verified_cause":"zip64-entry"}}"#,
+        serde_json::to_string(&object(1))
+            .unwrap()
+            .strip_suffix('}')
+            .unwrap()
+    );
+    let additions = additions(&line);
+
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &additions,
+        &Proofs::default(),
+        &inputs(&[1, 2]),
+        vec![object(2), object(1)],
+    );
+
+    assert_eq!(additions.len(), 1);
+    assert_eq!(
+        judgement.additions.failing,
+        [failing(object(2), AdditionFailure::NotListed)]
+    );
+    assert_eq!(judgement.additions.passing.len(), 1);
+    assert_eq!(judgement.additions.rules_not_used.len(), 0);
+}
+
+#[test]
+fn the_additions_count_their_rules_with_the_lines_that_name_an_input() {
+    let additions = additions(&zip64_admission());
+
+    assert_eq!(additions.len(), 1);
+    assert!(!additions.is_empty());
 }

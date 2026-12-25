@@ -58,7 +58,7 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Zip,
         Self::Zip64Entries,
         Self::PdfAttachments,
@@ -67,6 +67,7 @@ impl Extractor {
         Self::RarEndingAnUnsearchedObject,
         Self::MailParts,
         Self::Ole2Parts,
+        Self::ZipContentBeforeDamage,
     ];
 
     #[must_use]
@@ -80,6 +81,7 @@ impl Extractor {
             Self::RarEndingAnUnsearchedObject => "rar-ending-an-unsearched-object",
             Self::MailParts => "mail-parts",
             Self::Ole2Parts => "ole2-parts",
+            Self::ZipContentBeforeDamage => "zip-content-before-damage",
         }
     }
 
@@ -90,7 +92,8 @@ impl Extractor {
             | Self::RarExtraContent
             | Self::RarEndingAnUnsearchedObject
             | Self::MailParts
-            | Self::Ole2Parts => true,
+            | Self::Ole2Parts
+            | Self::ZipContentBeforeDamage => true,
             Self::Zip | Self::Rar => false,
         }
     }
@@ -147,6 +150,7 @@ pub enum Extractor {
     RarEndingAnUnsearchedObject,
     MailParts,
     Ole2Parts,
+    ZipContentBeforeDamage,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -300,6 +304,7 @@ impl ProvableIn {
             DifferenceKind::DetectionOnlyInDebar { .. }
             | DifferenceKind::DatabasesDiffer { .. }
             | DifferenceKind::VerdictDiffers { .. }
+            | DifferenceKind::VerdictWithoutItsDetection { .. }
             | DifferenceKind::LimitOnlyInDebar { .. }
             | DifferenceKind::ObjectOnlyInReference { .. }
             | DifferenceKind::ObjectOnlyInDebar { .. }
