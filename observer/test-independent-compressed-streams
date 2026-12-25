@@ -1,0 +1,228 @@
+#!/usr/bin/python3 -I
+import bz2
+import lzma
+import pathlib
+import random
+import subprocess
+import sys
+import tempfile
+import unittest
+
+EXTRACTOR, FIXTURES = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, FIXTURES)
+from compressed_files import (
+    A_1_5_GIB_DICTIONARY,
+    A_CHUNK_OF_NO_KIND,
+    X86_FILTER,
+    XZ_MARK,
+    XZ_PIECE_THE_REFERENCE_READS_AT_ONCE,
+    block_header,
+    stored_chunks,
+    up_to_where_the_reference_stops,
+    xz_stream,
+    xz_stream_as_long_as,
+)
+
+A_BLOCK_ENDING_IN_FOUR_EQUAL_BYTES_AND_NO_COUNT = bytes.fromhex(
+    "425a68373141592653593de526bb00000141c0c4010020008020000400200021934c08703dab25c2ee48a70a1207bca4d760"
+)
+LARGEST = 1 << 20
+OPENED = 0
+NOT_A_COMPRESSED_FILE = 3
+STOPPED_BY_A_LIMIT = 4
+MOST_KIB_FOR_A_SMALL_FILE = 128 << 10
+BZIP2_BLOCK_AT_LEVEL_1 = 100_000
+
+
+def text(length, seed):
+    line = f"a line of {seed}. ".encode()
+    return (line * (length // len(line) + 1))[:length]
+
+
+ONE, TWO, THREE = (text(500, f"stream {number}") for number in (1, 2, 3))
+
+
+def noise(length):
+    return random.Random(length).randbytes(length)
+
+
+def with_its_byte_changed(content, at):
+    changed = bytearray(content)
+    changed[at] ^= 0xFF
+    return bytes(changed)
+
+
+class Extraction:
+    def __init__(self, content, largest=LARGEST, most_kib=None):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "compressed")
+            source.write_bytes(content)
+            parts = pathlib.Path(scratch, "parts")
+            parts.mkdir()
+            command = [sys.executable, "-I", EXTRACTOR, source, parts, str(largest)]
+            if most_kib is not None:
+                command = ["sh", "-c", f'ulimit -v {most_kib} && exec "$@"', "sh", *command]
+            run = subprocess.run(command, stderr=subprocess.PIPE, timeout=60)
+            self.status = run.returncode
+            self.errors = run.stderr.decode()
+            self.credited = {part.name: part.read_bytes() for part in parts.iterdir()}
+            failed = pathlib.Path(scratch, "parts.failed")
+            self.refused = failed.read_text().splitlines() if failed.exists() else []
+
+
+class EveryCompressedStream(unittest.TestCase):
+    def assert_credited(self, content, credited, refused=(), **bounds):
+        extraction = Extraction(content, **bounds)
+        self.assertEqual(extraction.errors, "")
+        self.assertEqual(extraction.status, OPENED)
+        self.assertEqual(extraction.credited, {} if credited is None else {"1": credited})
+        self.assertEqual(extraction.refused, list(refused))
+
+    def test_every_stream_of_a_bzip2_file_is_credited_as_one_object(self):
+        self.assert_credited(bz2.compress(ONE) + bz2.compress(TWO), ONE + TWO)
+        self.assert_credited(bz2.compress(ONE) + bz2.compress(TWO, 1) + bz2.compress(THREE), ONE + TWO + THREE)
+        self.assert_credited(bz2.compress(b"") + bz2.compress(TWO), TWO)
+
+    def test_zeros_between_and_behind_streams_are_passed_over(self):
+        for zeros in (1, 3, 4, 70_000):
+            with self.subTest(zeros=zeros):
+                self.assert_credited(bz2.compress(ONE) + bytes(zeros) + bz2.compress(TWO) + bytes(zeros), ONE + TWO)
+        first = up_to_where_the_reference_stops(xz_stream(ONE))
+        self.assert_credited(first + bytes(40) + xz_stream(TWO) + bytes(4), ONE + TWO)
+
+    def test_an_xz_file_with_a_stream_starting_where_the_reference_stops_is_credited_whole(self):
+        content, exactly = xz_stream_as_long_as(XZ_PIECE_THE_REFERENCE_READS_AT_ONCE, ONE, lambda length: text(length, "filler"))
+        self.assert_credited(exactly + xz_stream(TWO), content + TWO)
+        self.assert_credited(up_to_where_the_reference_stops(xz_stream(ONE)) + xz_stream(TWO) + xz_stream(THREE), ONE + TWO + THREE)
+        self.assert_credited(up_to_where_the_reference_stops(xz_stream(ONE) + xz_stream(TWO)) + xz_stream(THREE), ONE + TWO + THREE)
+
+    def test_an_xz_file_whose_zeros_run_past_where_the_reference_stops_is_credited_whole(self):
+        for before in (4, 400):
+            with self.subTest(before=before):
+                first = up_to_where_the_reference_stops(xz_stream(ONE))
+                self.assert_credited(first + bytes(before) + xz_stream(TWO), ONE + TWO)
+
+    def test_an_xz_file_the_reference_reads_to_its_end_is_not_credited(self):
+        for between in (0, 4, 4000):
+            with self.subTest(between=between):
+                self.assert_credited(xz_stream(ONE) + bytes(between) + xz_stream(TWO), None)
+        almost = up_to_where_the_reference_stops(xz_stream(ONE))
+        self.assert_credited(almost[:-4] + xz_stream(TWO), None)
+
+    def test_a_file_with_nothing_in_its_later_streams_is_not_credited(self):
+        at_a_boundary = up_to_where_the_reference_stops(xz_stream(ONE))
+        for content in (
+            bz2.compress(ONE),
+            bz2.compress(ONE) + bytes(100),
+            bz2.compress(ONE) + bz2.compress(b"") + bz2.compress(b""),
+            xz_stream(ONE),
+            at_a_boundary,
+            at_a_boundary + bytes(8),
+            at_a_boundary + xz_stream(),
+        ):
+            with self.subTest(length=len(content)):
+                self.assert_credited(content, None)
+
+    def test_an_empty_stream_between_two_others_is_passed_over(self):
+        self.assert_credited(bz2.compress(ONE) + bz2.compress(b"") + bz2.compress(TWO), ONE + TWO)
+        self.assert_credited(up_to_where_the_reference_stops(xz_stream(ONE)) + xz_stream() + xz_stream(TWO), ONE + TWO)
+
+    def test_a_damaged_later_stream_is_credited_as_far_as_it_decodes(self):
+        content = noise(BZIP2_BLOCK_AT_LEVEL_1 * 2)
+        whole = bz2.compress(content, 1)
+        cut = whole[: len(whole) * 2 // 3]
+        first_block = bz2.BZ2Decompressor().decompress(cut)
+        self.assertLess(0, len(first_block))
+        self.assert_credited(bz2.compress(ONE) + cut, ONE + first_block, ["2\tdamaged-stream"])
+        self.assert_credited(bz2.compress(ONE) + with_its_byte_changed(bz2.compress(TWO), -1), ONE + TWO, ["2\tdamaged-stream"])
+
+        first = up_to_where_the_reference_stops(xz_stream(ONE))
+        for damaged in (
+            xz_stream(TWO, check=lambda content: bytes(4)) + xz_stream(THREE),
+            xz_stream(TWO, data=stored_chunks(TWO) + A_CHUNK_OF_NO_KIND) + xz_stream(THREE),
+            xz_stream(TWO)[:-1] + xz_stream(THREE),
+            xz_stream(TWO)[:-32],
+        ):
+            with self.subTest(length=len(damaged)):
+                self.assert_credited(first + damaged, ONE + TWO, ["2\tdamaged-stream"])
+
+    def test_a_stream_damaged_before_it_decodes_to_anything_adds_nothing(self):
+        self.assert_credited(bz2.compress(ONE) + b"BZh9" + noise(400), None, ["2\tdamaged-stream"])
+        self.assert_credited(bz2.compress(ONE) + bz2.compress(TWO) + b"BZh9", ONE + TWO, ["3\tdamaged-stream"])
+        self.assert_credited(up_to_where_the_reference_stops(xz_stream(ONE)) + XZ_MARK + noise(400), None, ["2\tdamaged-stream"])
+
+    def test_nothing_behind_a_damaged_first_stream_is_credited(self):
+        cut = bz2.compress(ONE)[:-20]
+        self.assert_credited(cut + bz2.compress(TWO), None, ["1\tdamaged-stream"])
+        damaged = up_to_where_the_reference_stops(xz_stream(ONE, check=lambda content: bytes(4)))
+        self.assert_credited(damaged + xz_stream(TWO), None, ["1\tdamaged-stream"])
+
+    def test_bytes_that_are_no_stream_end_what_is_credited(self):
+        self.assert_credited(bz2.compress(ONE) + b"words", None, ["2\tno-stream"])
+        self.assert_credited(bz2.compress(ONE) + bytes(9) + b"BZ", None, ["2\tno-stream"])
+        self.assert_credited(bz2.compress(ONE) + bz2.compress(TWO) + b"words" + bz2.compress(THREE), ONE + TWO, ["3\tno-stream"])
+        self.assert_credited(bz2.compress(ONE) + xz_stream(TWO), None, ["2\tno-stream"])
+        first = up_to_where_the_reference_stops(xz_stream(ONE))
+        self.assert_credited(first + bz2.compress(TWO), None, ["2\tno-stream"])
+
+    def test_zeros_an_xz_file_may_not_hold_between_streams_end_what_is_credited(self):
+        first = up_to_where_the_reference_stops(xz_stream(ONE))
+        self.assert_credited(first + b"\x00" + xz_stream(TWO), None, ["2\tno-stream"])
+        self.assert_credited(first + xz_stream(TWO) + bytes(3) + xz_stream(THREE), ONE + TWO, ["3\tno-stream"])
+
+    def test_a_later_stream_of_filtered_code_is_credited_as_it_unpacks(self):
+        code = b"\xe8\x10\x00\x00\x00\x90" * 200
+        filtered = lzma.compress(code, filters=[{"id": lzma.FILTER_X86}, {"id": lzma.FILTER_LZMA2, "preset": 6}])
+        self.assert_credited(up_to_where_the_reference_stops(xz_stream(ONE)) + filtered, ONE + code)
+
+    def test_nothing_is_credited_of_filtered_code_damaged_part_way(self):
+        code = b"\xe8\x10\x00\x00\x00\x90" * 200
+        damaged = xz_stream(code, data=stored_chunks(code) + A_CHUNK_OF_NO_KIND, header=block_header(filtered_by=[X86_FILTER]))
+        self.assert_credited(up_to_where_the_reference_stops(xz_stream(ONE)) + damaged, None, ["2\tuncertain-end"])
+
+    def test_nothing_is_credited_of_a_bzip2_block_whose_last_run_has_no_length(self):
+        damaged = A_BLOCK_ENDING_IN_FOUR_EQUAL_BYTES_AND_NO_COUNT
+        self.assert_credited(bz2.compress(ONE) + damaged, None, ["2\tuncertain-end"])
+
+    def test_a_file_that_is_not_compressed_these_ways_is_not_opened(self):
+        for content in (b"", b"words", b"BZ", b"x" + bz2.compress(ONE), XZ_MARK[:-1], lzma.compress(ONE, format=lzma.FORMAT_ALONE)):
+            with self.subTest(length=len(content)):
+                extraction = Extraction(content)
+                self.assertEqual(extraction.status, NOT_A_COMPRESSED_FILE)
+                self.assertEqual(extraction.credited, {})
+
+    def test_a_file_or_an_object_larger_than_the_bound_stops_the_extractor(self):
+        just_fits = bz2.compress(bytes(LARGEST // 2)) * 2
+        self.assert_credited(just_fits, bytes(LARGEST))
+        for content in (
+            just_fits + bz2.compress(b"a"),
+            bz2.compress(b"") + bytes(LARGEST),
+            bz2.compress(bytes(LARGEST * 40)) + bz2.compress(b"a"),
+        ):
+            with self.subTest(length=len(content)):
+                self.assertEqual(Extraction(content).status, STOPPED_BY_A_LIMIT)
+
+    def test_a_small_file_that_unpacks_to_much_is_read_in_little_memory(self):
+        unpacked = 400 << 20
+        content = bz2.compress(bytes(unpacked // 2)) * 2
+        extraction = Extraction(content, largest=unpacked, most_kib=MOST_KIB_FOR_A_SMALL_FILE)
+        self.assertEqual((extraction.errors, extraction.status), ("", OPENED))
+        self.assertEqual(len(extraction.credited["1"]), unpacked)
+
+    def test_a_block_asking_for_more_memory_than_the_bound_stops_the_extractor(self):
+        greedy = xz_stream(TWO, header=block_header(dictionary=A_1_5_GIB_DICTIONARY))
+        self.assertEqual(Extraction(up_to_where_the_reference_stops(xz_stream(ONE)) + greedy).status, STOPPED_BY_A_LIMIT)
+
+    def test_what_is_credited_is_what_pythons_own_modules_decode(self):
+        for seed in range(12):
+            chosen = random.Random(seed)
+            contents = [noise(chosen.randrange(5000)) for _ in range(chosen.randrange(2, 6))]
+            bzip2 = b"".join(bz2.compress(content, chosen.randrange(1, 10)) + bytes(chosen.randrange(9)) for content in contents)
+            self.assert_credited(bzip2, b"".join(contents) if any(contents[1:]) else None)
+            first, *later = map(lzma.compress, contents)
+            decoded = lzma.decompress(first + b"".join(later))
+            self.assert_credited(up_to_where_the_reference_stops(first) + b"".join(later), decoded if any(contents[1:]) else None)
+
+
+unittest.main(argv=sys.argv[:1])

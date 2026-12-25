@@ -94,7 +94,8 @@ on:
           kind of line in the lists of monitored and allowed addresses, and others no line
           reports, to scan with the databases fixtures/mail-links-databases), zip-damage (ZIP and
           Office Open XML archives with a member whose compressed data is damaged part way, and
-          the look-alikes the reference scans or that hold nothing to scan), old-archives (LHA
+          the look-alikes the reference scans or that hold nothing to scan), compressed-streams (bzip2
+          and xz files with streams the reference leaves out, and others with none), old-archives (LHA
           archives, whole, damaged and with parts the reference leaves out) and switches (a file
           for each thing a line of a .cfg database turns off or changes, to scan with the databases
           fixtures/switches-off-databases or fixtures/switches-changed-databases).

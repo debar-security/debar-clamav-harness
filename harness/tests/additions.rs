@@ -1985,8 +1985,28 @@ fn a_detection_in_an_ole2_part_fails_while_the_ole2_extractor_did_not_find_the_p
 }
 
 const TNEF_TYPE: &str = "CL_TYPE_TNEF";
-const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor); 1] =
-    [(TNEF_TYPE, "tnef-content", Extractor::TnefContent)];
+const BZIP2_TYPE: &str = "CL_TYPE_BZ";
+const XZ_TYPE: &str = "CL_TYPE_XZ";
+const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor, &str); 3] = [
+    (
+        TNEF_TYPE,
+        "tnef-content",
+        Extractor::TnefContent,
+        include_str!("../../debar-additions.jsonl"),
+    ),
+    (
+        BZIP2_TYPE,
+        "compressed-streams",
+        Extractor::CompressedStreams,
+        include_str!("../../debar-additions-compressed-streams.jsonl"),
+    ),
+    (
+        XZ_TYPE,
+        "compressed-streams",
+        Extractor::CompressedStreams,
+        include_str!("../../debar-additions-compressed-streams.jsonl"),
+    ),
+];
 
 fn admission_of(container_type: &str, verified_cause: &str) -> String {
     format!(
@@ -2004,10 +2024,9 @@ fn an_archive_only_debar_reads_and_its_member(container_type: &str) -> Vec<Diffe
 }
 
 #[test]
-fn what_only_debar_reads_of_a_tnef_file_passes_with_what_it_holds_by_its_own_proof() {
-    for (container_type, cause, extractor) in CONTENT_ONLY_DEBAR_READS {
+fn what_only_debar_reads_of_a_tnef_or_compressed_file_passes_with_what_it_holds_by_its_own_proof() {
+    for (container_type, cause, extractor, committed) in CONTENT_ONLY_DEBAR_READS {
         let admission = admission_of(container_type, cause);
-        let committed = include_str!("../../debar-additions.jsonl");
         for rules in [admission.as_str(), committed] {
             for [admitted, detected] in [[1, 2], [1, 3]] {
                 let differences = an_archive_only_debar_reads_and_its_member(container_type);
@@ -2031,8 +2050,9 @@ fn what_only_debar_reads_of_a_tnef_file_passes_with_what_it_holds_by_its_own_pro
 }
 
 #[test]
-fn a_detection_in_a_tnef_file_fails_while_the_extractor_of_its_kind_did_not_find_it() {
-    for (container_type, cause, its_own) in CONTENT_ONLY_DEBAR_READS {
+fn a_detection_in_a_tnef_or_compressed_file_fails_while_the_extractor_of_its_kind_did_not_find_it()
+{
+    for (container_type, cause, its_own, _) in CONTENT_ONLY_DEBAR_READS {
         let differences = an_archive_only_debar_reads_and_its_member(container_type);
         for other in Extractor::ALL {
             if other == its_own {
@@ -2059,8 +2079,8 @@ fn a_detection_in_a_tnef_file_fails_while_the_extractor_of_its_kind_did_not_find
 }
 
 #[test]
-fn a_part_of_a_tnef_file_is_admitted_in_no_container_of_another_type() {
-    for (container_type, cause, extractor) in CONTENT_ONLY_DEBAR_READS {
+fn a_part_of_a_tnef_or_compressed_file_is_admitted_in_no_container_of_another_type() {
+    for (container_type, cause, extractor, _) in CONTENT_ONLY_DEBAR_READS {
         let elsewhere = an_archive_only_debar_reads_and_its_member("CL_TYPE_MSCAB");
 
         let failures = judged(
@@ -2273,6 +2293,32 @@ fn an_object_only_debar_reached_in_a_zip_archive_fails_every_job_but_the_one_ove
         ),
         []
     );
+}
+
+#[test]
+fn an_object_only_debar_reached_in_a_compressed_file_fails_every_job_but_the_one_over_later_streams()
+ {
+    for container_type in [BZIP2_TYPE, XZ_TYPE] {
+        let invented = only_in_debar_at(&[7], "CL_TYPE_BINARY_DATA", container_type);
+        let judged_by = |additions| {
+            judged(
+                &[additions],
+                &[(&[7], Extractor::CompressedStreams)],
+                vec![invented.clone()],
+            )
+        };
+
+        assert_eq!(
+            judged_by(include_str!("../../debar-additions.jsonl")),
+            [failing(invented.clone(), AdditionFailure::NotListed)]
+        );
+        assert_eq!(
+            judged_by(include_str!(
+                "../../debar-additions-compressed-streams.jsonl"
+            )),
+            []
+        );
+    }
 }
 
 #[test]

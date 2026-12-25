@@ -58,6 +58,7 @@ pub enum AdmittedCause {
     ZipContentBeforeDamage,
     LhaPart,
     TnefContent,
+    CompressedStreams,
 }
 
 struct VerifiedLink {
@@ -609,12 +610,12 @@ fn admitted_cause(
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, zip-content-before-damage, lha-part, tnef-content, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, zip-content-before-damage, lha-part, tnef-content, compressed-streams, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
             )
         }),
         _ => Err(malformed(
             line,
-            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, zip-content-before-damage, lha-part, tnef-content, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
+            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, zip-content-before-damage, lha-part, tnef-content, compressed-streams, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
         )),
     }
 }
@@ -636,7 +637,7 @@ fn refuse_an_unverified_cause_naming_no_content(
 }
 
 impl AdmittedCause {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Zip64Entry,
         Self::PdfAttachment,
         Self::RarExtraContent,
@@ -647,6 +648,7 @@ impl AdmittedCause {
         Self::ZipContentBeforeDamage,
         Self::LhaPart,
         Self::TnefContent,
+        Self::CompressedStreams,
     ];
 
     #[must_use]
@@ -662,6 +664,7 @@ impl AdmittedCause {
             Self::ZipContentBeforeDamage => "zip-content-before-damage",
             Self::LhaPart => "lha-part",
             Self::TnefContent => "tnef-content",
+            Self::CompressedStreams => "compressed-streams",
         }
     }
 
@@ -682,6 +685,7 @@ impl AdmittedCause {
             Self::ZipContentBeforeDamage => Some(Extractor::ZipContentBeforeDamage),
             Self::LhaPart => Some(Extractor::LhaParts),
             Self::TnefContent => Some(Extractor::TnefContent),
+            Self::CompressedStreams => Some(Extractor::CompressedStreams),
             Self::UpxLzmaImage => None,
         }
     }
@@ -714,7 +718,8 @@ impl AdmittedCause {
             | Self::Ole2Part
             | Self::ZipContentBeforeDamage
             | Self::LhaPart
-            | Self::TnefContent => {
+            | Self::TnefContent
+            | Self::CompressedStreams => {
                 inside.is_some_and(|container| container.verified_causes.contains(&self))
                     && !link.extractors.is_empty()
             }
@@ -731,7 +736,8 @@ impl AdmittedCause {
             | Self::Ole2Part
             | Self::ZipContentBeforeDamage
             | Self::LhaPart
-            | Self::TnefContent => true,
+            | Self::TnefContent
+            | Self::CompressedStreams => true,
             Self::Zip64Entry
             | Self::PdfAttachment
             | Self::RarExtraContent
