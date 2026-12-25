@@ -761,6 +761,34 @@ extract_parts_with() {
     rm -rf -- "$private"
 }
 
+extract_mail_content() {
+    mkdir -p "$2/mail-content" "$2/encoded-blocks" || exit 1
+    private="$(realpath -e -- "$(mktemp -d)")" || exit 1
+    mkdir "$private/mail-content" "$private/encoded-blocks" || exit 1
+    (
+        bound_each_file_written
+        timeout --kill-after=10 "$seconds_per_command" \
+            independent-mail-content "$1" "$private/mail-content" "$private/encoded-blocks" \
+            $((largest_extracted_file_kib * 1024)) < /dev/null
+    )
+    case $? in
+        0) found="mail-content encoded-blocks" ;;
+        3) found="encoded-blocks" ;;
+        *)
+            found=""
+            : > "$2/mail-content.stopped" || exit 1
+            ;;
+    esac
+    for kind in $found; do
+        rmdir -- "$2/$kind" || exit 1
+        mv -- "$private/$kind" "$2/$kind" || exit 1
+        if [ "$kind" = mail-content ] || [ -n "$(ls -A -- "$2/$kind")" ]; then
+            : > "$2/$kind.opened" || exit 1
+        fi
+    done
+    rm -rf -- "$private"
+}
+
 while [ $# -ge 2 ]; do
     object="$1"
     directory="$2"
@@ -770,6 +798,7 @@ while [ $# -ge 2 ]; do
     extract_rar "$object" "$directory"
     extract_pdf_attachments "$object" "$directory"
     extract_parts_with mail-parts "$object" "$directory"
+    extract_mail_content "$object" "$directory"
     extract_parts_with ole2-parts "$object" "$directory"
     extract_parts_with help-file-parts "$object" "$directory"
     extract_parts_with szdd-content "$object" "$directory"

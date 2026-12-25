@@ -6,16 +6,17 @@ const BOUNDARY: &[u8] = b"boundary";
 
 pub fn is_text_as_written(message: &[u8], member: &Path) -> io::Result<bool> {
     let length = usize::try_from(member.metadata()?.len()).map_err(io::Error::other)?;
-    let Some(ending) = message
-        .len()
-        .checked_sub(length)
-        .and_then(|start| message.get(start..))
-    else {
+    if length > message.len() {
         return Ok(false);
-    };
+    }
     let mut content = Vec::with_capacity(length);
     File::open(member)?.read_to_end(&mut content)?;
-    Ok(content == ending)
+    Ok(message.ends_with(&content) || without_its_last_line_end(message).ends_with(&content))
+}
+
+fn without_its_last_line_end(text: &[u8]) -> &[u8] {
+    let without = text.strip_suffix(b"\n").unwrap_or(text);
+    without.strip_suffix(b"\r").unwrap_or(without)
 }
 
 pub fn states_a_boundary_that_delimits_nothing(message: &[u8]) -> bool {
@@ -51,6 +52,29 @@ fn stated_value(after_the_name: &[u8]) -> Option<&[u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_as_written_goes_on_to_the_end_with_or_without_the_last_line_end() {
+        let member = std::env::temp_dir().join(format!("text-as-written-{}", std::process::id()));
+        for (message, content, as_written) in [
+            ("\u{feff}From a\nwords\r\n", "words\r\n", true),
+            ("\u{feff}From a\nwords\r\n", "words", true),
+            ("From a\nwords\n", "words", true),
+            ("From a\nwords\n\n", "words", false),
+            ("From a\nwords", "words", true),
+            ("From a\nwords\n", "word", false),
+            ("From a\nwords\n", "other", false),
+            ("a", "longer than the message", false),
+        ] {
+            std::fs::write(&member, content).unwrap();
+            assert_eq!(
+                is_text_as_written(message.as_bytes(), &member).unwrap(),
+                as_written,
+                "{message:?} {content:?}"
+            );
+        }
+        std::fs::remove_file(&member).unwrap();
+    }
 
     #[test]
     fn a_boundary_that_is_empty_or_only_dashes_delimits_nothing() {

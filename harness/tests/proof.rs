@@ -2775,6 +2775,16 @@ fn a_detection_a_scan_alone_does_not_make_reading_the_object_again_is_refused() 
 }
 
 fn parts_found_in(name: &str, message: &[u8], parts: &[&'static [u8]]) -> Vec<ObjectPath> {
+    parts_found_by(Extractor::MailParts, "CL_TYPE_MAIL", name, message, parts)
+}
+
+fn parts_found_by(
+    extractor: Extractor,
+    container_type: &str,
+    name: &str,
+    message: &[u8],
+    parts: &[&'static [u8]],
+) -> Vec<ObjectPath> {
     let scratch = Scratch::new(name);
     let exported = scratch.request(message, parts, "Html.Big");
     let requests: Vec<ObjectRequest> = parts
@@ -2782,12 +2792,12 @@ fn parts_found_in(name: &str, message: &[u8], parts: &[&'static [u8]]) -> Vec<Ob
         .map(|part| ObjectRequest {
             input: content_of(message),
             debar_path: ObjectPath(vec![content_of(part)]),
+            container_type: Some(container_type.to_owned()),
             input_file: exported.input_file.clone(),
             exported_objects: exported.exported_objects.clone(),
         })
         .collect();
-    let reference =
-        ReferenceStandIn::default().extracting_with(Extractor::MailParts, message, parts);
+    let reference = ReferenceStandIn::default().extracting_with(extractor, message, parts);
     find_objects(&requests, &scratch.0.join("found"), &reference)
         .unwrap()
         .into_iter()
@@ -2810,6 +2820,34 @@ fn a_text_as_it_is_written_is_never_a_part_of_a_message_at_any_depth() {
             parts_found_in("text-as-written", &message, &[TEXT, MAIL_PART]),
             [ObjectPath(vec![content_of(MAIL_PART)])],
             "{depth}"
+        );
+    }
+}
+
+#[test]
+fn the_second_mail_reader_shows_text_as_it_is_written_only_in_what_is_typed_as_mail() {
+    const TEXT: &[u8] = b"words of a text\n";
+    let message = [b"From: a@b.test\n\n".as_slice(), TEXT].concat();
+    let (text, part) = (
+        ObjectPath(vec![content_of(TEXT)]),
+        ObjectPath(vec![content_of(MAIL_PART)]),
+    );
+    for (container_type, found) in [
+        ("CL_TYPE_MAIL", BTreeSet::from([&text, &part])),
+        ("CL_TYPE_TEXT_ASCII", BTreeSet::from([&part])),
+    ] {
+        assert_eq!(
+            parts_found_by(
+                Extractor::MailContent,
+                container_type,
+                "text-of-what-is-not-mail",
+                &message,
+                &[TEXT, MAIL_PART],
+            )
+            .iter()
+            .collect::<BTreeSet<_>>(),
+            found,
+            "{container_type}"
         );
     }
 }
@@ -2838,6 +2876,7 @@ fn an_object_is_found_only_by_the_extractor_that_took_those_bytes_out_of_its_own
     let request = |path: &[&[u8]]| ObjectRequest {
         input: content_of(MAIL_MESSAGE),
         debar_path: ObjectPath(path.iter().map(|content| content_of(content)).collect()),
+        container_type: None,
         input_file: exported.input_file.clone(),
         exported_objects: exported.exported_objects.clone(),
     };
@@ -2871,6 +2910,37 @@ fn an_object_is_found_only_by_the_extractor_that_took_those_bytes_out_of_its_own
     );
 }
 
+#[test]
+fn an_encoded_block_is_looked_up_with_the_text_that_holds_it() {
+    let scratch = Scratch::new("block-found");
+    let exported = scratch.request(MAIL_MESSAGE, &[MAIL_PART, CARVED], "Html.Big");
+    scratch.export(MAIL_PART);
+    let block_in_the_text = ObjectRequest {
+        input: content_of(MAIL_MESSAGE),
+        debar_path: ObjectPath(vec![content_of(MAIL_PART), content_of(CARVED)]),
+        container_type: None,
+        input_file: exported.input_file.clone(),
+        exported_objects: exported.exported_objects.clone(),
+    };
+    let reference = ReferenceStandIn::default()
+        .extracting_with(Extractor::MailParts, MAIL_MESSAGE, &[MAIL_PART])
+        .extracting_with(Extractor::EncodedBlocks, MAIL_PART, &[CARVED]);
+
+    let found = find_objects(&[block_in_the_text], &scratch.0.join("found"), &reference).unwrap();
+
+    let expected = |path: &[&[u8]], extractor| FoundObject {
+        input: content_of(MAIL_MESSAGE),
+        debar_path: ObjectPath(path.iter().map(|content| content_of(content)).collect()),
+        extractor,
+    };
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            expected(&[MAIL_PART], Extractor::MailParts),
+            expected(&[MAIL_PART, CARVED], Extractor::EncodedBlocks),
+        ])
+    );
+}
 const OLE2_DOCUMENT: &[u8] = b"\xd0\xcf\x11\xe0 a document with a stream the reference leaves out";
 const OLE2_STREAM: &[u8] = b"a stream the reference leaves out";
 

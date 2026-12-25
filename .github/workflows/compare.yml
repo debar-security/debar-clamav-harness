@@ -121,8 +121,9 @@ on:
           behind-an-end (archives and documents with an object directly behind their end, and the
           look-alikes that hold none), switches (a file for each thing a line of a .cfg database
           turns off or changes, to scan with the databases fixtures/switches-off-databases or
-          fixtures/switches-changed-databases) and mail-not-typed (mail messages the reference does
-          not type as mail, and look-alikes that are none).
+          fixtures/switches-changed-databases), mail-not-typed (mail messages the reference does
+          not type as mail, and look-alikes that are none) and mail-content (mail messages with
+          content the reference leaves out, and files that hold the same bytes and are no message).
         required: false
         type: string
         default: basic

@@ -780,6 +780,14 @@ jobs:
             -I /test-independent-mail-parts /usr/local/bin/independent-mail-parts
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Find the content of a mail message a mail reader finds, with the image's own Python
+        run: |
+          docker run --rm --network none \
+            --volume "$PWD/observer/test-independent-mail-content:/test-independent-mail-content:ro" \
+            --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            -I /test-independent-mail-content /usr/local/bin/independent-mail-content
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
       - name: Find the parts of a mail message and of each message in a mailbox, never text in a file that is not mail or a part whose encoding is damaged
         run: |
           mkdir -p "$RUNNER_TEMP/mail-input" "$RUNNER_TEMP/mail-extracted"
@@ -825,7 +833,13 @@ jobs:
             test -f "$RUNNER_TEMP/mail-extracted/$not_mail/extraction.finished"
             test ! -e "$RUNNER_TEMP/mail-extracted/$not_mail/mail-parts.opened"
             test ! -e "$RUNNER_TEMP/mail-extracted/$not_mail/mail-parts.stopped"
+            test ! -e "$RUNNER_TEMP/mail-extracted/$not_mail/mail-content.opened"
+            test ! -e "$RUNNER_TEMP/mail-extracted/$not_mail/mail-content.stopped"
+            test ! -e "$RUNNER_TEMP/mail-extracted/$not_mail/encoded-blocks.opened"
           done
+          test -f "$RUNNER_TEMP/mail-extracted/damaged/mail-content.opened"
+          find "$RUNNER_TEMP/mail-extracted/attached/mail-content" -type f -exec sha256sum {} + | grep --quiet "^$(sha256sum < "$RUNNER_TEMP/mail-input/message" | cut -d ' ' -f 1) "
+          test -f "$RUNNER_TEMP/mail-extracted/too-deep/mail-content.stopped"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Credit only the OLE2 parts the extractor is sure of, with the image's own Python and olefile

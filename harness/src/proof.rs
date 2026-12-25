@@ -59,7 +59,7 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 29] = [
         Self::Zip,
         Self::Zip64Entries,
         Self::PdfAttachments,
@@ -67,6 +67,8 @@ impl Extractor {
         Self::RarExtraContent,
         Self::RarEndingAnUnsearchedObject,
         Self::MailParts,
+        Self::MailContent,
+        Self::EncodedBlocks,
         Self::Ole2Parts,
         Self::HelpFileParts,
         Self::SzddContent,
@@ -99,6 +101,8 @@ impl Extractor {
             Self::RarExtraContent => "rar-extra-content",
             Self::RarEndingAnUnsearchedObject => "rar-ending-an-unsearched-object",
             Self::MailParts => "mail-parts",
+            Self::MailContent => "mail-content",
+            Self::EncodedBlocks => "encoded-blocks",
             Self::Ole2Parts => "ole2-parts",
             Self::HelpFileParts => "help-file-parts",
             Self::SzddContent => "szdd-content",
@@ -129,6 +133,8 @@ impl Extractor {
             | Self::RarExtraContent
             | Self::RarEndingAnUnsearchedObject
             | Self::MailParts
+            | Self::MailContent
+            | Self::EncodedBlocks
             | Self::Ole2Parts
             | Self::HelpFileParts
             | Self::SzddContent
@@ -163,6 +169,8 @@ impl Extractor {
             | Self::RarExtraContent
             | Self::RarEndingAnUnsearchedObject
             | Self::MailParts
+            | Self::MailContent
+            | Self::EncodedBlocks
             | Self::Ole2Parts
             | Self::HelpFileParts
             | Self::SzddContent
@@ -192,6 +200,7 @@ const LIMIT_REACHED_PREFIX: &str = "Heuristics.Limits.Exceeded.";
 const OPENED_SUFFIX: &str = ".opened";
 const REFUSED_MEMBERS_SUFFIX: &str = ".failed";
 const STOPPED_SUFFIX: &str = ".stopped";
+const MAIL_TYPE: &str = "CL_TYPE_MAIL";
 const EXTRACTION_FINISHED: &str = "extraction.finished";
 
 pub const TRUST_PROBE_SIGNATURE: &str = "Harness.Trust-Probe";
@@ -236,6 +245,8 @@ pub enum Extractor {
     RarExtraContent,
     RarEndingAnUnsearchedObject,
     MailParts,
+    MailContent,
+    EncodedBlocks,
     Ole2Parts,
     HelpFileParts,
     SzddContent,
@@ -347,6 +358,7 @@ pub struct FoundObject {
 pub struct ObjectRequest {
     pub input: Sha256,
     pub debar_path: ObjectPath,
+    pub container_type: Option<String>,
     pub input_file: PathBuf,
     pub exported_objects: PathBuf,
 }
@@ -478,9 +490,14 @@ pub fn object_requests(
         .differences
         .iter()
         .filter_map(|difference| match &difference.kind {
-            DifferenceKind::ObjectOnlyInDebar { debar_path, .. } => Some(ObjectRequest {
+            DifferenceKind::ObjectOnlyInDebar {
+                debar_path,
+                container_type,
+                ..
+            } => Some(ObjectRequest {
                 input: difference.input,
                 debar_path: debar_path.clone(),
+                container_type: container_type.clone(),
                 input_file: input_file.to_owned(),
                 exported_objects: exported_objects.to_owned(),
             }),
@@ -490,8 +507,21 @@ pub fn object_requests(
 }
 
 impl ObjectRequest {
-    fn container(&self) -> Result<Option<(Sha256, PathBuf)>, ProofError> {
-        let Some((_, container_path)) = self.debar_path.0.split_last() else {
+    fn the_object_and_its_container(&self) -> [ObjectPath; 2] {
+        let container = self
+            .debar_path
+            .0
+            .split_last()
+            .map_or_else(Vec::new, |(_, container)| container.to_vec());
+        [self.debar_path.clone(), ObjectPath(container)]
+    }
+
+    fn container_is_typed_as_mail(&self) -> bool {
+        self.container_type.as_deref() == Some(MAIL_TYPE)
+    }
+
+    fn container_of(&self, path: &ObjectPath) -> Result<Option<(Sha256, PathBuf)>, ProofError> {
+        let Some((_, container_path)) = path.0.split_last() else {
             return Ok(None);
         };
         let Some(container) = container_path.last() else {
@@ -511,10 +541,18 @@ pub fn find_objects(
 ) -> Result<BTreeSet<FoundObject>, ProofError> {
     let mut containers = BTreeMap::new();
     let mut held_in = Vec::new();
+    let mut not_typed_as_mail = BTreeSet::new();
     for request in requests {
-        if let Some((container, file)) = request.container()? {
-            containers.insert(container, file);
-            held_in.push((request, container));
+        if !request.container_is_typed_as_mail()
+            && let Some((container, _)) = request.container_of(&request.debar_path)?
+        {
+            not_typed_as_mail.insert(container);
+        }
+        for path in request.the_object_and_its_container() {
+            if let Some((container, file)) = request.container_of(&path)? {
+                containers.insert(container, file);
+                held_in.push((request.input, path, container));
+            }
         }
     }
     if containers.is_empty() {
@@ -530,7 +568,13 @@ pub fn find_objects(
             return Err(ProofError::ExtractionUnfinished { directory });
         }
         for extractor in Extractor::ALL {
-            let found = members_found(&containers, container, &directory, extractor)?;
+            let mut found = members_found(&containers, container, &directory, extractor)?;
+            if extractor == Extractor::MailContent
+                && not_typed_as_mail.contains(&container)
+                && let Some(file) = containers.get(&container)
+            {
+                found = without_text_as_written(file, found)?;
+            }
             members.extend(
                 found
                     .into_keys()
@@ -540,19 +584,17 @@ pub fn find_objects(
     }
     Ok(held_in
         .into_iter()
-        .flat_map(|(request, container)| {
+        .flat_map(|(input, path, container)| {
             Extractor::ALL
                 .into_iter()
                 .filter(|extractor| {
-                    request
-                        .debar_path
-                        .0
+                    path.0
                         .last()
                         .is_some_and(|object| members.contains(&(container, *extractor, *object)))
                 })
                 .map(|extractor| FoundObject {
-                    input: request.input,
-                    debar_path: request.debar_path.clone(),
+                    input,
+                    debar_path: path.clone(),
                     extractor,
                 })
                 .collect::<Vec<_>>()
@@ -1322,30 +1364,40 @@ fn members_found(
     extracted: &Path,
     extractor: Extractor,
 ) -> Result<BTreeMap<Sha256, PathBuf>, ProofError> {
-    let mut members = contents_under(&extracted.join(extractor.name()))?;
-    if extractor == Extractor::MailParts
-        && !members.is_empty()
-        && let Some(message) = containers.get(&container)
-    {
-        let content = fs::read(message).map_err(|error| ProofError::Gathering {
-            path: message.clone(),
+    let members = contents_under(&extracted.join(extractor.name()))?;
+    match containers.get(&container) {
+        Some(message) if extractor == Extractor::MailParts => {
+            without_text_as_written(message, members)
+        }
+        _ => Ok(members),
+    }
+}
+
+fn without_text_as_written(
+    message: &Path,
+    mut members: BTreeMap<Sha256, PathBuf>,
+) -> Result<BTreeMap<Sha256, PathBuf>, ProofError> {
+    if members.is_empty() {
+        return Ok(members);
+    }
+    let content = fs::read(message).map_err(|error| ProofError::Gathering {
+        path: message.to_owned(),
+        error,
+    })?;
+    if states_a_boundary_that_delimits_nothing(&content) {
+        return Ok(BTreeMap::new());
+    }
+    let mut as_written = Vec::new();
+    for (member, path) in &members {
+        if is_text_as_written(&content, path).map_err(|error| ProofError::Gathering {
+            path: path.clone(),
             error,
-        })?;
-        if states_a_boundary_that_delimits_nothing(&content) {
-            return Ok(BTreeMap::new());
+        })? {
+            as_written.push(*member);
         }
-        let mut as_written = Vec::new();
-        for (member, path) in &members {
-            if is_text_as_written(&content, path).map_err(|error| ProofError::Gathering {
-                path: path.clone(),
-                error,
-            })? {
-                as_written.push(*member);
-            }
-        }
-        for member in as_written {
-            members.remove(&member);
-        }
+    }
+    for member in as_written {
+        members.remove(&member);
     }
     Ok(members)
 }
