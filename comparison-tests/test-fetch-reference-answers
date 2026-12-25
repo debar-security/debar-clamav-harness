@@ -87,6 +87,23 @@ class FetchReferenceAnswers(unittest.TestCase):
         for option, value in (("--signer-workflow", "debar-security/debar-clamav-harness/.github/workflows/reference-answers.yml"),
                               ("--source-ref", "refs/heads/main"), ("--repo", "debar-security/debar-clamav-harness")):
             self.assertEqual(asked[asked.index(option) + 1], value)
+        self.assertIn("--deny-self-hosted-runners", asked)
+
+    def test_answers_to_believe_that_cannot_be_fetched_fail_where_none_published_do_not(self):
+        self.assertEqual(self.fetch("--made-by-main").returncode, 0)
+        self.assertNotEqual(self.fetch("--made-by-main", address="http://127.0.0.1:1").returncode, 0)
+
+    def test_an_option_it_does_not_know_is_refused(self):
+        self.publish(planted="1")
+
+        self.assertEqual(self.fetch("--made-by-mian").returncode, 2)
+        self.assertFalse(self.kept.exists())
+
+    def test_an_archive_that_unpacks_to_more_than_any_set_of_answers_is_refused(self):
+        self.publish(one="1" * (600 << 20))
+
+        self.assertNotEqual(self.fetch().returncode, 0)
+        self.assertEqual(self.names(), [])
 
     def test_answers_main_did_not_make_are_refused(self):
         self.publish(planted="1")

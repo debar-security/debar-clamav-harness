@@ -30,7 +30,7 @@ const DATABASE_MOUNT: &str = "/var/lib/clamav";
 const INPUT_MOUNT: &str = "/input";
 const REPORT_MOUNT: &str = "/reports";
 const INPUTS_PER_CONTAINER: usize = 2000;
-const SCANS_BEFORE_AN_ANSWER_IS_KEPT: usize = 2;
+const TIMES_ASKED_BEFORE_AN_ANSWER_IS_KEPT: usize = 2;
 const FIRST_MATCH_OPTION: &str = "--first-match";
 const CLEAN_CACHE_OFF: &str = "--disable-cache";
 const DOCKER_COULD_NOT_RUN_THE_CONTAINER: [i32; 3] = [125, 126, 127];
@@ -247,28 +247,71 @@ impl Observer {
     ) -> Result<BTreeSet<String>, ObserverError> {
         let question = question_of_the_context_bound_signatures(&self.image, databases);
         let kept = self.kept_answers(&question, |about| *about == About::Databases)?;
-        let listed = match kept.get(&About::Databases) {
-            Some(answer) if self.answers.asking() == Asking::WhatIsNotKept => answer.clone(),
+        let (listed, whole) = match kept.get(&About::Databases) {
+            Some(answer) if self.answers.asking() == Asking::WhatIsNotKept => {
+                (answer.text.clone(), Some(answer.clone()))
+            }
             kept => {
-                let listed = Answer {
-                    asked_at: self.answers.asked_at(),
-                    text: self.list_context_bound_signatures(&question)?,
-                };
-                refuse_another_answer(&About::Databases, kept, &listed.text)?;
-                listed
+                let mut lists = Vec::new();
+                for _ in 0..self.times_asked(&question) {
+                    let started = SystemTime::now();
+                    let list = self.list_context_bound_signatures(&question)?;
+                    lists.push((list, started.elapsed().ok()));
+                }
+                (
+                    lists.first().map_or_default(|(list, _)| list.clone()),
+                    self.whole_answer(&question, &About::Databases, kept, lists)?,
+                )
             }
         };
-        let signatures = listed
-            .text
+        self.answers
+            .use_answers(
+                &question,
+                whole
+                    .map(|answer| (About::Databases, answer))
+                    .into_iter()
+                    .collect(),
+            )
+            .map_err(ObserverError::Answers)?;
+        Ok(listed
             .lines()
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .map(str::to_owned)
-            .collect();
-        self.answers
-            .use_answers(&question, [(About::Databases, listed)].into())
-            .map_err(ObserverError::Answers)?;
-        Ok(signatures)
+            .collect())
+    }
+
+    fn times_asked(&self, question: &Question) -> usize {
+        if self.answers.writes(question) {
+            TIMES_ASKED_BEFORE_AN_ANSWER_IS_KEPT
+        } else {
+            1
+        }
+    }
+
+    fn whole_answer(
+        &self,
+        question: &Question,
+        about: &About,
+        kept: Option<&Answer>,
+        answers: Vec<(String, Option<Duration>)>,
+    ) -> Result<Option<Answer>, ObserverError> {
+        for (answer, _) in &answers {
+            refuse_another_answer(about, kept, answer)?;
+        }
+        if !self.answers.writes(question) {
+            return Ok(None);
+        }
+        if !is_whole(&answers) {
+            eprintln!(
+                "harness: the reference's answer on {about} is not kept: it differed the second time, or neither time was shown to end well within its time limits"
+            );
+            return Ok(None);
+        }
+        Ok(answers.into_iter().next().map(|(text, _)| Answer {
+            asked_at: self.answers.asked_at(),
+            text,
+        }))
     }
 
     fn list_context_bound_signatures(&self, question: &Question) -> Result<String, ObserverError> {
@@ -380,11 +423,7 @@ impl Observer {
             observed.insert(*index, answer.asked_at);
             used.insert(about.clone(), answer.clone());
         }
-        let scans_an_input = if self.answers.writes(observing.question) {
-            SCANS_BEFORE_AN_ANSWER_IS_KEPT
-        } else {
-            1
-        };
+        let scans_an_input = self.times_asked(observing.question);
         let batches: Vec<&[usize]> = to_ask
             .chunks(INPUTS_PER_CONTAINER.div_euclid(scans_an_input))
             .collect();
@@ -479,27 +518,15 @@ impl Observer {
             let Some(about) = observing.about.get(input) else {
                 continue;
             };
-            for (answer, _) in &answers {
-                refuse_another_answer(about, observing.kept.get(about), answer)?;
-            }
-            if !self.answers.writes(observing.question) {
-                continue;
-            }
-            if !is_whole(&answers) {
-                eprintln!(
-                    "harness: the reference's answer on {about} is not kept: its scans differed or none was shown to end well within its time limits"
-                );
-                continue;
-            }
-            whole.extend(answers.into_iter().next().map(|(text, _)| {
-                (
-                    about.clone(),
-                    Answer {
-                        asked_at: self.answers.asked_at(),
-                        text,
-                    },
-                )
-            }));
+            whole.extend(
+                self.whole_answer(
+                    observing.question,
+                    about,
+                    observing.kept.get(about),
+                    answers,
+                )?
+                .map(|answer| (about.clone(), answer)),
+            );
         }
         Ok(whole)
     }

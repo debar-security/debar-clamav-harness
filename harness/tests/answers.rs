@@ -22,7 +22,7 @@ const SCAN: &str = r#"#!/bin/sh
 set -eu
 side="$1" input="$2" report="$3"
 content="$(cat "$input")"
-names= verdict=nothing_found
+names= verdict=nothing_found hidden=
 case "$content" in
     detected*) names='"Found"' ;;
 esac
@@ -30,12 +30,20 @@ case "$side:$content" in
     reference:never-the-same*) names="\"Number.$(ls "$SEEN" | wc -l)\""; mktemp "$SEEN/unstable.XXXXXX" > /dev/null ;;
     reference:signed*) if [ "${EXPIRED:-}" ]; then names='"Found"'; fi ;;
     debar:lost-by-debar*) names= ;;
+    debar:hiding*) hidden="$content" ;;
     reference:lost-by-debar*) names='"Lost"' ;;
 esac
 if [ -n "$names" ]; then verdict=strong_indicator; fi
 hash="$(sha256sum < "$input")"
 printf '{"schema":1,"id":0,"parent":null,"depth":0,"type":null,"size":%s,"sha256":"%s","detections":[%s],"verdict":"%s","limits":[],"scanner":{"name":"%s","version":"1","databases":[]}}\n' \
     "$(stat -c %s "$input")" "${hash%% *}" "$names" "$verdict" "$side" > "$report"
+if [ -n "$hidden" ]; then
+    child="$(printf %s "$hidden" | sha256sum)"
+    cp "$input" "$HARNESS_OBJECTS/${hash%% *}"
+    printf %s "$hidden" > "$HARNESS_OBJECTS/${child%% *}"
+    printf '{"schema":1,"id":1,"parent":0,"depth":1,"type":null,"size":%s,"sha256":"%s","detections":["Hidden"]}\n' \
+        "${#hidden}" "${child%% *}" >> "$report"
+fi
 "#;
 
 const DEBAR: &str = r#"#!/bin/sh
@@ -56,12 +64,19 @@ esac
 echo container >> "$SEEN/containers"
 while [ $# -gt 0 ]; do
     case "$1" in
-        --entrypoint) exit ;;
+        --entrypoint)
+            case "$2" in
+                *context-bound*) echo listed >> "$SEEN/lists"; echo "Bound.${LISTS_DIFFER:+$(wc -l < "$SEEN/lists")}" ;;
+                *extract*) for unpacked; do :; done; mkdir -p "$extracted/${unpacked#/extracted/}"; touch "$extracted/${unpacked#/extracted/}/extraction.finished" ;;
+            esac
+            exit
+            ;;
         --volume)
             volume="${2%:ro}"
             case "$volume" in
                 *:/input) input="${volume%:/input}" ;;
                 *:/reports) reports="${volume%:/reports}" ;;
+                *:/extracted) extracted="${volume%:/extracted}" ;;
             esac
             shift
             ;;
@@ -84,6 +99,7 @@ struct Asked {
     of_the_reference: Vec<String>,
     of_debar: Vec<String>,
     containers: usize,
+    lists: usize,
 }
 
 impl Scratch {
@@ -145,6 +161,7 @@ impl Scratch {
             of_the_reference: lines("reference"),
             of_debar: lines("debar"),
             containers: lines("containers").len(),
+            lists: lines("lists").len(),
         };
         (output, asked)
     }
@@ -266,7 +283,7 @@ fn every_part_of_what_the_observer_is_handed_is_part_of_the_question() {
     };
     file("one/main.cvd", "official");
     file("same-elsewhere/main.cvd", "official");
-    file("renamed/daily.cvd", "official");
+    file("renamed/mail.cvd", "official");
     file("other/main.cvd", "tomorrow's");
     let probe = file("probe", "a:1:Probe");
     let same_probe = file("same-probe", "a:1:Probe");
@@ -360,7 +377,11 @@ fn a_new_answer_is_scanned_for_twice_in_two_orders_and_kept_only_when_both_scans
 fn an_answer_is_whole_only_when_a_scan_is_known_to_have_ended_well_within_its_time_limits() {
     let answered = |answer: &str, time| (answer.to_owned(), time);
     let short = Some(Duration::from_millis(5));
+    let longest = Some(LONGEST_SCAN_WHOSE_ANSWER_IS_KEPT);
     let long = Some(LONGEST_SCAN_WHOSE_ANSWER_IS_KEPT + Duration::from_millis(1));
+
+    assert_eq!(longest, Some(Duration::from_secs(10)));
+    assert!(is_whole(&[answered("a", longest), answered("a", longest)]));
 
     assert!(is_whole(&[answered("a", long), answered("a", short)]));
     assert!(!is_whole(&[answered("a", short), answered("b", short)]));
@@ -399,6 +420,73 @@ fn a_run_in_which_the_reference_failed_leaves_no_answer() {
 
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(!answers.exists());
+}
+
+#[test]
+fn a_run_that_uses_and_writes_answers_writes_the_kept_and_the_new_ones() {
+    let scratch = Scratch::new("kept-and-new");
+    scratch.write_answers(&[]);
+    scratch.input("new", "detected as well");
+    let together = scratch.0.join("together");
+
+    let (_, asked) =
+        scratch.with_kept_answers(IMAGE, &[], &["--write-answers", together.to_str().unwrap()]);
+    assert_eq!(asked.of_the_reference, ["new", "new"]);
+
+    let (_, asked) = scratch.run(&["--kept-answers", together.to_str().unwrap()]);
+    assert_eq!(asked.containers, 0);
+}
+
+#[test]
+fn a_run_that_cannot_write_its_answers_fails() {
+    let scratch = Scratch::new("not-written");
+    let under_a_file = scratch.0.join("inputs/clean/answers");
+
+    let (output, _) = scratch.run(&["--write-answers", under_a_file.to_str().unwrap()]);
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+}
+
+#[test]
+fn the_list_of_signatures_bound_to_a_container_is_kept_by_the_same_rule_as_a_report() {
+    let scratch = Scratch::new("lists");
+    scratch.input("hiding", "hiding");
+
+    let (output, asked) = scratch.write_answers(&[]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(asked.lists, 2);
+    let (_, asked) = scratch.with_kept_answers(IMAGE, &[], &[]);
+    assert_eq!((asked.lists, asked.of_the_reference.len()), (0, 0));
+    let (_, asked) = scratch.with_kept_answers(IMAGE, &[("DATABASE", "tomorrow's")], &[]);
+    assert_eq!(asked.lists, 1);
+    let again = ["--ask", "everything"];
+    let (output, asked) = scratch.with_kept_answers(IMAGE, &[], &again);
+    assert_eq!((output.status.code(), asked.lists), (Some(1), 1));
+
+    scratch.change_the_answers(|text| text.replace("Bound", "Planted"));
+    let (output, _) = scratch.with_kept_answers(IMAGE, &[], &again);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(said(&output).contains("answers otherwise on the databases"));
+}
+
+#[test]
+fn a_list_of_signatures_bound_to_a_container_that_differs_the_second_time_is_not_kept() {
+    let scratch = Scratch::new("lists-differ");
+    scratch.input("hiding", "hiding");
+    let answers = scratch.answers();
+
+    let (output, _) = scratch.run_in(
+        IMAGE,
+        &[("LISTS_DIFFER", "yes")],
+        &["--write-answers", answers.to_str().unwrap()],
+    );
+
+    assert!(
+        said(&output).contains("on the databases is not kept"),
+        "{output:?}"
+    );
+    let (_, asked) = scratch.with_kept_answers(IMAGE, &[], &[]);
+    assert_eq!(asked.lists, 1);
 }
 
 #[test]
