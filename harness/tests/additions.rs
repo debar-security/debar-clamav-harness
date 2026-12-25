@@ -2216,11 +2216,61 @@ fn an_ole2_document_attached_to_a_mail_message_is_admitted_as_both_kinds_say() {
 fn only_a_mail_part_is_admitted_without_naming_the_type_of_its_container_and_it_never_names_one() {
     for line in [
         r#"{"kind":"object_only_in_debar","container_type":"CL_TYPE_MAIL","cause":"A cause","verified_cause":"mail-part"}"#,
-        r#"{"kind":"object_only_in_debar","cause":"A cause","verified_cause":"zip64-entry"}"#,
         r#"{"kind":"object_only_in_debar","container_type":7,"cause":"A cause","verified_cause":"mail-part"}"#,
     ] {
         assert!(Additions::read(line.as_bytes()).is_err(), "{line}");
     }
+    for cause in [
+        "zip64-entry",
+        "pdf-attachment",
+        "ole2-part",
+        "help-file-part",
+        "szdd-content",
+        "onenote-content",
+        "disk-image-file",
+        "zip-content-before-damage",
+        "arj-part",
+        "lha-part",
+        "egg-part",
+        "alz-part",
+        "xml-or-xar-part",
+        "tnef-content",
+        "zip-member-listed-behind-bytes",
+        "compressed-streams",
+        "rar-extra-content",
+        "rar-ending-an-unsearched-object",
+        "upx-lzma-image",
+    ] {
+        let line = format!(
+            r#"{{"kind":"object_only_in_debar","cause":"A cause","verified_cause":"{cause}"}}"#
+        );
+        let refused = Additions::read(line.as_bytes()).unwrap_err().to_string();
+        assert!(
+            refused.contains("names the type of the container"),
+            "{cause}: {refused}"
+        );
+    }
+}
+
+#[test]
+fn an_object_another_rule_admits_is_no_mail_part_while_the_mail_extractor_did_not_find_it() {
+    let zip64 = format!(
+        r#"{{"kind":"object_only_in_debar","container_type":"{MAIL_TYPE}",{ZIP64_CAUSE},"verified_cause":"zip64-entry"}}"#
+    );
+
+    let failures = judged(
+        &[&zip64, mail_part_admission()],
+        &[(&[7], Extractor::Zip64Entries), (&[7, 8], Extractor::Zip)],
+        a_mail_part_holding_an_archive_and_its_member(),
+    );
+
+    assert!(
+        failures.contains(&failing(
+            only_in_debar_at(&[7, 8], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+            AdditionFailure::NotListed
+        )),
+        "{failures:?}"
+    );
 }
 
 #[test]
