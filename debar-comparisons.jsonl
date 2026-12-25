@@ -23,6 +23,8 @@
 {"name": "the links in mail", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "mail-links", "databases": "fixtures/mail-links-databases"}
 {"name": "the CPIO fixtures", "known-differences": "debar-known-differences-cpio.jsonl", "fixture-sets": "cpio"}
 {"name": "the CPIO fixtures, without every match", "known-differences": "debar-known-differences-cpio.jsonl", "fixture-sets": "cpio", "matching": "first"}
+{"name": "the compiled AutoIt scripts", "known-differences": "debar-known-differences-autoit.jsonl", "fixture-sets": "autoit"}
+{"name": "the compiled AutoIt scripts, without every match", "known-differences": "debar-known-differences-autoit.jsonl", "fixture-sets": "autoit", "matching": "first"}
 {"name": "the packed Windows executables", "known-differences": "debar-known-differences-packed-executables.jsonl", "fixture-sets": "packed-executables"}
 {"name": "the packed Windows executables, without every match", "known-differences": "debar-known-differences-packed-executables.jsonl", "fixture-sets": "packed-executables", "matching": "first"}
 {"name": "the RAR fixtures", "known-differences": "debar-known-differences-rar.jsonl", "fixture-sets": "rar"}
