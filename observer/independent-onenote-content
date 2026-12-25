@@ -389,7 +389,7 @@ def properties_of_an_object_group(parts):
 
 def piece_of_an_element(reader):
     piece = next_mark(reader)
-    if not isinstance(piece, Start) or piece.kind != PIECE:
+    if not isinstance(piece, Start) or piece.kind != PIECE or piece.is_compound:
         raise NotSureOfTheSection
     body = piece.body
     body.skip_identity()

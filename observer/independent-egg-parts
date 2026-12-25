@@ -33,7 +33,7 @@ class File:
 
 class Archive:
     def __init__(self):
-        self.files, self.comments, self.is_solid, self.shared_blocks = [], [], False, []
+        self.files, self.comments, self.may_be_solid, self.shared_blocks = [], [], True, []
         self.is_damaged = False
 
 
@@ -134,7 +134,7 @@ def keep(archive, parts):
             parts.refuse("comment", "damaged-structure")
         else:
             parts.keep("comment", comment)
-    (keep_files_of_one_run if archive.is_solid else keep_whole_files)(archive, parts)
+    (keep_files_of_one_run if archive.may_be_solid else keep_whole_files)(archive, parts)
 
 
 def comments_among(fields):
@@ -152,7 +152,7 @@ def read_record(content, at, archive):
         if not archive.files:
             raise DamagedStructure
         block, at = read_block(content, at)
-        (archive.shared_blocks if archive.is_solid else archive.files[-1].blocks).append(block)
+        (archive.shared_blocks if archive.may_be_solid else archive.files[-1].blocks).append(block)
     elif mark == COMMENT:
         flags, size = unpack("<BH", content, at + 4)
         if flags or at + 7 + size > len(content):
@@ -173,7 +173,7 @@ def read_archive(content, at, parts):
     archive = Archive()
     try:
         fields, at = read_fields(content, at + 14)
-        archive.is_solid = any(mark == SOLID for mark, _ in fields)
+        archive.may_be_solid = any(mark == SOLID for mark, _ in fields)
         archive.comments += comments_among(fields)
     except DamagedStructure:
         archive.is_damaged = True
