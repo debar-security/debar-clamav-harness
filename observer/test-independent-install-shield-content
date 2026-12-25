@@ -189,6 +189,7 @@ class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
     def test_a_setup_cut_anywhere_never_breaks_the_reader(self):
         cabinets = CabinetSet(CabinetFile(b"a", FIRST), version=OLDER, bytes_a_volume=90)
         wholes = [package(packed_file(b"a", FIRST)), setup_stream((b"a", FIRST)), one_cabinet(CabinetFile(b"a", FIRST), version=NEWER), program(cabinets.records())]
+        wholes += [one_cabinet(CabinetFile(b"a", FIRST, AS_IT_IS), CabinetFile(b"b", SECOND, AS_IT_IS), version=version) for version in VERSIONS.values()]
         for whole in wholes:
             for length in range(0, len(whole), 41):
                 with self.subTest(start=whole[:14], length=length):

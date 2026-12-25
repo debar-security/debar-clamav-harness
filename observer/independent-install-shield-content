@@ -317,6 +317,7 @@ class Cabinets:
                 at, left = piece[0], min(left, piece[2] if flags & COMPRESSED else piece[1])
             elif data:
                 break
+            at = min(at, len(self.cabinets[number]))
             found = self.cabinets[number][at : at + left]
             self.read[number].append((at, at + len(found)))
             data += found
