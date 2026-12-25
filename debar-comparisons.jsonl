@@ -18,6 +18,7 @@
 {"name": "the scan-core fixtures, under lowered limits", "known-differences": "debar-known-differences-scan-core.jsonl", "fixture-sets": "scan-core", "scan-options": "--max-files 3 --max-scan-size 1500000 --max-file-size 2000000 --max-recursion 2 --alert-exceeds-max"}
 {"name": "the scan-core fixtures, under lowered limits, without every match", "known-differences": "debar-known-differences-scan-core.jsonl", "fixture-sets": "scan-core", "scan-options": "--max-files 3 --max-scan-size 1500000 --max-file-size 2000000 --max-recursion 2 --alert-exceeds-max", "matching": "first"}
 {"name": "archives beside the marks of an operator's own file types", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "own-types", "databases": "fixtures/own-types-databases"}
+{"name": "macros and boundaries inside a body", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "macros-and-inner-boundaries", "databases": "fixtures/macros-and-inner-boundaries-databases"}
 {"name": "databases that switch parts of a scan off", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "switches", "databases": "fixtures/switches-off-databases", "additions": ""}
 {"name": "databases that switch how a scan matches", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "switches", "databases": "fixtures/switches-changed-databases", "additions": ""}
 {"name": "the links in mail", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "mail-links", "databases": "fixtures/mail-links-databases"}
