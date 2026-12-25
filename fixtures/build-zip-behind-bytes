@@ -1,0 +1,76 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from zip_archives import STORED, Member, archive, filler
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+JAVA_MODULE_MARK = b"JM\x01\x00"
+
+
+def detected(seed):
+    return filler(600, seed) + GENERIC + filler(200, f"what follows in {seed}")
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def sizes_before_the_data(name, contents):
+    return Member(name, contents, flags=0)
+
+
+WORDS = Member("classes/words.txt", filler(300, "another member"))
+
+write(
+    "zip-behind-bytes-java-module.jmod",
+    archive(Member("classes/A.class", detected("a class of a Java module")), WORDS, before=JAVA_MODULE_MARK),
+)
+write(
+    "zip-behind-bytes-stored-members.jmod",
+    archive(Member("bin/tool", detected("a stored tool of a Java module"), STORED), WORDS, before=JAVA_MODULE_MARK),
+)
+
+inner = archive(sizes_before_the_data("inside.bin", detected("a member of an archive in a Java module")))
+write(
+    "zip-behind-bytes-archive-inside.jmod",
+    archive(WORDS, Member("lib/inside.zip", inner), before=JAVA_MODULE_MARK),
+)
+
+streamed = archive(Member("inside.bin", detected("a streamed member of an archive stored in a Java module")))
+write(
+    "zip-behind-bytes-streamed-archive-stored-inside.jmod",
+    archive(WORDS, Member("lib/inside.zip", streamed, STORED), before=JAVA_MODULE_MARK),
+)
+
+launcher = b'#!/bin/sh\nexec java -jar "$0" "$@"\n' + b"# a line of the script that starts the archive behind it\n" * 60
+write(
+    "zip-behind-bytes-script.sh",
+    launcher + archive(Member("A.class", detected("a class behind a script")), WORDS),
+)
+
+whole = [
+    sizes_before_the_data("classes/A.class", detected("a class whose sizes its header gives")),
+    sizes_before_the_data("classes/words.txt", filler(300, "another member")),
+]
+write("zip-behind-bytes-none-with-sizes-before-the-data.jmod", archive(*whole, before=JAVA_MODULE_MARK))
+
+write(
+    "zip-behind-bytes-none-at-the-first-byte.zip",
+    archive(Member("classes/A.class", detected("a class of an archive behind no bytes")), WORDS),
+)
+
+write(
+    "zip-behind-bytes-none-with-no-directory.jmod",
+    JAVA_MODULE_MARK + Member("classes/A.class", detected("a class no directory lists")).record(),
+)
+PYTHON
