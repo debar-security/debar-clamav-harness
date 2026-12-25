@@ -1,0 +1,275 @@
+#!/usr/bin/python3 -I
+import io
+import pathlib
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+import zlib
+
+MEMBERS_EXTRACTOR, RECORD_EXTRACTOR, FIXTURES = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, FIXTURES)
+from zip_archives import DEFLATED, SIZES_FOLLOW_THE_DATA, STORED, Member, archive, end_record
+
+LARGEST = 1 << 20
+OPENED = 0
+NOT_THIS_EXTRACTORS = 3
+STOPPED_BY_A_LIMIT = 4
+ENCRYPTED = 1
+BZIP2 = 12
+MARK = b"JM\x01\x00"
+TEXT = b"".join(b"line %d of the member. " % line for line in range(100))
+METHOD_AT, CHECKSUM_AT, SIZE_AT = 8, 14, 22
+LOCAL, CENTRAL, END = b"PK\x03\x04", b"PK\x01\x02", b"PK\x05\x06"
+LATER_IN_A_CENTRAL_RECORD_BY = 2
+DISAGREE = ["0\tdamaged-structure"]
+
+
+def flushed(data):
+    deflating = zlib.compressobj(9, zlib.DEFLATED, -15)
+    return deflating.compress(data) + deflating.flush()
+
+
+def whole_record(member):
+    return member.record()[: 30 + len(member.name) + len(member.data)]
+
+
+def changed(content, at, value):
+    return content[:at] + value + content[at + len(value) :]
+
+
+class Extraction:
+    def __init__(self, content, extractor=MEMBERS_EXTRACTOR):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "archive")
+            source.write_bytes(content)
+            parts = pathlib.Path(scratch, "parts")
+            parts.mkdir()
+            run = subprocess.run(
+                [sys.executable, "-I", extractor, source, parts, str(LARGEST)], stderr=subprocess.PIPE, timeout=60
+            )
+            self.status = run.returncode
+            self.errors = run.stderr.decode()
+            self.credited = {part.name: part.read_bytes() for part in parts.iterdir()}
+            failed = pathlib.Path(scratch, "parts.failed")
+            self.refused = failed.read_text().splitlines() if failed.exists() else []
+
+
+class ZipMembersListedBehindBytes(unittest.TestCase):
+    def assert_credited(self, content, credited, refused=()):
+        extraction = Extraction(content)
+        self.assertEqual(extraction.errors, "")
+        self.assertEqual(extraction.status, OPENED)
+        self.assertEqual(extraction.credited, credited)
+        self.assertEqual(extraction.refused, list(refused))
+
+    def assert_nothing_credited(self, content):
+        self.assert_credited(content, {}, DISAGREE)
+
+    def test_each_member_that_holds_anything_is_credited_from_its_header_to_the_end_of_its_data(self):
+        members = [Member("a", TEXT), Member("folder/", b"", STORED), Member("b", b"stored", STORED)]
+        credited = {"1": whole_record(members[0]), "3": whole_record(members[2])}
+        for before in (MARK, b"#!/bin/sh\n" * 500):
+            with self.subTest(before=len(before)):
+                self.assert_credited(archive(*members, before=before), credited)
+                self.assert_credited(before + archive(*members), credited)
+
+    def test_what_is_credited_holds_what_pythons_zipfile_extracts_and_the_record_extractor_finds_it(self):
+        inner = archive(Member("inside", TEXT))
+        members = [Member("a", TEXT), Member("b", TEXT, STORED), Member("c", inner), Member("d", TEXT, flags=0)]
+        content = archive(*members, before=MARK)
+        records = Extraction(content).credited
+        with zipfile.ZipFile(io.BytesIO(content)) as read_by_zipfile:
+            for number, name in enumerate(read_by_zipfile.namelist(), 1):
+                record = Extraction(records[str(number)], RECORD_EXTRACTOR)
+                self.assertEqual((record.errors, record.status, record.refused), ("", OPENED, []))
+                self.assertEqual(record.credited, {"1": read_by_zipfile.read(name)})
+
+    def test_a_member_of_an_archive_stored_in_a_member_whose_sizes_follow_its_data_is_credited_too(self):
+        inside = Member("inside", TEXT)
+        for inner in (archive(inside), archive(inside, before=b"words")):
+            holding = Member("inner.zip", inner, STORED)
+            credited = {"1": whole_record(holding), "1.1": whole_record(inside)}
+            self.assert_credited(archive(holding, before=MARK), credited)
+        packed = Member("inner.zip", archive(inside))
+        self.assert_credited(archive(packed, before=MARK), {"1": whole_record(packed)})
+
+    def test_an_archive_stored_inside_that_is_in_doubt_leaves_every_member_in_doubt(self):
+        inner = archive(Member("inside", TEXT))
+        inner += end_record(2, len(Member("inside", TEXT).listing(0)), inner.index(CENTRAL))
+        self.assert_nothing_credited(archive(Member("a", TEXT), Member("inner.zip", inner, STORED), before=MARK))
+
+    def test_an_archive_whose_directory_is_in_doubt_credits_nothing(self):
+        members = [Member("a", TEXT), Member("b", TEXT)]
+        whole = archive(*members, before=MARK)
+        end, directory = whole.rindex(END), whole.index(CENTRAL)
+        length, second = end - directory, whole.index(CENTRAL, directory + 1)
+        cases = {
+            "an end cut short": whole[:-1],
+            "no directory": whole[:directory] + end_record(0, 0, directory),
+            "one volume of several": changed(whole, end + 4, b"\x01"),
+            "a directory on another volume": changed(whole, end + 6, b"\x01"),
+            "fewer members than listed": whole[:end] + end_record(1, length, directory),
+            "more members than listed": whole[:end] + end_record(3, length, directory),
+            "two counts": changed(whole, end + 8, b"\x01"),
+            "a length that leaves out the first": whole[:end] + end_record(1, end - second, directory),
+            "a second end record telling of less": whole + end_record(1, second - directory, directory),
+            "the same end record twice": whole + whole[end:],
+            "an end record telling of the same directory before the members": (
+                MARK + end_record(1, 1, len(MARK) + 22) + members[0].listing(0) + archive(*members)
+            ),
+            "one archive behind another": archive(members[0], before=whole),
+            "a ZIP64 end record": whole[:end] + b"PK\x06\x07" + bytes(16) + whole[end:],
+            "a listed member with no header": changed(whole, whole.index(LOCAL, len(MARK) + 1), b"words"),
+            "a member listed twice": changed(whole, second + 42, struct.pack("<I", len(MARK))),
+            "data reaching into the next member": changed(whole, directory + 20, struct.pack("<I", 4000)),
+        }
+        for case, content in cases.items():
+            with self.subTest(case=case):
+                self.assert_nothing_credited(content)
+
+    def test_a_directory_also_found_where_another_reader_looks_for_it_credits_nothing(self):
+        members = [Member("a", TEXT)]
+        shifted = archive(*members)
+        said_to_start_at = shifted.index(CENTRAL)
+        before = b"x" * said_to_start_at + members[0].listing(0)
+        self.assert_nothing_credited(before + shifted)
+
+    def test_headers_that_disagree_credit_nothing(self):
+        content = archive(Member("a", TEXT, flags=0), Member("b", TEXT), before=MARK)
+        first = content.index(LOCAL)
+        listed = content.index(CENTRAL) + LATER_IN_A_CENTRAL_RECORD_BY
+        for case, at, value in (
+            ("name", first + 30, b"x"),
+            ("method", first + METHOD_AT, b"\x00"),
+            ("listed method", listed + METHOD_AT, b"\x00"),
+            ("encryption", first + 6, b"\x01"),
+            ("size", first + SIZE_AT, b"\x01"),
+            ("listed size", listed + SIZE_AT, b"\x01"),
+        ):
+            with self.subTest(case=case):
+                self.assert_nothing_credited(changed(content, at, value))
+        self.assert_credited(
+            changed(content, first + CHECKSUM_AT, b"\x00\x00\x00\x00"),
+            {"2": whole_record(Member("b", TEXT))},
+            ["1\theaders-disagree"],
+        )
+
+    def test_a_listing_whose_two_sizes_cannot_both_be_true_credits_nothing(self):
+        sure = Member("sure", TEXT)
+        nothing_deflated = flushed(b"")
+        for case, method, data, size in (
+            ("content of a stored member with no data", STORED, b"", 128),
+            ("content of a deflated member with no data", DEFLATED, b"", 128),
+            ("no content of a stored member with data", STORED, TEXT, 0),
+            ("no content of a deflated member that holds some", DEFLATED, flushed(TEXT), 0),
+            ("a stored member that grows", STORED, TEXT, len(TEXT) + 1),
+        ):
+            with self.subTest(case=case):
+                member = Member("m", b"", method)
+                member.data, member.told = data, (0, len(data), size)
+                self.assert_nothing_credited(archive(sure, member, before=MARK))
+        encrypted = Member("m", b"", flags=ENCRYPTED)
+        encrypted.data, encrypted.told = b"", (0, 0, 128)
+        self.assert_nothing_credited(archive(sure, encrypted, before=MARK))
+        empty = Member("empty", b"")
+        empty.data, empty.told = nothing_deflated, (0, len(nothing_deflated), 0)
+        self.assert_credited(archive(sure, empty, before=MARK), {"1": whole_record(sure)})
+
+    def test_a_member_whose_content_is_not_sure_is_refused_alone(self):
+        class Holding(Member):
+            def __init__(self, data, contents=TEXT, method=DEFLATED, flags=SIZES_FOLLOW_THE_DATA):
+                super().__init__("m", contents, STORED, flags)
+                self.data, self.method = data, method
+                self.told = (zlib.crc32(contents), len(data), len(contents))
+
+        packed = flushed(TEXT)
+        sure = Member("sure", TEXT)
+        for reason, member in (
+            ("encrypted", Holding(packed, flags=ENCRYPTED | SIZES_FOLLOW_THE_DATA)),
+            ("another-compression", Holding(packed, method=BZIP2)),
+            ("not-whole", Holding(packed + b"more")),
+            ("not-whole", Holding(packed[:-9])),
+            ("not-whole", Holding(b"\x07" + packed)),
+            ("not-whole", Holding(flushed(TEXT[:-1]))),
+            ("not-whole", Holding(flushed(TEXT + b"more"))),
+            ("not-whole", Holding(flushed(b"x" + TEXT[1:]))),
+            ("not-whole", Holding(b"x" + TEXT[1:], method=STORED)),
+        ):
+            with self.subTest(reason=reason, length=len(member.data)):
+                self.assert_credited(archive(member, sure, before=MARK), {"2": whole_record(sure)}, [f"1\t{reason}"])
+
+    def test_a_member_with_a_zip64_field_is_refused_alone(self):
+        member = Member("m", TEXT)
+        field = struct.pack("<HHQQ", 1, 16, len(TEXT), len(member.data))
+        record = changed(member.record(), 28, struct.pack("<H", len(field)))
+        record = record[:31] + field + record[31:]
+        listing = member.listing(len(MARK))
+        content = MARK + record + listing + end_record(1, len(listing), len(MARK + record))
+        self.assert_credited(content, {}, ["1\tzip64-sizes"])
+
+    def test_an_end_record_that_leads_nowhere_leaves_an_archive_as_sure_as_it_was(self):
+        mark_in_data = Member("m", b"a constant " + END + bytes(range(1, 60)), STORED)
+        content = archive(mark_in_data, before=MARK + END + bytes(range(1, 60)))
+        self.assert_credited(content, {"1": whole_record(mark_in_data)})
+
+    def test_a_file_that_is_no_archive_behind_bytes_is_not_opened(self):
+        for content in (b"", b"words", archive(Member("a", TEXT)), MARK + Member("a", TEXT).record()):
+            with self.subTest(length=len(content)):
+                extraction = Extraction(content)
+                self.assertEqual((extraction.status, extraction.credited, extraction.errors), (NOT_THIS_EXTRACTORS, {}, ""))
+
+    def test_an_archive_or_a_member_larger_than_the_bound_stops_the_extractor(self):
+        large = Member("large", bytes(LARGEST + 1), STORED)
+        packed = Member("large", b"")
+        packed.data = flushed(large.contents)
+        packed.told = (zlib.crc32(large.contents), len(packed.data), len(large.contents))
+        for content in (archive(large, before=MARK), archive(packed, before=MARK)):
+            with self.subTest(length=len(content)):
+                extraction = Extraction(content)
+                self.assertEqual((extraction.status, extraction.credited), (STOPPED_BY_A_LIMIT, {}))
+        self.assertEqual(Extraction(whole_record(packed), RECORD_EXTRACTOR).status, STOPPED_BY_A_LIMIT)
+
+
+class ZipMemberRecord(unittest.TestCase):
+    def assert_not_one_record(self, content):
+        extraction = Extraction(content, RECORD_EXTRACTOR)
+        self.assertEqual((extraction.status, extraction.credited, extraction.errors), (NOT_THIS_EXTRACTORS, {}, ""))
+
+    def test_a_header_and_its_whole_data_hold_one_member(self):
+        inner = archive(Member("inside", TEXT))
+        for method in (STORED, DEFLATED):
+            for flags in (0, SIZES_FOLLOW_THE_DATA):
+                for contents in (TEXT, inner):
+                    with self.subTest(method=method, flags=flags):
+                        record = whole_record(Member("m", contents, method, flags))
+                        extraction = Extraction(record, RECORD_EXTRACTOR)
+                        self.assertEqual((extraction.status, extraction.credited), (OPENED, {"1": contents}))
+
+    def test_anything_more_or_less_is_not_one_member(self):
+        for method in (STORED, DEFLATED):
+            streamed, plain = Member("m", TEXT, method), Member("m", TEXT, method, flags=0)
+            cases = [
+                streamed.record(),
+                archive(streamed),
+                archive(plain),
+                whole_record(plain) + b"more",
+                whole_record(plain)[:-1],
+                whole_record(plain)[:20],
+                whole_record(Member("m", b"", method)),
+                whole_record(Member("m", TEXT, method, flags=ENCRYPTED)),
+                changed(whole_record(streamed), 6, b"\x00"),
+                changed(whole_record(plain), CHECKSUM_AT, b"\x00\x00\x00\x00"),
+                changed(whole_record(plain), METHOD_AT, struct.pack("<H", BZIP2)),
+                b"x" + whole_record(streamed),
+            ]
+            for number, content in enumerate(cases):
+                with self.subTest(method=method, case=number):
+                    self.assert_not_one_record(content)
+        self.assert_not_one_record(whole_record(Member("m", TEXT))[:-1])
+
+
+unittest.main(argv=sys.argv[:1])
