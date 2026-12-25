@@ -1,7 +1,6 @@
 #!/usr/bin/python3 -I
 import collections
 import contextlib
-import io
 import json
 import mmap
 import os
@@ -12,7 +11,6 @@ import signal
 import struct
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 import zlib
@@ -43,7 +41,8 @@ ANOTHER_CHUNK = struct.Struct("<I")
 WHOLE, IN_ERROR, ENCRYPTED, EMPTY = 0, 1, 2, 3
 REFUSED_AS = {IN_ERROR: "in-error", ENCRYPTED: "encrypted", EMPTY: "empty"}
 NO_PASSWORD_OF_ANYONE = "independent-extract:no-entry-is-ever-decrypted:7f3c9a1e5b2d4086"
-LISTED_BY_UNZIP = re.compile(rb"^ *(\d+) +\S+ +\d+ +-?\d+% \S+ \S+ ([0-9a-f]{8})  (.*)$", re.MULTILINE)
+LISTED_BY_UNZIP = re.compile(rb" *(\d+) +\S+ +\d+ +-?\d+% \S+ \S+ ([0-9a-f]{8})  (.*)")
+LISTED_BY_BSDTAR = re.compile(rb"(.)\S+ +\d+ +\S+ +\S+ +(\d+) \S+ +\d+ +\S+ (.*)")
 NAME_TAKEN_LITERALLY = re.compile(rb"[A-Za-z0-9_.][A-Za-z0-9_./ +=,()-]*")
 READ_AS_ZIP_BY_UNAR = ("Zip", "Self-extracting Zip")
 READ_AS_ZIP_BY_BSDTAR = re.compile(rb"^Archive Format: ZIP [^\n]*,  Compression: none$")
@@ -129,7 +128,15 @@ class Listed:
         self.checksum, self.encrypted, self.asked_for_as = checksum, encrypted, asked_for_as
 
     def is_all_of(self, content):
-        return len(content) == self.size and (self.size == 0 or zlib.crc32(content) == self.checksum)
+        return len(content) == self.size and zlib.crc32(content) == self.checksum
+
+
+class ListedWithoutChecksum(Listed):
+    def __init__(self, size, asked_for_as):
+        super().__init__(size, None, False, asked_for_as)
+
+    def is_all_of(self, content):
+        return len(content) == self.size
 
 
 class Ended:
@@ -203,29 +210,9 @@ def refuse_too_many(members):
     return members
 
 
-def contents_that_make_up(printed, listed):
-    contents, start = [], 0
-    for member in listed:
-        if member.size is None or member.encrypted:
-            return None
-        content = printed[start : start + member.size]
-        if not member.is_all_of(content):
-            return None
-        contents.append(content)
-        start += member.size
-    return contents if start == len(printed) else None
-
-
-def take_what_is_listed(extracted, program, listed, extract):
-    refuse_too_many(listed)
-    together = extract()
-    contents = contents_that_make_up(together.printed, listed) if together.without_complaint() else None
-    if contents is not None:
-        for number, content in enumerate(contents, 1):
-            extracted.take(f"{program}.{number}", content)
-        return
+def take_each_member_alone(extracted, program, listed, extract):
     asked = 0
-    for number, member in enumerate(listed, 1):
+    for number, member in enumerate(refuse_too_many(listed), 1):
         place = f"{program}.{number}"
         if member.encrypted:
             extracted.take(place, None, ENCRYPTED)
@@ -243,13 +230,26 @@ def take_what_is_listed(extracted, program, listed, extract):
 
 
 def names_of_one_member_alone(names):
-    folded = [name.lower() for name in names]
-    times = collections.Counter(folded)
-    folders = {b"/".join(parts[:end]) for parts in (name.split(b"/") for name in folded) for end in range(1, len(parts))}
-    return [
-        name if NAME_TAKEN_LITERALLY.fullmatch(name) and times[alike] == 1 and alike not in folders else None
-        for name, alike in zip(names, folded)
+    paths = [
+        b"/".join(part for part in name.lower().split(b"/") if part not in (b"", b".", b"..")) + b"/" for name in names
     ]
+    times = collections.Counter(paths)
+    in_order = sorted(times)
+    folders = {path for path, following in zip(in_order, in_order[1:]) if following.startswith(path)}
+    return [
+        name
+        if NAME_TAKEN_LITERALLY.fullmatch(name)
+        and path == name.lower() + b"/"
+        and times[path] == 1
+        and path not in folders
+        else None
+        for name, path in zip(names, paths)
+    ]
+
+
+def each_line_of(listing, describes_a_member):
+    lines = [describes_a_member.fullmatch(line) for line in listing.split(b"\n") if line]
+    return [line for line in lines if line], all(lines)
 
 
 def take_from_7_zip(programs, extracted):
@@ -269,20 +269,24 @@ def take_from_7_zip(programs, extracted):
         )
         for each, name in zip(told, names_of_one_member_alone(names))
     ]
-    take_what_is_listed(
+    take_each_member_alone(
         extracted,
         "7-zip",
         listed,
-        lambda *names: programs.run("7z", "x", "-so", "-bso0", "-spd", *reading, "--", programs.archive, *names),
+        lambda name: programs.run("7z", "x", "-so", "-bso0", "-spd", *reading, "--", programs.archive, name),
     )
 
 
 def take_from_unzip(programs, extracted):
-    listing = LISTED_BY_UNZIP.findall(programs.run("unzip", "-qqv", programs.archive).printed)
-    names = names_of_one_member_alone([name for _, _, name in listing])
-    listed = [Listed(int(size), int(checksum, 16), False, name) for (size, checksum, _), name in zip(listing, names)]
-    take_what_is_listed(
-        extracted, "unzip", listed, lambda *names: programs.run("unzip", "-p", programs.archive, *names)
+    listing = programs.run("unzip", "-qqv", programs.archive).printed
+    members, no_other_line = each_line_of(listing, LISTED_BY_UNZIP)
+    names = names_of_one_member_alone([member[3] for member in members])
+    listed = [
+        Listed(int(member[1]), int(member[2], 16), False, name if no_other_line else None)
+        for member, name in zip(members, names)
+    ]
+    take_each_member_alone(
+        extracted, "unzip", listed, lambda name: programs.run("unzip", "-p", programs.archive, name)
     )
 
 
@@ -303,46 +307,35 @@ def take_from_unar(programs, extracted):
         )
         for member in told.get("lsarContents", [])
     ]
-    take_what_is_listed(
+    take_each_member_alone(
         extracted,
         "unar",
         listed,
-        lambda *indexes: programs.run(
-            "unar", "-quiet", "-no-recursion", "-indexes", "-output-directory", "-", programs.archive, *indexes
+        lambda index: programs.run(
+            "unar", "-quiet", "-no-recursion", "-indexes", "-output-directory", "-", programs.archive, index
         ),
     )
 
 
-def regular_files_in(converted):
-    contents = []
-    try:
-        with tarfile.open(fileobj=io.BytesIO(converted)) as archive:
-            for number, member in enumerate(archive, 1):
-                if number > MOST_MEMBERS:
-                    raise PastABound
-                if member.isreg():
-                    contents.append((number, archive.extractfile(member).read()))
-    except tarfile.TarError:
-        return []
-    return contents
-
-
 def take_from_bsdtar(programs, extracted):
-    listing = programs.run("bsdtar", "-tvvf", programs.archive)
-    if not READ_AS_ZIP_BY_BSDTAR.match(listing.printed.rstrip(b"\n").rpartition(b"\n")[2]):
+    printed = programs.run("bsdtar", "-tvvf", programs.archive).printed
+    listing, _, archive_format = printed.rstrip(b"\n").rpartition(b"\n")
+    if not READ_AS_ZIP_BY_BSDTAR.match(archive_format):
         return
-    together = programs.run("bsdtar", "--passphrase", NO_PASSWORD_OF_ANYONE, "-xOf", programs.archive)
-    converted = programs.run("bsdtar", "-cf", "-", "--format=pax", "@" + programs.archive)
-    contents = regular_files_in(converted.printed)
-    if not (
-        together.without_complaint()
-        and converted.without_complaint()
-        and b"".join(content for _, content in contents) == together.printed
-    ):
-        extracted.refused.append(("bsdtar", REFUSED_AS[IN_ERROR]))
-        return
-    for number, content in contents:
-        extracted.take(f"bsdtar.{number}", content)
+    members, no_other_line = each_line_of(listing, LISTED_BY_BSDTAR)
+    names = names_of_one_member_alone([member[3] for member in members])
+    listed = [
+        ListedWithoutChecksum(int(member[2]) if member[1] == b"-" else 0, name if no_other_line else None)
+        for member, name in zip(members, names)
+    ]
+    take_each_member_alone(
+        extracted,
+        "bsdtar",
+        listed,
+        lambda name: programs.run(
+            "bsdtar", "--passphrase", NO_PASSWORD_OF_ANYONE, "-xOf", programs.archive, "--", name
+        ),
+    )
 
 
 def take_from_ziptool(programs, extracted):

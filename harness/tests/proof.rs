@@ -2950,6 +2950,63 @@ fn a_detection_on_packed_data_is_proved_only_while_the_reference_never_reaches_w
 }
 
 #[test]
+fn packed_data_below_other_packed_data_fails_when_the_reference_reaches_what_it_holds() {
+    let scratch = Scratch::new("second-packed-data-unpacked-elsewhere");
+    let request = scratch.request(
+        ARCHIVE_READ_IN_ANOTHER_WAY,
+        &[STORED_BYTES, ARCHIVE, PACKED_BYTES],
+        "Html.Big",
+    );
+    let reference = |whole| {
+        ReferenceStandIn::default()
+            .scanning(ARCHIVE_READ_IN_ANOTHER_WAY, whole)
+            .scanning(
+                PACKED_BYTES,
+                sees(
+                    Verdict::StrongIndicator,
+                    &[(PACKED_BYTES, None, &["Html.Big"])],
+                ),
+            )
+            .extracting_with(
+                Extractor::ZipDataProgramsExtract,
+                ARCHIVE_READ_IN_ANOTHER_WAY,
+                &[STORED_BYTES],
+            )
+            .extracting_with(Extractor::ZipPackedData, STORED_BYTES, &[ARCHIVE])
+            .extracting_with(Extractor::ZipDataProgramsExtract, ARCHIVE, &[PACKED_BYTES])
+            .extracting_with(
+                Extractor::ZipPackedData,
+                PACKED_BYTES,
+                &[WHAT_THEY_UNPACK_TO],
+            )
+    };
+
+    assert!(matches!(
+        proof_of(
+            &scratch,
+            &request,
+            &reference(an_archive_whose_member_the_reference_leaves_out())
+        ),
+        Proof::Confirmed(_)
+    ));
+    assert!(matches!(
+        proof_of(
+            &scratch,
+            &request,
+            &reference(sees(
+                Verdict::NothingFound,
+                &[
+                    (ARCHIVE_READ_IN_ANOTHER_WAY, None, &[]),
+                    (WHAT_THEY_UNPACK_TO, Some(0), &[]),
+                ],
+            ))
+        ),
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { object, .. })
+            if object == content_of(WHAT_THEY_UNPACK_TO)
+    ));
+}
+
+#[test]
 fn a_detection_on_packed_data_fails_while_what_the_data_holds_is_unknown() {
     let scratch = Scratch::new("detected-as-packed-content-unknown");
     let request = scratch.request(ARCHIVE_READ_IN_ANOTHER_WAY, &[MEMBER], "Html.Big");
