@@ -61,6 +61,7 @@ pub enum AdmittedCause {
     ZipContentBeforeDamage,
     ArjPart,
     LhaPart,
+    ObjectBehindAnEnd,
     TnefContent,
     ZipMemberListedBehindBytes,
     EggPart,
@@ -616,12 +617,12 @@ fn admitted_cause(
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, tnef-content, zip-member-listed-behind-bytes, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, object-behind-an-end, tnef-content, zip-member-listed-behind-bytes, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
             )
         }),
         _ => Err(malformed(
             line,
-            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, tnef-content, zip-member-listed-behind-bytes, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
+            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, object-behind-an-end, tnef-content, zip-member-listed-behind-bytes, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
         )),
     }
 }
@@ -643,7 +644,7 @@ fn refuse_an_unverified_cause_naming_no_content(
 }
 
 impl AdmittedCause {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::Zip64Entry,
         Self::PdfAttachment,
         Self::RarExtraContent,
@@ -657,6 +658,7 @@ impl AdmittedCause {
         Self::ZipContentBeforeDamage,
         Self::ArjPart,
         Self::LhaPart,
+        Self::ObjectBehindAnEnd,
         Self::TnefContent,
         Self::ZipMemberListedBehindBytes,
         Self::EggPart,
@@ -679,6 +681,7 @@ impl AdmittedCause {
             Self::ZipContentBeforeDamage => "zip-content-before-damage",
             Self::ArjPart => "arj-part",
             Self::LhaPart => "lha-part",
+            Self::ObjectBehindAnEnd => "object-behind-an-end",
             Self::TnefContent => "tnef-content",
             Self::ZipMemberListedBehindBytes => "zip-member-listed-behind-bytes",
             Self::EggPart => "egg-part",
@@ -706,6 +709,7 @@ impl AdmittedCause {
             Self::ZipContentBeforeDamage => Some(Extractor::ZipContentBeforeDamage),
             Self::ArjPart => Some(Extractor::ArjParts),
             Self::LhaPart => Some(Extractor::LhaParts),
+            Self::ObjectBehindAnEnd => Some(Extractor::ObjectsBehindAnEnd),
             Self::TnefContent => Some(Extractor::TnefContent),
             Self::ZipMemberListedBehindBytes => Some(Extractor::ZipMembersListedBehindBytes),
             Self::EggPart => Some(Extractor::EggParts),
@@ -746,6 +750,7 @@ impl AdmittedCause {
             | Self::ZipContentBeforeDamage
             | Self::ArjPart
             | Self::LhaPart
+            | Self::ObjectBehindAnEnd
             | Self::EggPart
             | Self::AlzPart
             | Self::TnefContent
@@ -770,6 +775,7 @@ impl AdmittedCause {
             | Self::ZipContentBeforeDamage
             | Self::ArjPart
             | Self::LhaPart
+            | Self::ObjectBehindAnEnd
             | Self::EggPart
             | Self::AlzPart
             | Self::TnefContent

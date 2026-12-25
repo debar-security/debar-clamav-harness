@@ -2564,3 +2564,103 @@ fn a_member_whose_own_container_no_extractor_found_is_not_inside_a_part_of_an_ol
         );
     }
 }
+
+const FORMATS_WITH_A_PROVED_END: [&str; 8] = [
+    "CL_TYPE_ZIP",
+    "CL_TYPE_7Z",
+    "CL_TYPE_RAR",
+    "CL_TYPE_ARJ",
+    "CL_TYPE_MSOLE2",
+    "CL_TYPE_PDF",
+    "CL_TYPE_RTF",
+    "CL_TYPE_SWF",
+];
+
+const OBJECTS_BEHIND_AN_END: &str = include_str!("../../debar-additions-behind-an-end.jsonl");
+
+fn an_archive_behind_the_end_of(outer: &str) -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_EGG", outer),
+        only_in_debar_at(&[7, 8], "CL_TYPE_HTML", "CL_TYPE_EGG"),
+        detected_at(&[7, 8]),
+    ]
+}
+
+#[test]
+fn the_committed_additions_admit_an_object_behind_an_end_and_what_it_holds() {
+    for outer in FORMATS_WITH_A_PROVED_END {
+        assert_eq!(
+            judged(
+                &[OBJECTS_BEHIND_AN_END],
+                &[
+                    (&[7], Extractor::ObjectsBehindAnEnd),
+                    (&[7, 8], Extractor::EggParts),
+                ],
+                an_archive_behind_the_end_of(outer),
+            ),
+            [],
+            "{outer}"
+        );
+    }
+}
+
+#[test]
+fn a_detection_behind_an_end_fails_while_only_another_extractor_found_the_object() {
+    let another = Extractor::Zip;
+    for outer in FORMATS_WITH_A_PROVED_END {
+        assert_eq!(
+            judged(
+                &[OBJECTS_BEHIND_AN_END],
+                &[(&[7], another), (&[7, 8], Extractor::EggParts)],
+                an_archive_behind_the_end_of(outer),
+            ),
+            [failing(
+                detected_at(&[7, 8]),
+                AdditionFailure::AdmittedCauseNotVerified {
+                    debar_path: ObjectPath(vec![sha(7)]),
+                    extractors: BTreeSet::from([another]),
+                }
+            )],
+            "{outer}"
+        );
+    }
+}
+
+#[test]
+fn an_object_behind_an_end_no_extractor_proves_is_not_admitted() {
+    for outer in [
+        "CL_TYPE_LHA_LZH",
+        "CL_TYPE_EGG",
+        "CL_TYPE_ALZ",
+        "CL_TYPE_AUTOIT",
+    ] {
+        let invented = only_in_debar_at(&[7], "CL_TYPE_ZIP", outer);
+
+        assert_eq!(
+            judged(
+                &[OBJECTS_BEHIND_AN_END],
+                &[(&[7], Extractor::ObjectsBehindAnEnd)],
+                vec![invented.clone()],
+            ),
+            [failing(invented, AdditionFailure::NotListed)],
+            "{outer}"
+        );
+    }
+}
+
+#[test]
+fn an_object_only_debar_reached_behind_an_end_fails_every_other_job() {
+    for outer in ["CL_TYPE_7Z", "CL_TYPE_ARJ", "CL_TYPE_RTF", "CL_TYPE_SWF"] {
+        let invented = only_in_debar_at(&[7], "CL_TYPE_EGG", outer);
+
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions.jsonl")],
+                &[(&[7], Extractor::ObjectsBehindAnEnd)],
+                vec![invented.clone()],
+            ),
+            [failing(invented, AdditionFailure::NotListed)],
+            "{outer}"
+        );
+    }
+}

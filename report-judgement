@@ -52,7 +52,7 @@ case "$judged_on" in
 
 **Evidence.** $judged judged in $run_url. The run prints each false positive, named by file.
 
-**Done when.** The judgement of Debar's main on the clean files passes: Debar reports no detection on a clean file that the reference does not also report there. While this issue is open, every admitted kind of object only Debar reached that a false positive lies under is withdrawn: remove its line from \`debar-additions.jsonl\` until its proof is fixed. This issue closes by itself when a later commit passes."
+**Done when.** The judgement of Debar's main on the clean files passes: Debar reports no detection on a clean file that the reference does not also report there. While this issue is open, every admitted kind of object only Debar reached that a false positive lies under is withdrawn: remove its line from \`debar-additions.jsonl\` (or the \`debar-additions-\` file of a job of its own) until its proof is fixed. This issue closes by itself when a later commit passes."
         ;;
     live-databases)
         issue_title="Debar fails on the databases the publisher ships now"

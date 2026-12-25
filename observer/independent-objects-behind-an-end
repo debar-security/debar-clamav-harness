@@ -1,0 +1,222 @@
+#!/usr/bin/python3 -I
+import io
+import re
+import struct
+import subprocess
+import sys
+import zipfile
+import zlib
+
+NOTHING_BEHIND_A_KNOWN_FORMAT = 3
+STOPPED_BY_A_LIMIT = 4
+ZEROS = b"\0"
+BLANKS = b"\0\t\n\f\r "
+NO_PASSWORD = "-pindependent-objects-behind-an-end:no-entry-is-ever-decrypted"
+DATA_BEHIND_THE_END = ["WARNINGS:", "There are data after the end of archive"]
+PROPERTY = re.compile(r"([A-Za-z0-9 -]+) = .*")
+PROPERTIES_THAT_LEAVE_THE_LISTING_UNSURE = {"Comment", "Offset", "Embedded Stub Size"}
+ZIP_END_RECORD = struct.Struct("<4s4H2LH")
+ZIP_END_RECORD_MARK = b"PK\x05\x06"
+WHAT_ZIPFILE_REFUSES_WITH = (
+    zipfile.BadZipFile, NotImplementedError, RuntimeError, UnicodeDecodeError, ValueError, EOFError, OSError,
+    struct.error, zlib.error,
+)
+PDF_LAST_LINES = re.compile(rb"startxref\s+\d+\s+%%EOF")
+PDF_END_MARK = b"%%EOF"
+RTF_TOKEN = re.compile(rb"\\bin(-?\d+) ?|\\.|[{}]", re.DOTALL)
+FLASH_HEADER = struct.Struct("<3sBI")
+FLASH_FRAME_RATE_AND_COUNT = 4
+LARGEST_FLASH_MOVIE = 1 << 28
+FLASH_LONG_TAG = 0x3F
+FLASH_END_TAG = 0
+
+
+class NotSureOfTheEnd(Exception):
+    pass
+
+
+class TooLarge(Exception):
+    pass
+
+
+def run(*command):
+    ran = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if ran.returncode < 0:
+        raise TooLarge
+    if ran.returncode != 0:
+        raise NotSureOfTheEnd
+    return ran.stdout.decode("utf-8", "replace")
+
+
+def stated_by_seven_zip(listing):
+    lines = listing.splitlines()
+    if lines.count("--") != 1 or lines.count("----------") != 1:
+        raise NotSureOfTheEnd
+    about_the_archive = [line for line in lines[lines.index("--") + 1 : lines.index("----------")] if line]
+    if DATA_BEHIND_THE_END[0] in about_the_archive:
+        warned_at = about_the_archive.index(DATA_BEHIND_THE_END[0])
+        if about_the_archive[warned_at : warned_at + 2] != DATA_BEHIND_THE_END:
+            raise NotSureOfTheEnd
+        del about_the_archive[warned_at : warned_at + 2]
+    properties = {}
+    for line in about_the_archive:
+        stated = PROPERTY.fullmatch(line)
+        if not stated or stated[1] in properties or stated[1] in PROPERTIES_THAT_LEAVE_THE_LISTING_UNSURE:
+            raise NotSureOfTheEnd
+        properties[stated[1]] = line.removeprefix(f"{stated[1]} = ")
+    return properties
+
+
+def ends_seven_zip_finds(kind):
+    def ends(content, source, _):
+        stated = stated_by_seven_zip(run("7z", "l", "-slt", f"-t{kind}", NO_PASSWORD, "--", source))
+        end = int(stated.get("Physical Size", 0))
+        if stated.get("Type") != kind or not end or end + int(stated.get("Tail Size", 0)) != len(content):
+            raise NotSureOfTheEnd
+        run("7z", "t", f"-t{kind}", NO_PASSWORD, "--", source)
+        return [end]
+
+    return ends
+
+
+def holds_a_whole_zip_archive(content, record_at):
+    _, volume, volume_of_the_directory, listed_here, listed, *_ = ZIP_END_RECORD.unpack_from(content, record_at)
+    without_its_comment = content[: record_at + ZIP_END_RECORD.size - 2] + b"\0\0"
+    try:
+        with zipfile.ZipFile(io.BytesIO(without_its_comment)) as archive:
+            members = archive.infolist()
+            return (
+                (volume, volume_of_the_directory) == (0, 0)
+                and listed_here == listed == len(members) > 0
+                and min(member.header_offset for member in members) == 0
+                and archive.testzip() is None
+            )
+    except WHAT_ZIPFILE_REFUSES_WITH:
+        return False
+
+
+def ends_of_a_zip_archive(content, *_):
+    ends = []
+    record_at = content.find(ZIP_END_RECORD_MARK)
+    while record_at != -1 and record_at + ZIP_END_RECORD.size <= len(content):
+        *_, directory_length, directory_at, comment_length = ZIP_END_RECORD.unpack_from(content, record_at)
+        comment_at = record_at + ZIP_END_RECORD.size
+        if directory_at + directory_length == record_at and comment_at + comment_length <= len(content):
+            if ends or not holds_a_whole_zip_archive(content, record_at):
+                raise NotSureOfTheEnd
+            ends = [comment_at, comment_at + comment_length]
+        record_at = content.find(ZIP_END_RECORD_MARK, record_at + 1)
+    return ends
+
+
+def ends_of_a_pdf_document(content, _, directory):
+    end = content.rfind(PDF_END_MARK) + len(PDF_END_MARK)
+    last_lines = content.rfind(b"startxref", 0, end)
+    if last_lines == -1 or not PDF_LAST_LINES.fullmatch(content, last_lines, end):
+        raise NotSureOfTheEnd
+    document = f"{directory}.document"
+    with open(document, "xb") as file:
+        file.write(content[:end])
+    run("qpdf", "--check", document)
+    return [end]
+
+
+def ends_of_an_rtf_document(content, *_):
+    at = depth = 0
+    while token := RTF_TOKEN.search(content, at):
+        at = token.end()
+        if token[1]:
+            at += int(token[1])
+            if at < token.end():
+                raise NotSureOfTheEnd
+        elif token[0] == b"{":
+            depth += 1
+        elif token[0] == b"}":
+            depth -= 1
+            if depth == 0:
+                return [at]
+    raise NotSureOfTheEnd
+
+
+def ends_of_a_flash_file(content, *_):
+    mark, _, length = FLASH_HEADER.unpack_from(content)
+    if length <= FLASH_HEADER.size:
+        raise NotSureOfTheEnd
+    if length > LARGEST_FLASH_MOVIE:
+        raise TooLarge
+    end, movie = length, content[FLASH_HEADER.size : length]
+    if mark == b"CWS":
+        inflating = zlib.decompressobj()
+        movie = inflating.decompress(content[FLASH_HEADER.size :], length)
+        end = len(content) - len(inflating.unused_data)
+        if not inflating.eof:
+            raise NotSureOfTheEnd
+    if len(movie) != length - FLASH_HEADER.size or not ends_with_its_end_tag(movie):
+        raise NotSureOfTheEnd
+    return [end]
+
+
+def ends_with_its_end_tag(movie):
+    bits_of_the_frame_size = 5 + 4 * (movie[0] >> 3)
+    at = (bits_of_the_frame_size + 7) // 8 + FLASH_FRAME_RATE_AND_COUNT
+    while True:
+        tag = struct.unpack_from("<H", movie, at)[0]
+        at += 2
+        length = tag & FLASH_LONG_TAG
+        if length == FLASH_LONG_TAG:
+            length = struct.unpack_from("<I", movie, at)[0]
+            at += 4
+        at += length
+        if tag >> 6 == FLASH_END_TAG:
+            return at == len(movie)
+
+
+ENDS_OF_WHAT_STARTS_WITH = {
+    b"PK\x03\x04": ends_of_a_zip_archive,
+    b"7z\xbc\xaf\x27\x1c": ends_seven_zip_finds("7z"),
+    b"Rar!\x1a\x07\x00": ends_seven_zip_finds("Rar"),
+    b"Rar!\x1a\x07\x01\x00": ends_seven_zip_finds("Rar5"),
+    b"\x60\xea": ends_seven_zip_finds("Arj"),
+    b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1": ends_seven_zip_finds("Compound"),
+    b"%PDF-": ends_of_a_pdf_document,
+    b"{\\rtf": ends_of_an_rtf_document,
+    b"FWS": ends_of_a_flash_file,
+    b"CWS": ends_of_a_flash_file,
+}
+
+
+def objects_behind(content, ends):
+    if not ends:
+        raise NotSureOfTheEnd
+    starts = {len(content) - len(content[end:].lstrip(passed_over)) for end in ends for passed_over in (ZEROS, BLANKS)}
+    return [content[start:] for start in sorted(starts) if content[start:].strip(BLANKS)]
+
+
+def main():
+    source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as file:
+        content = file.read(largest + 1)
+    ends_of = next((ends for mark, ends in ENDS_OF_WHAT_STARTS_WITH.items() if content.startswith(mark)), None)
+    if ends_of is None:
+        return NOTHING_BEHIND_A_KNOWN_FORMAT
+    if len(content) > largest:
+        return STOPPED_BY_A_LIMIT
+    not_sure = ""
+    try:
+        objects = objects_behind(content, ends_of(content, source, directory))
+        if not objects:
+            return NOTHING_BEHIND_A_KNOWN_FORMAT
+    except (NotSureOfTheEnd, struct.error, IndexError, zlib.error):
+        objects, not_sure = [], "0\tno-proved-end\n"
+    for number, behind in enumerate(objects, 1):
+        with open(f"{directory}/{number}", "xb") as file:
+            file.write(behind)
+    with open(directory + ".failed", "x", encoding="ascii") as failed:
+        failed.write(not_sure)
+    return 0
+
+
+try:
+    sys.exit(main())
+except (MemoryError, TooLarge):
+    sys.exit(STOPPED_BY_A_LIMIT)

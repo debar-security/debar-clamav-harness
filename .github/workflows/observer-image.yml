@@ -948,6 +948,42 @@ jobs:
             -I /test-independent-old-archive-parts /usr/local/bin /fixtures
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Credit only the objects behind an end the extractor is sure of, with the image's own programs
+        run: |
+          docker run --rm --network none \
+            --volume "$PWD/observer/test-independent-objects-behind-an-end:/test-independent-objects-behind-an-end:ro" \
+            --volume "$PWD/fixtures:/fixtures:ro" \
+            --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            -I /test-independent-objects-behind-an-end /usr/local/bin/independent-objects-behind-an-end /fixtures
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Find the object behind an end, never one behind other bytes, a file cut short or text
+        run: |
+          mkdir -p "$RUNNER_TEMP/end-input" "$RUNNER_TEMP/end-extracted"
+          chmod 777 "$RUNNER_TEMP/end-extracted"
+          fixtures/build-behind-an-end "$RUNNER_TEMP/end-input"
+          printf 'words' > "$RUNNER_TEMP/end-input/text"
+          set --
+          for name in $(ls "$RUNNER_TEMP/end-input"); do set -- "$@" "/input/$name" "/extracted/$name"; done
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/end-input:/input:ro" \
+            --volume "$RUNNER_TEMP/end-extracted:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
+          jq --raw-output 'select(.debar_path | length == 1) | [.input, .debar_path[0]] | @tsv' debar-expected-behind-an-end.jsonl > "$RUNNER_TEMP/end-expected"
+          test "$(wc -l < "$RUNNER_TEMP/end-expected")" -eq 3
+          while read -r input content; do
+            name="$(cd "$RUNNER_TEMP/end-input" && sha256sum -- * | awk -v input="$input" '$1 == input { print $2 }')"
+            find "$RUNNER_TEMP/end-extracted/$name/objects-behind-an-end" -type f -exec sha256sum {} + | cut -d ' ' -f 1 | grep --quiet "^$content$"
+          done < "$RUNNER_TEMP/end-expected"
+          for doubtful in behind-an-end-none-behind-an-archive-cut-short.zip behind-an-end-none-behind-an-open-group.rtf; do
+            test -z "$(find "$RUNNER_TEMP/end-extracted/$doubtful/objects-behind-an-end" -type f)"
+            grep --quiet "no-proved-end" "$RUNNER_TEMP/end-extracted/$doubtful/objects-behind-an-end.failed"
+          done
+          test -f "$RUNNER_TEMP/end-extracted/text/extraction.finished"
+          test ! -e "$RUNNER_TEMP/end-extracted/text/objects-behind-an-end.opened"
+          test ! -e "$RUNNER_TEMP/end-extracted/text/objects-behind-an-end.stopped"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
       - name: Credit only what the extractor of TNEF files is sure of, with the image's own Python
         run: |
           docker run --rm --network none \
