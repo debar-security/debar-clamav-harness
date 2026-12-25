@@ -2784,3 +2784,161 @@ fn what_a_listed_member_holds_is_never_left_out_when_the_reference_reaches_it_el
         Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
     ));
 }
+
+const FILE_WITH_A_PART: &[u8] = b"a file with a part the reference leaves out";
+const WHOLE_ARCHIVE: &[u8] = b"PK\x03\x04 two members, their directory and its end";
+const REST_OF_THE_ARCHIVE: &[u8] = b"all that follows the first header, taken for one member";
+
+#[test]
+fn the_rest_of_an_archive_in_a_part_only_debar_reads_is_never_the_one_member_of_a_record() {
+    let found_by_another = Extractor::ALL.into_iter().filter(|extractor| {
+        !matches!(
+            extractor,
+            Extractor::ZipMembersListedBehindBytes | Extractor::ZipMemberRecord
+        )
+    });
+    for part_extractor in found_by_another {
+        let scratch = Scratch::new(&format!("rest-of-archive-{}", part_extractor.name()));
+        let request = scratch.request(
+            FILE_WITH_A_PART,
+            &[WHOLE_ARCHIVE, REST_OF_THE_ARCHIVE],
+            "Html.Big",
+        );
+        let reference = ReferenceStandIn::default()
+            .scanning(
+                FILE_WITH_A_PART,
+                sees(Verdict::NothingFound, &[(FILE_WITH_A_PART, None, &[])]),
+            )
+            .scanning(
+                WHOLE_ARCHIVE,
+                sees(Verdict::NothingFound, &[(WHOLE_ARCHIVE, None, &[])]),
+            )
+            .scanning(
+                REST_OF_THE_ARCHIVE,
+                sees(
+                    Verdict::StrongIndicator,
+                    &[(REST_OF_THE_ARCHIVE, None, &["Html.Big"])],
+                ),
+            )
+            .extracting_with(part_extractor, FILE_WITH_A_PART, &[WHOLE_ARCHIVE])
+            .extracting_with(
+                Extractor::ZipMemberRecord,
+                WHOLE_ARCHIVE,
+                &[REST_OF_THE_ARCHIVE],
+            );
+
+        assert_eq!(
+            proof_of(&scratch, &request, &reference),
+            Proof::NotConfirmed(Unconfirmed::NotAmongExtractedMembers {
+                container: content_of(WHOLE_ARCHIVE),
+                object: content_of(REST_OF_THE_ARCHIVE),
+            }),
+            "{part_extractor:?}"
+        );
+    }
+}
+
+#[test]
+fn the_rest_of_an_archive_a_listed_member_holds_is_never_the_one_member_of_a_record() {
+    let scratch = Scratch::new("rest-of-archive-in-a-listed-member");
+    let request = scratch.request(
+        FILE_ENDING_IN_AN_ARCHIVE,
+        &[LISTED_MEMBER, WHOLE_ARCHIVE, REST_OF_THE_ARCHIVE],
+        "Html.Big",
+    );
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            FILE_ENDING_IN_AN_ARCHIVE,
+            sees(
+                Verdict::NothingFound,
+                &[(FILE_ENDING_IN_AN_ARCHIVE, None, &[])],
+            ),
+        )
+        .scanning(
+            LISTED_MEMBER,
+            sees(Verdict::NothingFound, &[(LISTED_MEMBER, None, &[])]),
+        )
+        .scanning(
+            WHOLE_ARCHIVE,
+            sees(Verdict::NothingFound, &[(WHOLE_ARCHIVE, None, &[])]),
+        )
+        .scanning(
+            REST_OF_THE_ARCHIVE,
+            sees(
+                Verdict::StrongIndicator,
+                &[(REST_OF_THE_ARCHIVE, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(
+            Extractor::ZipMembersListedBehindBytes,
+            FILE_ENDING_IN_AN_ARCHIVE,
+            &[LISTED_MEMBER],
+        )
+        .extracting_with(Extractor::ZipMemberRecord, LISTED_MEMBER, &[WHOLE_ARCHIVE])
+        .extracting_with(
+            Extractor::ZipMemberRecord,
+            WHOLE_ARCHIVE,
+            &[REST_OF_THE_ARCHIVE],
+        );
+
+    assert_eq!(
+        proof_of(&scratch, &request, &reference),
+        Proof::NotConfirmed(Unconfirmed::NotAmongExtractedMembers {
+            container: content_of(WHOLE_ARCHIVE),
+            object: content_of(REST_OF_THE_ARCHIVE),
+        })
+    );
+}
+
+#[test]
+fn what_a_listed_member_holds_is_proved_in_a_part_only_debar_reads_too() {
+    for part_extractor in [Extractor::Ole2Parts, Extractor::TnefContent] {
+        let scratch = Scratch::new(&format!("listed-in-a-part-{}", part_extractor.name()));
+        let request = scratch.request(
+            FILE_WITH_A_PART,
+            &[
+                FILE_ENDING_IN_AN_ARCHIVE,
+                LISTED_MEMBER,
+                WHAT_THE_MEMBER_HOLDS,
+            ],
+            "Html.Big",
+        );
+        let reference = a_reference_that_detects_what_a_listed_member_holds_alone(sees(
+            Verdict::NothingFound,
+            &[(FILE_ENDING_IN_AN_ARCHIVE, None, &[])],
+        ))
+        .scanning(
+            FILE_WITH_A_PART,
+            sees(Verdict::NothingFound, &[(FILE_WITH_A_PART, None, &[])]),
+        )
+        .extracting_with(
+            part_extractor,
+            FILE_WITH_A_PART,
+            &[FILE_ENDING_IN_AN_ARCHIVE],
+        );
+
+        assert_eq!(
+            proof_of(&scratch, &request, &reference),
+            Proof::Confirmed(Confirmation::ExtractedAndScanned {
+                object: content_of(WHAT_THE_MEMBER_HOLDS),
+                scanned_in: content_of(WHAT_THE_MEMBER_HOLDS),
+                links: vec![
+                    link(part_extractor, &[FILE_ENDING_IN_AN_ARCHIVE]),
+                    link(
+                        Extractor::ZipMembersListedBehindBytes,
+                        &[FILE_ENDING_IN_AN_ARCHIVE, LISTED_MEMBER]
+                    ),
+                    link(
+                        Extractor::ZipMemberRecord,
+                        &[
+                            FILE_ENDING_IN_AN_ARCHIVE,
+                            LISTED_MEMBER,
+                            WHAT_THE_MEMBER_HOLDS
+                        ]
+                    ),
+                ],
+                reached_elsewhere_without_it: vec![],
+            })
+        );
+    }
+}

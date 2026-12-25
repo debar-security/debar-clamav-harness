@@ -108,6 +108,25 @@ impl Extractor {
             Self::Zip | Self::Rar | Self::ZipMemberRecord => false,
         }
     }
+
+    fn counts_directly_below(self, link_to_the_container: Option<&ExtractedLink>) -> bool {
+        match self {
+            Self::ZipMemberRecord => link_to_the_container
+                .is_some_and(|link| link.extractors.contains(&Self::ZipMembersListedBehindBytes)),
+            Self::Zip
+            | Self::Zip64Entries
+            | Self::PdfAttachments
+            | Self::Rar
+            | Self::RarExtraContent
+            | Self::RarEndingAnUnsearchedObject
+            | Self::MailParts
+            | Self::Ole2Parts
+            | Self::ZipContentBeforeDamage
+            | Self::LhaParts
+            | Self::TnefContent
+            | Self::ZipMembersListedBehindBytes => true,
+        }
+    }
 }
 
 const UNREVIEWED_PROGRAM: &str = "{}";
@@ -786,6 +805,7 @@ impl LoneProofs {
                 .iter()
                 .filter(|(_, members)| members.contains(object))
                 .map(|(extractor, _)| *extractor)
+                .filter(|extractor| extractor.counts_directly_below(links.last()))
                 .collect();
             if extractors.is_empty() {
                 let opened = self
