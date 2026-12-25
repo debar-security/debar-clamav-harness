@@ -2311,3 +2311,69 @@ fn an_object_only_debar_reached_in_an_old_archive_fails_every_job_but_the_one_ov
         );
     }
 }
+
+fn judged_with_the_zip64_cause_too(
+    links: &[Link],
+    differences: Vec<Difference>,
+) -> Vec<FailingAddition> {
+    let zip64 = format!(
+        r#"{{"kind":"object_only_in_debar","container_type":"CL_TYPE_ZIP",{ZIP64_CAUSE},"verified_cause":"zip64-entry"}}"#
+    );
+    judged(
+        &[
+            include_str!("../../debar-additions-old-archives.jsonl").trim_end(),
+            &zip64,
+        ],
+        links,
+        differences,
+    )
+}
+
+#[test]
+fn a_part_only_another_extractor_found_in_an_old_archive_whose_own_cause_is_another_fails() {
+    let another = Extractor::Zip;
+    for (old_archive, extractor) in OLD_ARCHIVES {
+        let through = |part| {
+            judged_with_the_zip64_cause_too(
+                &[(&[7], Extractor::Zip64Entries), (&[7, 8], part)],
+                vec![
+                    only_in_debar_at(&[7], old_archive, "CL_TYPE_ZIP"),
+                    only_in_debar_at(&[7, 8], "CL_TYPE_HTML", old_archive),
+                    detected_at(&[7, 8]),
+                ],
+            )
+        };
+
+        assert_eq!(through(extractor), [], "{old_archive}");
+        assert_eq!(
+            through(another),
+            [failing(
+                detected_at(&[7, 8]),
+                AdditionFailure::AdmittedCauseNotVerified {
+                    debar_path: ObjectPath(vec![sha(7), sha(8)]),
+                    extractors: BTreeSet::from([another]),
+                },
+            )],
+            "{old_archive}"
+        );
+    }
+}
+
+#[test]
+fn a_member_whose_own_container_no_extractor_found_is_not_inside_a_part_of_an_old_archive() {
+    for (old_archive, extractor) in OLD_ARCHIVES {
+        let mut differences = an_archive_in_an_old_archive_and_its_member(old_archive);
+        differences.truncate(2);
+        differences.push(only_in_debar_at(&[7, 8, 9], "CL_TYPE_HTML", "CL_TYPE_ZIP"));
+        differences.push(detected_at(&[7, 8, 9]));
+
+        assert_ne!(
+            judged_with_the_zip64_cause_too(
+                &[(&[7], extractor), (&[7, 8, 9], Extractor::Zip)],
+                differences,
+            ),
+            [],
+            "{old_archive}"
+        );
+    }
+}

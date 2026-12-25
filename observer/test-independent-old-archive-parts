@@ -150,6 +150,12 @@ class LhaParts(ReadsArchives, unittest.TestCase):
         lying = lha_file(b"file", FIRST, level=2, crc=1, extensions=[(LHA_COMMENT, COMMENT)])
         self.assert_credited(lha_archive(lying), refused=["fails-its-check", "unchecked-header"])
 
+    def test_the_bytes_behind_the_system_in_a_header_nothing_vouches_for_are_refused(self):
+        for level in (0, 1):
+            with self.subTest(level=level):
+                lying = lha_file(b"file", FIRST, level=level, crc=1, area=b"U" + THIRD[:90])
+                self.assert_credited(lha_archive(lying), refused=["fails-its-check", "unchecked-header"])
+
     def test_the_fields_of_a_header_whose_own_check_holds_are_credited_though_its_file_is_refused(self):
         lying = lha_file(b"file", FIRST, level=2, crc=1, extensions=[(LHA_COMMENT, COMMENT)], with_check=True)
         self.assert_credited(lha_archive(lying), COMMENT, refused=["fails-its-check"])
