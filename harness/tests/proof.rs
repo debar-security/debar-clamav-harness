@@ -3034,11 +3034,15 @@ fn a_part_of_a_document_the_reference_leaves_out_is_proved_by_its_extractor_and_
             &[DRAWING_OF_THE_DOCUMENT],
         );
 
-    scratch.export(DRAWING_OF_THE_DOCUMENT);
-
-    let proof = proof_of(&scratch, &request, &reference);
-
-    assert!(matches!(proof, Proof::Confirmed { .. }), "{proof:?}");
+    assert_eq!(
+        proof_of(&scratch, &request, &reference),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(DRAWING_OF_THE_DOCUMENT),
+            scanned_in: content_of(DRAWING_OF_THE_DOCUMENT),
+            links: vec![link(Extractor::XmlAndXarParts, &[DRAWING_OF_THE_DOCUMENT])],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
 }
 
 #[test]
