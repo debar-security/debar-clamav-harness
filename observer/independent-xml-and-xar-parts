@@ -96,7 +96,7 @@ def unpacked(decompressor, stored, largest):
 def binary_data_and_drawings(space):
     def of(root, largest):
         for element in root.iter():
-            if element.tag.lower() == f"{space}binData".lower():
+            if element.tag.startswith(space) and element.tag.removeprefix(space).lower() == "bindata":
                 yield lambda element=element: decoded(text_alone(element))
             drawing = element.get(DRAWING)
             if drawing is not None:
