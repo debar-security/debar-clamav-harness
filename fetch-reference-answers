@@ -1,0 +1,51 @@
+#!/bin/sh
+set -eu
+
+usage="usage: fetch-reference-answers DIRECTORY [--made-by-main]"
+directory="${1:?$usage}"
+repository=debar-security/debar-clamav-harness
+workflow="$repository/.github/workflows/reference-answers.yml"
+archive="reference-answers-$(uname -m | sed 's/^arm64$/aarch64/').tar.gz"
+published="${REFERENCE_ANSWERS_URL:-https://github.com/$repository/releases/download/reference-answers}/$archive"
+http_not_found=404
+largest_archive_in_bytes=100000000
+largest_unpacked_in_blocks_of_512_bytes=1000000
+
+case "$#:${2:-}" in
+    1:) made_by_main= ;;
+    2:--made-by-main) made_by_main=yes ;;
+    *) echo "$usage" >&2; exit 2 ;;
+esac
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$directory"
+
+status="$(curl --location --silent --show-error --retry 3 --max-time 600 --max-filesize "$largest_archive_in_bytes" --output "$work/$archive" --write-out '%{http_code}' "$published")" || status=none
+case "$status" in
+    200) ;;
+    "$http_not_found")
+        echo "Kept answers: none published for this architecture; the reference is asked everything"
+        exit 0
+        ;;
+    *)
+        if [ -n "$made_by_main" ]; then
+            echo "Kept answers: $published could not be fetched ($status), so nothing compares them with what the reference answers now" >&2
+            exit 1
+        fi
+        echo "Kept answers: $published could not be fetched ($status); the reference is asked everything"
+        exit 0
+        ;;
+esac
+if [ -n "$made_by_main" ]; then
+    gh attestation verify "$work/$archive" --repo "$repository" --signer-workflow "$workflow" \
+        --source-ref refs/heads/main --deny-self-hosted-runners > /dev/null
+fi
+mkdir "$work/answers"
+(
+    ulimit -f "$largest_unpacked_in_blocks_of_512_bytes"
+    gzip --decompress --stdout "$work/$archive" > "$work/answers.tar"
+    tar --extract --no-same-owner --file "$work/answers.tar" --directory "$work/answers"
+)
+find "$work/answers" -maxdepth 1 -type f -name '*.jsonl' -exec cp {} "$directory/" \;
+echo "Kept answers: $published, $(sha256sum "$work/$archive" | cut -d ' ' -f 1)"

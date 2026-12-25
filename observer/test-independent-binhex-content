@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 import pathlib
+import resource
 import subprocess
 import sys
 import tempfile
@@ -19,14 +20,15 @@ OTHER = text_of(700, "another file")
 
 
 class Extraction:
-    def __init__(self, file):
+    def __init__(self, file, largest=LARGEST_FILE, most_memory=resource.RLIM_INFINITY):
         with tempfile.TemporaryDirectory() as scratch:
             source = pathlib.Path(scratch, "file")
             source.write_bytes(file)
             found = pathlib.Path(scratch, "found")
             found.mkdir()
             run = subprocess.run(
-                [sys.executable, "-I", EXTRACTOR, source, found, str(LARGEST_FILE)],
+                [sys.executable, "-I", EXTRACTOR, source, found, str(largest)],
+                preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (most_memory, most_memory)),
                 stderr=subprocess.PIPE,
                 timeout=60,
             )
@@ -140,6 +142,14 @@ class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
 
     def test_many_colons_are_read_in_time(self):
         self.assertEqual(Extraction(NOTICE + b":" * (LARGEST_FILE - 100)).status, OPENED)
+
+
+    def test_blanks_and_notices_between_streams_take_no_memory_of_their_own(self):
+        longest = 1 << 24
+        for between in (bytes(longest - 100), (NOTICE + b" ") * ((longest - 100) // (len(NOTICE) + 1))):
+            with self.subTest(between=between[:4]):
+                extraction = Extraction(NOTICE + b"\n" + between, longest, most_memory=8 * longest)
+                self.assertEqual((extraction.status, extraction.credited), (OPENED, []), extraction.errors)
 
 
 unittest.main(argv=sys.argv[:1])

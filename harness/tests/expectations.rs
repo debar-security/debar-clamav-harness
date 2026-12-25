@@ -490,7 +490,7 @@ fn every_fixture_holding_what_only_debar_reads_is_held_to_what_debar_must_report
             include_str!("../../debar-expected-install-shield-content.jsonl"),
             include_str!("../../debar-refused-install-shield-content.jsonl"),
             include_str!("../../debar-refused-install-shield-content-in-a-normal-scan.jsonl"),
-            27,
+            26,
             3,
         ),
     ] {

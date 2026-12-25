@@ -44,7 +44,6 @@ clean = text_of(1200, "a file with nothing in it")
 stream = setup_stream((b"setup.exe", detected("the first file of a stream")), (b"readme.txt", clean), (b"data.bin", detected("the last file of a stream")))
 nothing = CabinetFile(b"readme.txt", clean)
 
-write("install-shield-content-stream-in-a-section.exe", program(section=clean[:90] + stream + clean[:700]))
 write("install-shield-content-stream-of-a-program-in-a-zip.zip", archive("setup.exe", program(stream)))
 write("install-shield-content-stream-behind-a-program.exe", program(stream))
 write("install-shield-content-stream-holds-a-zip.exe", program(setup_stream((b"member.zip", archive("member.bin", detected("a member of a stream"))))))

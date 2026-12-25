@@ -40,6 +40,15 @@ fi
 for expectations in ${EXPECTATIONS:-}; do
     set -- "$@" --expectations "$harness/$expectations"
 done
+if [ -n "${KEPT_ANSWERS:-}" ]; then
+    set -- "$@" --kept-answers "$KEPT_ANSWERS" --ask "${ASK:-what-is-not-kept}"
+fi
+if [ -n "${ANSWERS_WRITTEN_TO:-}" ]; then
+    set -- "$@" --write-answers "$ANSWERS_WRITTEN_TO"
+fi
+if [ -n "${ASKED_AT:-}" ]; then
+    set -- "$@" --asked-at "$ASKED_AT"
+fi
 
 exec "$harness/run-harness" run "$@" \
     --debar-command "$DEBAR_COMMAND" \

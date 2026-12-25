@@ -6,11 +6,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use harness::answers::{AnswerBook, Asking};
 use harness::console::{print_failures, print_outcome, print_unmet_expectations};
 use harness::coverage::{ResultsFile, tabulate};
 use harness::debar_command::DebarCommand;
 use harness::expectations::{Expectations, Unmet};
 use harness::matching::Matching;
+use harness::moment::Moment;
 use harness::observer::Observer;
 use harness::proof::Proofs;
 use harness::ratchet::{Additions, KnownDifferences};
@@ -29,14 +31,17 @@ const USAGE: &str = "usage:
               [--databases DIRECTORY] [--work-directory DIRECTORY]
               [--manifest FILE] [--matching every|first] [--scan-options OPTIONS]
               [--judge differences|clean-inputs] [--failures FILE]
-              [--at-once COUNT]
+              [--at-once COUNT] [--kept-answers DIRECTORY]
+              [--ask what-is-not-kept|everything] [--write-answers DIRECTORY]
+              [--asked-at SECONDS]
   harness coverage --input DIRECTORY --debar-command COMMAND [--results FILE]
                    [--observer-image IMAGE] [--work-directory DIRECTORY]
                    [--container-label KEY=VALUE]
 
 harness run scans every file of the input with the reference observer and with COMMAND,
 which runs under sh -c with HARNESS_INPUT, HARNESS_REPORT, HARNESS_DATABASES,
-HARNESS_MATCHING and HARNESS_STARTED_AT (the run's start, in seconds since 1970) set, and
+HARNESS_MATCHING and HARNESS_JUDGED_AT (when the reference was asked about it, in
+seconds since 1970) set, and
 must write the report of HARNESS_INPUT to HARNESS_REPORT.
 With --matching first the reference scans without all-match, so each scan stops at its
 first strong detection, and scans again with it: Debar's detection must be one the
@@ -116,6 +121,13 @@ An --expectations FILE (repeatable) holds lines that fail the run whatever the k
 --at-once COUNT runs that many scans at once, 1 unless given: of the reference's containers, each
 of up to 2,000 inputs, then of COMMAND. It changes no result.
 
+--kept-answers DIRECTORY holds answers of the reference from earlier runs: it is asked only
+about an input, or under a setting, they do not answer. --ask everything asks it about every
+input all the same, and stops the run when an answer is another than the one kept.
+--write-answers DIRECTORY writes every answer the run used that is whole, each new one scanned
+for twice. --asked-at SECONDS is the moment new answers are kept under and signatures judged at,
+now unless given. An observer image not named by its digest neither uses nor leaves an answer.
+
 --failures FILE also writes what fails the run, and nothing else, to FILE: an empty file when
 the run passes.
 
@@ -151,6 +163,7 @@ enum Task {
         judging: Judging,
         failures: Option<PathBuf>,
         at_once: NonZeroUsize,
+        answers: Box<AnswerBook>,
     },
     Coverage {
         input: PathBuf,
@@ -229,11 +242,14 @@ fn perform(task: Task) -> Result<bool, String> {
             judging,
             failures,
             at_once,
+            answers,
         } => {
             let settings = RunSettings {
                 input,
                 debar_command: DebarCommand::new(debar_command),
-                observer: observer(observer_image).with_containers_at_once(at_once),
+                observer: observer(observer_image)
+                    .with_containers_at_once(at_once)
+                    .with_answers(*answers),
                 databases,
                 matching,
                 scan_options,
@@ -303,6 +319,7 @@ fn parse_task(arguments: Vec<OsString>) -> Result<Task, String> {
             .ok_or_else(|| format!("{} needs a value\n{USAGE}", flag.display()))?;
         options.set(&flag, value)?;
     }
+    let answers = Box::new(options.answer_book()?);
     match task.as_ref().and_then(|task| task.to_str()) {
         Some("compare") => Ok(Task::Compare {
             reference: required("--reference", options.reference.clone())?.into(),
@@ -363,6 +380,7 @@ fn parse_task(arguments: Vec<OsString>) -> Result<Task, String> {
                     count.to_str().and_then(|count| count.parse().ok())
                 })
                 .ok_or_else(|| format!("--at-once must be a count, 1 or more\n{USAGE}"))?,
+            answers,
         }),
         Some("coverage") => Ok(Task::Coverage {
             input: required("--input", options.input.clone())?.into(),
@@ -407,9 +425,38 @@ struct Options {
     judge: Option<OsString>,
     failures: Option<OsString>,
     at_once: Option<OsString>,
+    kept_answers: Option<OsString>,
+    ask: Option<OsString>,
+    write_answers: Option<OsString>,
+    asked_at: Option<OsString>,
 }
 
 impl Options {
+    fn answer_book(&self) -> Result<AnswerBook, String> {
+        let asking = match self.ask.as_ref().map(|word| word.to_str()) {
+            None | Some(Some("what-is-not-kept")) => Asking::WhatIsNotKept,
+            Some(Some("everything")) => Asking::Everything,
+            Some(_) => {
+                return Err(format!(
+                    "--ask must be what-is-not-kept or everything\n{USAGE}"
+                ));
+            }
+        };
+        let asked_at = self
+            .asked_at
+            .as_ref()
+            .map_or(Some(Moment::now()), |seconds| {
+                seconds.to_str().and_then(|seconds| seconds.parse().ok())
+            })
+            .ok_or_else(|| format!("--asked-at must be seconds since 1970\n{USAGE}"))?;
+        Ok(AnswerBook::new(
+            self.kept_answers.as_ref().map(PathBuf::from),
+            asking,
+            asked_at,
+            self.write_answers.as_ref().map(PathBuf::from),
+        ))
+    }
+
     fn set(&mut self, flag: &OsString, value: OsString) -> Result<(), String> {
         if flag.to_str() == Some("--expectations") {
             self.expectations.push(value);
@@ -434,6 +481,10 @@ impl Options {
             Some("--judge") => &mut self.judge,
             Some("--failures") => &mut self.failures,
             Some("--at-once") => &mut self.at_once,
+            Some("--kept-answers") => &mut self.kept_answers,
+            Some("--ask") => &mut self.ask,
+            Some("--write-answers") => &mut self.write_answers,
+            Some("--asked-at") => &mut self.asked_at,
             _ => return Err(format!("unknown option {}\n{USAGE}", flag.display())),
         };
         *slot = Some(value);

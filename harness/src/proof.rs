@@ -348,12 +348,24 @@ impl AddedDetection {
         self.debar_path.object_in(self.input)
     }
 
-    fn chain(&self) -> Vec<Sha256> {
-        let mut chain: Vec<Sha256> = std::iter::once(self.input)
+    fn every_step(&self) -> Vec<Sha256> {
+        std::iter::once(self.input)
             .chain(self.debar_path.0.iter().copied())
-            .collect();
+            .collect()
+    }
+
+    fn chain(&self) -> Vec<Sha256> {
+        let mut chain = self.every_step();
         chain.dedup();
         chain
+    }
+
+    fn steps_from_each_object_of_the_chain(&self) -> Vec<Vec<Sha256>> {
+        let steps = self.every_step();
+        self.path_to_each_object_of_the_chain()
+            .iter()
+            .map(|path| steps.iter().skip(path.0.len()).copied().collect())
+            .collect()
     }
 
     fn path_to_each_object_of_the_chain(&self) -> Vec<ObjectPath> {
@@ -503,11 +515,11 @@ fn judge_in_whole_input(detection: &AddedDetection, whole: Option<&Report>) -> W
         }));
     }
     let chain = detection.chain();
-    let Some(reach) = reach_along(whole, &chain) else {
+    let Some(reach) = reach_along(whole, &detection.every_step()) else {
         return WholeInputRun::Judged(Proof::NotConfirmed(Unconfirmed::NoProofScan));
     };
     let object = detection.object();
-    if !reach.reaches_the_end_of(&chain) {
+    if !reach.reaches_the_end {
         return WholeInputRun::ReachedOnPathUntil {
             deepest: reach.deepest,
             reached_elsewhere_without_it: reached_elsewhere_without(
@@ -584,14 +596,11 @@ fn reference_path_of(by_id: &BTreeMap<ObjectId, &Object>, object: &Object) -> Ob
 
 struct Reach<'report> {
     deepest: usize,
+    reaches_the_end: bool,
     occurrences: Vec<&'report Object>,
 }
 
 impl Reach<'_> {
-    fn reaches_the_end_of(&self, path: &[Sha256]) -> bool {
-        self.deepest.saturating_add(1) == path.len()
-    }
-
     fn lacking(&self, signature: &str) -> Option<BTreeSet<String>> {
         self.occurrences
             .iter()
@@ -600,29 +609,35 @@ impl Reach<'_> {
     }
 }
 
-fn reach_along<'report>(report: &'report Report, path: &[Sha256]) -> Option<Reach<'report>> {
-    let (top_level, below) = path.split_first()?;
+fn reach_along<'report>(report: &'report Report, steps: &[Sha256]) -> Option<Reach<'report>> {
+    let (top_level, below) = steps.split_first()?;
     if report.top_level().sha256 != *top_level {
         return None;
     }
     let mut reach = Reach {
         deepest: 0,
+        reaches_the_end: true,
         occurrences: vec![report.top_level()],
     };
-    for step in below {
+    for (container, step) in steps.iter().zip(below) {
         let deeper: Vec<&Object> = reach
             .occurrences
             .iter()
             .flat_map(|occurrence| report.children_of(occurrence.id))
             .filter(|child| child.sha256 == *step)
             .collect();
+        let read_again = container == step;
+        if deeper.is_empty() && read_again {
+            continue;
+        }
         if deeper.is_empty() {
+            reach.reaches_the_end = false;
             break;
         }
-        reach = Reach {
-            deepest: reach.deepest.saturating_add(1),
-            occurrences: deeper,
-        };
+        reach.occurrences = deeper;
+        if !read_again {
+            reach.deepest = reach.deepest.saturating_add(1);
+        }
     }
     Some(reach)
 }
@@ -1051,10 +1066,11 @@ impl LoneProofs {
         bound_to_context: bool,
     ) -> Result<Option<Sha256>, Unconfirmed> {
         let object = detection.object();
+        let steps = detection.steps_from_each_object_of_the_chain();
         let scans: Vec<(&[Sha256], &Report)> = (1..shown.min(chain.len()))
             .rev()
             .map(|position| {
-                let from_scanned = chain.get(position..).unwrap_or_default();
+                let from_scanned = steps.get(position).map_or(&[][..], Vec::as_slice);
                 from_scanned
                     .first()
                     .and_then(|scanned| self.alone.get(scanned))
@@ -1084,7 +1100,7 @@ impl LoneProofs {
             let Some(reach) = reach_along(report, from_scanned) else {
                 continue;
             };
-            if !reach.reaches_the_end_of(from_scanned) {
+            if !reach.reaches_the_end {
                 continue;
             }
             if let Some(reported) = reach.lacking(&detection.signature) {

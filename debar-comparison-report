@@ -30,5 +30,5 @@ if [ "$HARNESS_MATCHING" = every ]; then
 fi
 mkdir -p "$HARNESS_OBJECTS"
 exec "$programs/debar" comparison-report --image "$comparison_image" --objects "$HARNESS_OBJECTS" \
-    --certificate-validity-time "$HARNESS_STARTED_AT" \
+    --certificate-validity-time "$HARNESS_JUDGED_AT" \
     "$@" $HARNESS_SCAN_OPTIONS "$HARNESS_INPUT" "$HARNESS_REPORT"
