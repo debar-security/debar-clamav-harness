@@ -1,0 +1,685 @@
+#!/usr/bin/python3 -I
+import contextlib
+import io
+import json
+import pathlib
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import unittest
+import zlib
+
+PROGRAMS_EXTRACTOR, PACKED_EXTRACTOR, FIXTURES = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, FIXTURES)
+from zip_archives import DEFLATED, SIZES_FOLLOW_THE_DATA, STORED, Member, archive, deflated, end_record, filler
+
+LARGEST = 1 << 24
+OPENED = 0
+NOT_THIS_EXTRACTORS = 3
+STOPPED_BY_A_LIMIT = 4
+ENCRYPTED = 1
+METHOD_AT, CHECKSUM_AT, PACKED_SIZE_AT, SIZE_AT = 8, 14, 18, 22
+END = b"PK\x05\x06"
+ALL_PROGRAMS = ("7-zip", "unzip", "bsdtar", "unar", "perl", "ziptool", "python")
+TEXT = b"".join(b"line %d of the member.\r\n" % line for line in range(100))
+OTHER = b"".join(b"line %d of another member. " % line for line in range(60))
+THIRD = b"".join(b"line %d of a third member. " % line for line in range(40))
+RUN_WITH = """
+import importlib.machinery, importlib.util, json, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("extractor", sys.argv[1])
+extractor = importlib.util.module_from_spec(importlib.util.spec_from_loader("extractor", loader))
+loader.exec_module(extractor)
+for name, value in json.loads(sys.argv[2]).items():
+    assert hasattr(extractor, name), name
+    setattr(extractor, name, value)
+sys.argv[1:] = sys.argv[3:]
+sys.exit(extractor.extract())
+"""
+
+
+def flushed(data, level=9):
+    deflating = zlib.compressobj(level, zlib.DEFLATED, -15)
+    return deflating.compress(data) + deflating.flush()
+
+
+def changed(content, at, value):
+    return content[:at] + value + content[at + len(value) :]
+
+
+def plain(name, contents, method=DEFLATED):
+    return Member(name, contents, method, flags=0)
+
+
+def holding(name, data, contents, method=DEFLATED, flags=0):
+    member = Member(name, contents, STORED, flags)
+    member.data, member.method = data, method
+    member.told = (zlib.crc32(contents), len(data), len(contents))
+    return member
+
+
+def every_program(reason, *members):
+    return sorted(f"{program}.{member}\t{reason}" for program in ALL_PROGRAMS for member in members)
+
+
+def listed_elsewhere(shown, other, places_count_from_the_directory):
+    before = shown.record() + shown.listing(0)
+    directory_at = len(before) + len(other.record())
+    moved = directory_at - len(shown.record()) if places_count_from_the_directory else 0
+    listing = other.listing(len(before) - moved)
+    return before + other.record() + listing + end_record(1, len(listing), len(shown.record()))
+
+
+def with_a_checksum_of_zero(content):
+    after = [zlib.crc32(bytes([value]), 0xFFFFFFFF) ^ 0xFFFFFFFF for value in range(256)]
+    by_first_byte = {state >> 24: value for value, state in enumerate(after)}
+    state = 0xFFFFFFFF
+    for _ in range(4):
+        value = by_first_byte[state >> 24]
+        state = (state ^ after[value]) << 8 | value
+    whole = content + (state ^ zlib.crc32(content) ^ 0xFFFFFFFF).to_bytes(4, "little")
+    assert zlib.crc32(whole) == 0
+    return whole
+
+
+def commands_that_run(told):
+    commands = []
+    for process in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
+        with contextlib.suppress(OSError):
+            commands.append(process.read_bytes())
+    return [command for command in commands if told.encode() in command]
+
+
+class Extraction:
+    def __init__(self, content, extractor=PROGRAMS_EXTRACTOR, largest=LARGEST, bounds=None):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "an archive")
+            source.write_bytes(content)
+            parts = pathlib.Path(scratch, "parts")
+            parts.mkdir()
+            command = [extractor] if bounds is None else ["-c", RUN_WITH, extractor, json.dumps(bounds)]
+            began = time.monotonic()
+            run = subprocess.run(
+                [sys.executable, "-I", *command, source, parts, str(largest)], stderr=subprocess.PIPE, timeout=120
+            )
+            self.seconds = time.monotonic() - began
+            self.status = run.returncode
+            self.errors = run.stderr.decode()
+            self.credited = [part.read_bytes() for part in sorted(parts.iterdir(), key=lambda part: int(part.name))]
+            failed = pathlib.Path(scratch, "parts.failed")
+            self.refused = sorted(failed.read_text().splitlines()) if failed.exists() else None
+            self.beside = sorted(path.name for path in pathlib.Path(scratch).iterdir())
+
+
+class ZipDataProgramsExtract(unittest.TestCase):
+    def assert_credited(self, content, credited, refused=None, **settings):
+        extraction = Extraction(content, **settings)
+        self.assertEqual((extraction.errors, extraction.status), ("", OPENED))
+        self.assertEqual(extraction.credited, credited)
+        if refused is not None:
+            self.assertEqual(extraction.refused, sorted(refused))
+        return extraction
+
+    def test_each_member_is_credited_as_its_packed_bytes_and_empty_ones_are_not(self):
+        members = [Member("a", TEXT), Member("folder/", b"", STORED), Member("b", OTHER, STORED), plain("c", THIRD)]
+        extraction = self.assert_credited(
+            archive(*members),
+            [members[0].data, OTHER, members[3].data],
+            every_program("empty", 2),
+        )
+        self.assertEqual(extraction.beside, ["an archive", "parts", "parts.failed"])
+
+    def test_what_a_credited_stretch_holds_is_what_the_programs_extracted(self):
+        members = [Member("a", TEXT), Member("b", OTHER, STORED), holding("c", flushed(THIRD, 1), THIRD)]
+        held = [Extraction(stretch, PACKED_EXTRACTOR) for stretch in Extraction(archive(*members)).credited]
+        self.assertEqual([(one.errors, one.status, one.refused) for one in held], [("", OPENED, [])] * 3)
+        self.assertEqual([one.credited for one in held], [[TEXT], [OTHER], [THIRD]])
+
+    def test_members_of_one_name_and_of_any_name_are_all_credited(self):
+        names = ["a", "a", "a", "x\ny", "*[a]?", "-rf", "../../up", "/root", "C:\\d", "\u00fcber", "a/b", "a /."]
+        members = [plain(name, b"what member %d holds, and no other. " % number * 9) for number, name in enumerate(names)]
+        self.assert_credited(archive(*members), [member.data for member in members])
+
+    def test_text_is_never_converted(self):
+        class Text(Member):
+            def listing(self, offset):
+                return changed(changed(super().listing(offset), 36, b"\x01\x00"), 5, b"\x03")
+
+        text = Text("a.txt", b"a line\r\nand another\n\x1a" * 20, STORED, flags=0)
+        self.assert_credited(archive(text), [text.data], [])
+
+    def test_equal_packed_bytes_count_once_and_equal_contents_packed_otherwise_each_by_itself(self):
+        members = [Member("a", TEXT), Member("b", TEXT), holding("c", flushed(TEXT), TEXT), Member("d", TEXT, STORED)]
+        self.assert_credited(archive(*members), [members[0].data, flushed(TEXT), TEXT], [])
+
+    def test_a_member_only_one_reading_of_the_archive_finds_is_credited(self):
+        shown, other = plain("shown", THIRD * 3), Member("other", TEXT)
+        behind = archive(plain("shown", THIRD), before=archive(other))
+        no_mark = changed(archive(other, plain("shown", THIRD)), 0, bytes(4))
+        no_size = archive(plain("shown", THIRD), plain("other", TEXT))
+        no_size = changed(no_size, no_size.index(b"PK\x03\x04", 1) + PACKED_SIZE_AT, bytes(4))
+        no_directory = plain("shown", THIRD).record() + plain("other", TEXT).record()
+        for case, content in {
+            "a directory where its length puts it, places counted from there": listed_elsewhere(shown, other, True),
+            "a directory where its length puts it, places counted from the first byte": listed_elsewhere(shown, other, False),
+            "places counted from the first header of an archive behind another member": shown.record() + archive(other),
+            "the first of two archives": behind,
+            "a header without its mark": no_mark,
+            "a header without the size the directory gives": no_size,
+            "no directory": no_directory,
+        }.items():
+            with self.subTest(case=case):
+                self.assertIn(other.data, Extraction(content).credited)
+
+    def test_data_no_program_extracts_is_not_credited(self):
+        unlisted, shown = plain("unlisted", TEXT), plain("shown", OTHER)
+        records, listing = shown.record() + unlisted.record(), shown.listing(0)
+        content = records + listing + end_record(1, len(listing), len(records))
+        self.assert_credited(content, [shown.data], [])
+        self.assert_credited(archive(plain("s", b"\x01" + unlisted.data, STORED)), [b"\x01" + unlisted.data], [])
+
+    def test_the_stretch_ends_where_the_data_does_whatever_the_headers_say(self):
+        longer = holding("a", deflated(TEXT) + b"more", TEXT)
+        self.assert_credited(archive(longer, plain("b", OTHER)), [deflated(TEXT), deflated(OTHER)])
+
+    def test_what_a_program_does_not_extract_whole_is_not_credited(self):
+        sure = plain("sure", OTHER)
+        packed = flushed(TEXT)
+        for case, data in {"cut": packed[:-9], "damaged": b"\x07" + packed, "no end": packed[:-1]}.items():
+            with self.subTest(case=case):
+                self.assert_credited(archive(holding("m", data, TEXT), sure), [sure.data])
+
+    def test_a_member_a_program_complains_of_is_refused_for_that_program(self):
+        wrong = plain("wrong", TEXT)
+        wrong.told = (1, *wrong.told[1:])
+        extraction = Extraction(archive(wrong, plain("b", OTHER)))
+        complaining = {"7-zip.1", "unzip.1", "bsdtar.1", "unar.1", "ziptool.1", "python.1"}
+        self.assertEqual({line.split("\t")[0] for line in extraction.refused if line.endswith("in-error")}, complaining)
+        self.assertEqual(extraction.credited, [wrong.data, deflated(OTHER)])
+
+    def test_a_checksum_only_the_local_header_gives_wrong_is_a_complaint_of_those_that_read_it(self):
+        content = archive(plain("a", TEXT), plain("b", OTHER))
+        extraction = Extraction(changed(content, CHECKSUM_AT, b"\x01\x00\x00\x00"))
+        refused = {line.split("\t")[0] for line in extraction.refused}
+        self.assertLessEqual({"7-zip.1", "unzip.1"}, refused)
+        self.assertNotIn("python.1", refused)
+
+    def test_encrypted_members_are_refused_and_the_others_still_credited(self):
+        encrypted = Member("secret", TEXT, flags=ENCRYPTED)
+        extraction = self.assert_credited(
+            archive(plain("a", OTHER), encrypted, plain("b", THIRD)), [deflated(OTHER), deflated(THIRD)]
+        )
+        for program in ("7-zip", "unar", "perl", "ziptool", "python"):
+            self.assertIn(f"{program}.2\tencrypted", extraction.refused)
+        self.assertIn("unzip.2\tin-error", extraction.refused)
+
+    def test_a_link_is_what_it_holds_and_leads_nowhere(self):
+        class Link(Member):
+            def listing(self, offset):
+                return changed(changed(super().listing(offset), 5, b"\x03"), 38, struct.pack("<I", 0o120777 << 16))
+
+        with tempfile.NamedTemporaryFile() as secret:
+            secret.write(b"what nobody may read. " * 20)
+            secret.flush()
+            link = Link("way", secret.name.encode(), STORED, flags=0)
+            through = plain("way", TEXT)
+            self.assert_credited(archive(link, through), [link.data, through.data])
+
+    def test_an_archive_that_repeats_what_a_program_lists_does_not_change_what_was_extracted(self):
+        whole = plain("a", TEXT + OTHER, STORED)
+        parts = [plain(name, contents) for name, contents in (("b", TEXT), ("c", OTHER))]
+        lines = b"\n".join(
+            b"Path = %s\nFolder = -\nSize = %d\nEncrypted = -\nCRC = %08X\n" % (part.name, part.told[2], part.told[0])
+            for part in parts
+        ) + b"".join(
+            b"     %d  Defl:N      182  -1%% 1980-01-01 00:00 %08x  %s\n" % (part.told[2], part.told[0], part.name)
+            for part in parts
+        )
+        hidden = b"".join(part.data for part in parts)
+
+        class Commented(Member):
+            def listing(self, offset):
+                return changed(super().listing(offset), 32, struct.pack("<H", len(lines))) + lines
+
+        ordinary = archive(whole, before=hidden)
+        for case, content in {
+            "comment of the archive": ordinary[:-2] + struct.pack("<H", len(lines)) + lines,
+            "comment of a member": archive(Commented("a", whole.contents, STORED, flags=0), before=hidden),
+            "name of a member": archive(plain(lines.decode(), whole.contents, STORED), before=hidden),
+        }.items():
+            with self.subTest(case=case):
+                self.assertEqual(Extraction(content).credited, [whole.data])
+
+    def test_only_what_a_program_reads_as_a_zip_archive_counts(self):
+        packed = io.BytesIO()
+        with tarfile.open(fileobj=packed, mode="w") as tar:
+            entry = tarfile.TarInfo("words")
+            entry.size = len(TEXT) + 4
+            tar.addfile(entry, io.BytesIO(TEXT + b"PK\x03\x04"))
+        extraction = Extraction(packed.getvalue())
+        self.assertEqual((extraction.status, extraction.credited, extraction.errors), (NOT_THIS_EXTRACTORS, [], ""))
+
+    def test_stored_bytes_that_hold_more_than_was_extracted_are_refused(self):
+        inner = deflated(TEXT)
+        stored = plain("a", inner, STORED)
+        extraction = self.assert_credited(archive(stored, plain("b", OTHER)), [deflated(OTHER)])
+        self.assertIn("7-zip.1\tnot-found", extraction.refused)
+        self.assert_credited(archive(stored, plain("b", TEXT, STORED)), [inner, TEXT], [])
+        followed = plain("a", inner + b"more", STORED)
+        self.assert_credited(archive(followed), [followed.data], [])
+        empties = plain("a", flushed(b""), STORED)
+        self.assert_credited(archive(empties), [empties.data], [])
+
+    def test_stored_deflated_data_too_long_to_tell_is_refused(self):
+        inner = flushed(bytes(1 << 20))
+        for bound in (1 << 20, (1 << 20) - 1):
+            extraction = Extraction(archive(plain("a", inner, STORED)), bounds={"MOST_WRITTEN": bound})
+            self.assertEqual((extraction.status, extraction.credited), (OPENED, []))
+            self.assertEqual(extraction.refused, ["7-zip.1\tnot-found"])
+
+    def test_data_without_an_end_is_not_credited(self):
+        deflating = zlib.compressobj(9, zlib.DEFLATED, -15)
+        endless = deflating.compress(TEXT) + deflating.flush(zlib.Z_SYNC_FLUSH)
+        content = archive(plain("a", TEXT)) + endless
+        self.assertEqual(Extraction(content).credited, [deflated(TEXT)])
+
+    def test_what_holds_no_mark_or_no_archive_is_not_opened(self):
+        for content in (b"", b"words", b"words PK\x03\x04 and more", END, b"PK\x01\x02" * 9):
+            with self.subTest(content=content):
+                extraction = Extraction(content)
+                self.assertEqual(
+                    (extraction.status, extraction.credited, extraction.refused, extraction.errors),
+                    (NOT_THIS_EXTRACTORS, [], None, ""),
+                )
+
+    def test_short_contents_and_streams_that_start_with_empty_blocks_are_found(self):
+        empty_block = b"\x00\x00\x00\xff\xff"
+        slow = holding("a", empty_block * 200 + flushed(TEXT), TEXT)
+        content = archive(slow)
+        credited = Extraction(content).credited
+        self.assertEqual(credited, [slow.data[5 * start :] for start in range(201)])
+        for contents in (b"seven b", b"eight by", b"nine byte", bytes(100000)):
+            with self.subTest(contents=contents[:9]):
+                short = holding("a", flushed(contents), contents)
+                self.assert_credited(archive(short), [short.data], [])
+        blocks = holding("a", flushed(TEXT, 0), TEXT)
+        self.assertIn(blocks.data, Extraction(archive(blocks)).credited)
+
+
+class Bounds(unittest.TestCase):
+    ARCHIVE = archive(plain("a", TEXT), plain("b", OTHER), plain("c", THIRD))
+
+    def assert_stopped(self, content=ARCHIVE, bounds=None, **settings):
+        extraction = Extraction(content, bounds=bounds, **settings)
+        self.assertEqual(
+            (extraction.status, extraction.credited, extraction.refused, extraction.errors),
+            (STOPPED_BY_A_LIMIT, [], None, ""),
+        )
+        return extraction
+
+    def assert_whole(self, bounds, content=ARCHIVE):
+        extraction = Extraction(content, bounds=bounds)
+        self.assertEqual((extraction.status, extraction.errors), (OPENED, ""))
+        return extraction
+
+    def test_a_container_past_the_bound_stops_only_where_it_holds_a_mark(self):
+        self.assert_stopped(largest=len(self.ARCHIVE) - 1)
+        self.assertEqual(Extraction(self.ARCHIVE, largest=len(self.ARCHIVE)).status, OPENED)
+        self.assert_stopped(bounds={"MOST_SEARCHED": len(self.ARCHIVE) - 1})
+        self.assertEqual(Extraction(b"no mark" * 99, largest=9).status, NOT_THIS_EXTRACTORS)
+
+    def test_members_stretches_and_all_that_is_written_are_bounded(self):
+        stretches = [member.data for member in (plain("a", TEXT), plain("b", OTHER), plain("c", THIRD))]
+        written = sum(map(len, stretches))
+        for bound, enough in (("MOST_MEMBERS", 3), ("MOST_STRETCHES", 3), ("MOST_WRITTEN", written)):
+            with self.subTest(bound=bound):
+                self.assertEqual(self.assert_whole({bound: enough}).credited, stretches)
+                self.assert_stopped(bounds={bound: enough - 1})
+
+    def test_all_the_programs_print_and_all_that_is_decoded_is_bounded_together(self):
+        printed_once = len(TEXT + OTHER + THIRD)
+        self.assert_stopped(bounds={"MOST_PRINTED_BY_ALL_PROGRAMS": 7 * printed_once})
+        self.assert_whole({"MOST_PRINTED_BY_ALL_PROGRAMS": 9 * printed_once + 20480})
+        self.assert_stopped(bounds={"MOST_DECODED": printed_once})
+        self.assert_whole({"MOST_DECODED": 9 * printed_once})
+
+    def test_an_archive_of_much_more_than_it_is_long_stops_in_time(self):
+        large = holding("a", flushed(bytes(200 << 20)), bytes(200 << 20))
+        extraction = Extraction(archive(large, holding("b", large.data, large.contents)))
+        self.assertEqual((extraction.status, extraction.credited), (STOPPED_BY_A_LIMIT, []))
+        self.assertLess(extraction.seconds, 60)
+
+    def with_each_program_doing(self, script, bounds=None, content=ARCHIVE, but_for=(), then=None):
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("7z", "unzip", "bsdtar", "lsar", "unar", "perl", "ziptool", "python3"):
+                program = pathlib.Path(directory, name)
+                program.write_text(
+                    "#!/bin/sh\nPATH=/usr/bin:/bin\n"
+                    + (script if name not in but_for else f'exec {name} "$@"' if then is None else f'{name} "$@"\n{then}')
+                )
+                program.chmod(0o755)
+            return Extraction(content, bounds={"WHERE_THE_PROGRAMS_ARE": directory, **(bounds or {})})
+
+    def test_each_program_is_heard_by_itself_and_its_members_are_bounded(self):
+        stretches = [member.data for member in (plain("a", TEXT), plain("b", OTHER), plain("c", THIRD))]
+        for commands in (["7z"], ["unzip"], ["bsdtar"], ["lsar", "unar"], ["perl"], ["ziptool"], ["python3"]):
+            with self.subTest(commands=commands):
+                alone = self.with_each_program_doing("exit 0", {"MOST_MEMBERS": 3}, but_for=commands)
+                self.assertEqual((alone.status, alone.credited, alone.refused), (OPENED, stretches, []))
+                stopped = self.with_each_program_doing("exit 0", {"MOST_MEMBERS": 2}, but_for=commands)
+                self.assertEqual((stopped.status, stopped.credited), (STOPPED_BY_A_LIMIT, []))
+
+    def test_what_a_program_prints_counts_only_with_the_size_and_checksum_it_lists(self):
+        longer = plain("a", TEXT)
+        longer.told = (longer.told[0], longer.told[1], len(TEXT) + 9)
+        alone = self.with_each_program_doing("exit 0", content=archive(longer), but_for=["unzip"])
+        self.assertEqual((alone.credited, alone.refused), ([], ["unzip.1\tin-error"]))
+        behind = [plain("b", OTHER), plain("c", THIRD)]
+        alone = self.with_each_program_doing("exit 0", content=archive(longer, *behind), but_for=["unzip"])
+        self.assertEqual(alone.credited, [member.data for member in behind])
+        self.assertEqual(alone.refused, ["unzip.1\tin-error"])
+        copied = holding("b", b"\x07" + deflated(TEXT), TEXT)
+        alone = self.with_each_program_doing(
+            "exit 0", content=archive(plain("a", TEXT), copied), but_for=["unzip"]
+        )
+        self.assertEqual((alone.credited, alone.refused), ([deflated(TEXT)], ["unzip.2\tin-error"]))
+
+    def test_a_member_with_bytes_behind_its_data_counts_only_for_programs_that_do_not_complain(self):
+        content = archive(holding("a", deflated(TEXT) + b"more", TEXT))
+        alone = self.with_each_program_doing("exit 0", content=content, but_for=["7z"])
+        self.assertEqual((alone.credited, alone.refused), ([], ["7-zip.1\tin-error"]))
+        alone = self.with_each_program_doing("exit 0", content=content, but_for=["python3"])
+        self.assertEqual((alone.credited, alone.refused), ([deflated(TEXT)], []))
+
+    PRINTING_MEMBERS = (["7z"], ["unzip"], ["lsar", "unar"], ["bsdtar"])
+
+    def test_a_program_that_complains_or_ends_in_another_way_gives_nothing(self):
+        for commands in (*self.PRINTING_MEMBERS, ["ziptool"]):
+            for then in ("echo 'something is wrong' >&2", "exit 1", "kill -9 $$"):
+                with self.subTest(commands=commands, then=then):
+                    extraction = self.with_each_program_doing("exit 0", but_for=commands, then=then)
+                    self.assertEqual((extraction.status, extraction.credited), (OPENED, []))
+                    self.assertTrue(all(line.endswith("\tin-error") for line in extraction.refused))
+
+    def test_a_program_that_prints_more_than_the_member_it_was_asked_for_gives_nothing(self):
+        for commands in self.PRINTING_MEMBERS:
+            with self.subTest(commands=commands):
+                then = 'case "$*" in *-tvvf* | *-json*) ;; *) printf more ;; esac'
+                extraction = self.with_each_program_doing("exit 0", but_for=commands, then=then)
+                self.assertEqual((extraction.status, extraction.credited), (OPENED, []))
+                self.assertTrue(extraction.refused)
+                self.assertTrue(all(line.endswith("\tin-error") for line in extraction.refused))
+
+    def test_no_border_between_two_members_is_taken_from_what_the_archive_says_of_them(self):
+        one, end_of_one = with_a_checksum_of_zero(TEXT), with_a_checksum_of_zero(THIRD)
+
+        class ToldOtherwiseByTheDirectory(Member):
+            def __init__(self, name, contents, told_contents, flags):
+                super().__init__(name, contents, flags=flags)
+                self.told_by_the_directory = (zlib.crc32(told_contents), len(self.data), len(told_contents))
+                self.behind = b""
+
+            def record(self):
+                return super().record() + self.behind
+
+            def listing(self, offset):
+                told, self.told = self.told, self.told_by_the_directory
+                listing = super().listing(offset)
+                self.told = told
+                return listing
+
+        for case, end_of_one, other in (("words", end_of_one, OTHER), ("zeros", bytes(300), bytes(400))):
+            in_no_member = flushed(end_of_one + other)
+            told_twice, told_behind_the_data = (
+                (
+                    ToldOtherwiseByTheDirectory("a", one + end_of_one, one, flags),
+                    ToldOtherwiseByTheDirectory("b", other, end_of_one + other, flags),
+                )
+                for flags in (0, SIZES_FOLLOW_THE_DATA)
+            )
+            told_twice[1].behind = told_behind_the_data[1].behind = in_no_member
+            told_before_the_data = plain("a", one + end_of_one), plain("b", other)
+            for member, told_contents in zip(told_before_the_data, (one, end_of_one + other)):
+                member.told = (zlib.crc32(told_contents), len(member.data), len(told_contents))
+            for layout, content in (
+                ("sizes before the data and in the directory", archive(*told_twice)),
+                ("sizes behind the data and in the directory", archive(*told_behind_the_data)),
+                ("no directory", b"".join(member.record() for member in told_before_the_data) + in_no_member),
+            ):
+                for commands in self.PRINTING_MEMBERS:
+                    with self.subTest(case=case, layout=layout, commands=commands):
+                        alone = self.with_each_program_doing("exit 0", content=content, but_for=commands)
+                        self.assertNotIn(in_no_member, alone.credited)
+
+    def test_a_listing_with_a_line_that_describes_no_member_gives_no_name_to_ask_for(self):
+        for program, commands, listing in (("unzip", ["unzip"], "*-qqv*"), ("bsdtar", ["bsdtar"], "*-tvvf*")):
+            with self.subTest(program=program):
+                with_another_line = f'case "$*" in {listing}) echo something else ;; esac\nexec {program} "$@"'
+                alone = self.with_each_program_doing(with_another_line)
+                self.assertEqual(alone.credited, [])
+                self.assertIn(f"{program}.1\tin-error", alone.refused)
+
+    def test_bytes_a_program_did_not_give_for_a_member_are_never_credited_to_it(self):
+        both, unsupported = TEXT + OTHER, 97
+        next_one, one_before = plain("w", both, STORED), plain("w", both, STORED)
+        longer = holding("s", TEXT[300:] + OTHER, TEXT[300:] + OTHER, STORED)
+        longer.told = (zlib.crc32(OTHER), 300 + len(OTHER), len(OTHER))
+        padded = holding("d", deflated(TEXT), TEXT + bytes(300))
+        padded_checked_as_short = holding("d", deflated(TEXT), TEXT + bytes(300))
+        padded_checked_as_short.told = (zlib.crc32(TEXT), len(deflated(TEXT)), len(TEXT) + 300)
+        behind_zeros = plain("n", bytes(300) + OTHER, STORED)
+        for case, hidden, members, never in (
+            ("a method no program knows, before", TEXT, [holding("x", deflated(TEXT), TEXT, unsupported), next_one], TEXT),
+            ("a method no program knows, behind", OTHER, [one_before, holding("x", deflated(OTHER), OTHER, unsupported)], OTHER),
+            ("said to be encrypted", TEXT, [holding("x", deflated(TEXT), TEXT, flags=ENCRYPTED), next_one], TEXT),
+            ("another size", OTHER, [longer], OTHER),
+            ("a longer size", TEXT + bytes(300), [padded, behind_zeros], TEXT + bytes(300)),
+            ("a longer size and the checksum", TEXT + bytes(300), [padded_checked_as_short, behind_zeros], TEXT + bytes(300)),
+        ):
+            with self.subTest(case=case):
+                extraction = Extraction(archive(*members, before=flushed(hidden)))
+                self.assertNotIn(flushed(never), extraction.credited)
+                self.assertNotIn(never, extraction.credited)
+
+    def test_a_member_is_asked_for_alone_only_by_a_name_no_other_shares_and_no_program_reads_otherwise(self):
+        damaged = holding("damaged", b"\x07" + deflated(TEXT), TEXT)
+        for name, others, asked in (
+            ("a name", [], True),
+            ("folder/name-(1).bin", [], True),
+            ("name", ["other/name", "name2"], True),
+            ("name", ["name"], False),
+            ("name", ["./name"], False),
+            ("./name", [], False),
+            ("folder//name", [], False),
+            ("name", ["../name"], False),
+            ("../name", [], False),
+            ("name", ["NAME"], False),
+            ("folder", ["folder/inside"], False),
+            ("folder", ["folder-1", "folder/further/inside"], False),
+            ("n*", [], False),
+            ("n[ab]", [], False),
+            ("n?", [], False),
+            ("-name", [], False),
+            ("@name", [], False),
+            ("\u00fc", [], False),
+        ):
+            members = [plain(name, OTHER), damaged, *(plain(other, THIRD) for other in others)]
+            for program, commands in (("7-zip", ["7z"]), ("unzip", ["unzip"]), ("bsdtar", ["bsdtar"])):
+                with self.subTest(name=name, others=others, program=program):
+                    alone = self.with_each_program_doing("exit 0", content=archive(*members), but_for=commands)
+                    self.assertEqual(deflated(OTHER) in alone.credited, asked)
+                    self.assertEqual(f"{program}.1\tin-error" in alone.refused, not asked)
+            with self.subTest(name=name, others=others, program="unar"):
+                alone = self.with_each_program_doing("exit 0", content=archive(*members), but_for=["lsar", "unar"])
+                self.assertIn(deflated(OTHER), alone.credited)
+
+    def test_a_backslash_in_a_name_is_never_given_to_a_program_that_lists_it_as_it_is(self):
+        for program, commands in (("7-zip", ["7z"]), ("unzip", ["unzip"])):
+            with self.subTest(program=program):
+                alone = self.with_each_program_doing("exit 0", content=archive(plain("n\\a", OTHER)), but_for=commands)
+                self.assertEqual((alone.credited, alone.refused), ([], [f"{program}.1\tin-error"]))
+
+    def test_a_program_is_given_up_on_where_too_many_members_must_be_asked_for_alone(self):
+        damaged = holding("damaged", b"\x07" + deflated(TEXT), TEXT)
+        content = archive(plain("a", TEXT), plain("b", OTHER), damaged)
+        for program, commands in (("7-zip", ["7z"]), ("unzip", ["unzip"]), ("unar", ["lsar", "unar"]), ("bsdtar", ["bsdtar"])):
+            with self.subTest(program=program):
+                enough = self.with_each_program_doing(
+                    "exit 0", {"MOST_MEMBERS_ASKED_FOR_ALONE": 3}, content, but_for=commands
+                )
+                self.assertEqual((len(enough.credited), enough.refused), (2, [f"{program}.3\tin-error"]))
+                gave_up = self.with_each_program_doing(
+                    "exit 0", {"MOST_MEMBERS_ASKED_FOR_ALONE": 2}, content, but_for=[*commands, "python3"]
+                )
+                self.assertIn(f"{program}\tstopped", gave_up.refused)
+                self.assertNotIn(f"{program}.3\tin-error", gave_up.refused)
+
+    def test_a_listing_that_gives_no_size_there_can_be_credits_nothing(self):
+        for size in ("null", "-5", '"5"', "1e3", "true", "{}"):
+            with self.subTest(size=size):
+                member = f'{{"XADFileSize": {size}, "ZipCRC32": 0, "XADIndex": 0, "XADFileName": "\\377\\001"}}'
+                listing = f'{{"lsarFormatName": "Zip", "lsarContents": [{member}]}}'
+                extraction = self.with_each_program_doing(f"printf '{listing}'")
+                self.assertEqual((extraction.credited, extraction.errors), ([], ""))
+                self.assertIn("unar.1\tin-error", extraction.refused)
+
+    def test_all_the_runs_for_one_member_alone_are_bounded_together(self):
+        damaged = holding("damaged", b"\x07" + deflated(TEXT), TEXT)
+        content = archive(plain("a", TEXT), plain("b", OTHER), damaged)
+        printed = len(TEXT + OTHER)
+        for bound, status in ((printed + 4096, OPENED), (printed - 1, STOPPED_BY_A_LIMIT)):
+            extraction = self.with_each_program_doing(
+                "exit 0", {"MOST_PRINTED_BY_ALL_PROGRAMS": bound}, content, but_for=["unzip"]
+            )
+            self.assertEqual(extraction.status, status)
+
+    def test_what_each_program_says_of_damaged_folder_and_encrypted_members_is_heard(self):
+        whole, damaged = [plain("a", TEXT), plain("b", OTHER)], holding("c", b"\x07" + deflated(TEXT), TEXT)
+        behind = [plain("d", THIRD), plain("e", TEXT + THIRD)]
+        with_a_damaged_member = archive(*whole, damaged, *behind)
+        stretches = [member.data for member in whole + behind]
+        for commands, place in ((["7z"], "7-zip.3"), (["unzip"], "unzip.3"), (["perl"], "perl.3"), (["python3"], "python.3")):
+            with self.subTest(commands=commands):
+                alone = self.with_each_program_doing("exit 0", content=with_a_damaged_member, but_for=commands)
+                self.assertEqual((alone.credited, alone.refused), (stretches, [f"{place}\tin-error"]))
+        wrong = plain("wrong", TEXT)
+        wrong.told = (1, *wrong.told[1:])
+        alone = self.with_each_program_doing("exit 0", content=archive(wrong), but_for=["bsdtar"])
+        self.assertEqual((alone.credited, alone.refused), ([], ["bsdtar.1\tin-error"]))
+        zeros = plain("zeros", bytes(len(TEXT)), STORED)
+        content = zeros.data + archive(wrong, plain("b", OTHER))
+        alone = self.with_each_program_doing("exit 0", content=content, but_for=["bsdtar"])
+        self.assertNotIn(zeros.data, alone.credited)
+        encrypted = archive(whole[0], Member("secret", THIRD, flags=ENCRYPTED), whole[1])
+        alone = self.with_each_program_doing("exit 0", content=encrypted, but_for=["7z"])
+        self.assertEqual((alone.credited, alone.refused), (stretches[:2], ["7-zip.2\tencrypted"]))
+        alone = self.with_each_program_doing("exit 0", content=archive(plain("folder/", TEXT)), but_for=["python3"])
+        self.assertEqual((alone.credited, alone.refused), ([], ["python.1\tempty"]))
+
+    def test_an_archive_perl_reports_an_error_on_gives_nothing(self):
+        members = [plain("a", TEXT), plain("b", OTHER)]
+        content = archive(*members)
+        second = content.rindex(b"PK\x01\x02")
+        alone = self.with_each_program_doing("exit 0", content=changed(content, second, b"PK??"), but_for=["perl"])
+        self.assertEqual((alone.status, alone.credited), (NOT_THIS_EXTRACTORS, []))
+
+    def test_unar_reads_an_archive_behind_other_bytes_and_leaves_one_inside_a_member_packed(self):
+        behind = archive(plain("a", TEXT), before=b"MZ" + filler(600, "a program before the archive"))
+        alone = self.with_each_program_doing("exit 0", content=behind, but_for=["lsar", "unar"])
+        self.assertEqual((alone.credited, alone.refused), ([deflated(TEXT)], []))
+        inside = archive(plain("b", OTHER))
+        alone = self.with_each_program_doing(
+            "exit 0", content=archive(plain("inside.zip", inside, STORED)), but_for=["lsar", "unar"]
+        )
+        self.assertEqual((alone.credited, alone.refused), ([inside], []))
+
+    def test_the_extractor_uses_no_more_memory_than_its_bound_however_long_a_program_complains(self):
+        memory = {"MOST_MEMORY": 256 << 20, "MOST_MEMORY_OF_A_PROGRAM": 256 << 20}
+        extraction = self.with_each_program_doing(
+            "head -c 400000000 /dev/zero | tr '\\0' x", {**memory, "MOST_PRINTED_BY_ALL_PROGRAMS": 1 << 40}
+        )
+        self.assertEqual((extraction.status, extraction.credited), (STOPPED_BY_A_LIMIT, []))
+        extraction = self.with_each_program_doing("head -c 400000000 /dev/zero >&2", memory)
+        self.assertEqual((extraction.status, extraction.credited), (NOT_THIS_EXTRACTORS, []))
+
+    def test_a_program_that_hangs_or_leaves_another_behind_is_ended_with_it(self):
+        for script in ("exec sleep 600", "sleep 600 & exit 0", "exec >&- 2>&-; sleep 600"):
+            with self.subTest(script=script):
+                extraction = self.with_each_program_doing(script, {"MOST_SECONDS": 2})
+                self.assertEqual((extraction.status, extraction.credited), (STOPPED_BY_A_LIMIT, []))
+                self.assertLess(extraction.seconds, 20)
+                self.assertEqual(commands_that_run("sleep\x00600"), [])
+
+    def test_a_program_that_never_ends_does_not_silence_the_others(self):
+        for script in ("exec sleep 600", "exec yes >&2", "exec >&- 2>&-; sleep 600"):
+            with self.subTest(script=script):
+                bounds = {"MOST_SECONDS_OF_A_PROGRAM": 1}
+                heard = self.with_each_program_doing(script, bounds, but_for=["python3"])
+                self.assertEqual((heard.status, len(heard.credited), heard.errors), (OPENED, 3, ""))
+                stopped = sorted(f"{program}\tstopped" for program in ALL_PROGRAMS if program != "python")
+                self.assertEqual(heard.refused, stopped)
+                unheard = self.with_each_program_doing(script, bounds)
+                self.assertEqual((unheard.status, unheard.refused), (STOPPED_BY_A_LIMIT, None))
+
+    def test_a_program_that_prints_or_complains_without_end_is_stopped(self):
+        extraction = self.with_each_program_doing("exec yes", {"MOST_PRINTED_BY_ALL_PROGRAMS": 1 << 20})
+        self.assertEqual((extraction.status, extraction.credited), (STOPPED_BY_A_LIMIT, []))
+        extraction = self.with_each_program_doing("exec yes >&2", {"MOST_SECONDS": 3})
+        self.assertEqual((extraction.status, extraction.credited), (STOPPED_BY_A_LIMIT, []))
+        extraction = self.with_each_program_doing("head -c 9000000 /dev/zero >&2")
+        self.assertEqual((extraction.status, extraction.credited), (NOT_THIS_EXTRACTORS, []))
+
+    def test_a_program_can_write_no_file_and_use_no_more_memory_than_its_bound(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pathlib.Path(directory).chmod(0o777)
+            script = f"echo written > {directory}/file; echo written > here; ulimit -v > /dev/null; exit 0"
+            self.assertEqual(self.with_each_program_doing(script).status, NOT_THIS_EXTRACTORS)
+            self.assertEqual([path.stat().st_size for path in pathlib.Path(directory).iterdir()], [0])
+        told = 'test "$(ulimit -v)" = 2097152 && test -z "$(ls -A)" || sleep 600'
+        self.assertEqual(self.with_each_program_doing(told, {"MOST_SECONDS": 20}).status, NOT_THIS_EXTRACTORS)
+
+    def test_programs_that_say_nothing_or_nonsense_credit_nothing(self):
+        for script in ("exit 1", "echo nonsense", "echo '{'", "echo '{}'", "head -c 3000 /dev/zero", "kill -9 $$"):
+            with self.subTest(script=script):
+                extraction = self.with_each_program_doing(script)
+                self.assertEqual((extraction.credited, extraction.errors), ([], ""))
+                self.assertIn(extraction.status, (OPENED, NOT_THIS_EXTRACTORS))
+
+
+class ZipPackedData(unittest.TestCase):
+    def test_deflated_data_that_ends_at_the_last_byte_holds_its_content_and_anything_else_itself(self):
+        whole = flushed(TEXT)
+        for case, packed, content in (
+            ("whole", whole, TEXT),
+            ("more behind it", whole + b"x", whole + b"x"),
+            ("cut", whole[:-1], whole[:-1]),
+            ("no deflated data", b"\x07" + TEXT, b"\x07" + TEXT),
+            ("nothing deflated", flushed(b""), flushed(b"")),
+            ("words", OTHER, OTHER),
+        ):
+            with self.subTest(case=case):
+                extraction = Extraction(packed, PACKED_EXTRACTOR)
+                self.assertEqual((extraction.errors, extraction.status, extraction.refused), ("", OPENED, []))
+                self.assertEqual(extraction.credited, [content])
+
+    def test_no_bytes_and_more_than_the_first_extractor_searches_are_not_packed_data(self):
+        for content in (b"", bytes((32 << 20) + 1)):
+            extraction = Extraction(content, PACKED_EXTRACTOR, largest=1 << 31)
+            self.assertEqual((extraction.status, extraction.credited, extraction.refused), (NOT_THIS_EXTRACTORS, [], None))
+        self.assertEqual(Extraction(bytes(32 << 20), PACKED_EXTRACTOR, largest=1 << 31).status, OPENED)
+
+    def test_content_past_the_bound_stops_the_extractor(self):
+        packed = flushed(TEXT)
+        self.assertEqual(Extraction(packed, PACKED_EXTRACTOR, largest=len(TEXT)).credited, [TEXT])
+        extraction = Extraction(packed, PACKED_EXTRACTOR, largest=len(TEXT) - 1)
+        self.assertEqual((extraction.status, extraction.credited), (STOPPED_BY_A_LIMIT, []))
+        enormous = Extraction(flushed(bytes((512 << 20) + 1)), PACKED_EXTRACTOR, largest=1 << 31)
+        self.assertEqual((enormous.status, enormous.credited), (STOPPED_BY_A_LIMIT, []))
+
+
+if __name__ == "__main__":
+    unittest.main(argv=sys.argv[:1])

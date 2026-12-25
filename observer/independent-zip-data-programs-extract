@@ -1,0 +1,543 @@
+#!/usr/bin/python3 -I
+import collections
+import contextlib
+import json
+import mmap
+import os
+import re
+import resource
+import selectors
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import zlib
+
+WHERE_THE_PROGRAMS_ARE = "/usr/bin:/bin"
+NOT_AN_ARCHIVE = 3
+STOPPED_BY_A_LIMIT = 4
+MARKS_OF_AN_ARCHIVE = re.compile(rb"PK(?:\x01\x02|\x03\x04|\x05\x06)")
+MOST_SECONDS = 300
+MOST_SECONDS_OF_A_PROGRAM = 20
+MOST_SEARCHED = 32 << 20
+MOST_PRINTED_BY_ALL_PROGRAMS = 512 << 20
+MOST_COMPLAINTS_KEPT = 1 << 20
+MOST_MEMBERS = 5000
+MOST_MEMBERS_ASKED_FOR_ALONE = 200
+MOST_STRETCHES = 10000
+MOST_WRITTEN = 512 << 20
+MOST_DECODED = 4 << 30
+MOST_MEMORY_OF_A_PROGRAM = 2 << 30
+MOST_MEMORY = 3 << 30
+READ_AT_ONCE = 1 << 16
+DECODED_AT_ONCE = 1 << 20
+RAW_DEFLATE = -15
+START = 8
+TRIED_FOR_A_START = 512
+STORED_BLOCK, NO_BLOCK = 0, 3
+ANOTHER_CHUNK = struct.Struct("<I")
+WHOLE, IN_ERROR, ENCRYPTED, EMPTY = 0, 1, 2, 3
+REFUSED_AS = {IN_ERROR: "in-error", ENCRYPTED: "encrypted", EMPTY: "empty"}
+NO_PASSWORD_OF_ANYONE = "independent-extract:no-entry-is-ever-decrypted:7f3c9a1e5b2d4086"
+LISTED_BY_UNZIP = re.compile(rb" *(\d+) +\S+ +\d+ +-?\d+% \S+ \S+ ([0-9a-f]{8})  (.*)")
+LISTED_BY_BSDTAR = re.compile(rb"(.)\S+ +\d+ +\S+ +\S+ +(\d+) \S+ +\d+ +\S+ (.*)")
+NAME_TAKEN_LITERALLY = re.compile(rb"[A-Za-z0-9_.][A-Za-z0-9_./ +=,()-]*")
+READ_AS_ZIP_BY_UNAR = ("Zip", "Self-extracting Zip")
+READ_AS_ZIP_BY_BSDTAR = re.compile(rb"^Archive Format: ZIP [^\n]*,  Compression: none$")
+
+EACH_MEMBER_BY_PYTHON = r"""
+import struct, sys, zipfile, zlib
+said = sys.stdout.buffer
+def ended(how):
+    said.write(struct.pack("<IB", 0, how))
+archive = zipfile.ZipFile(sys.argv[1])
+for member in archive.infolist():
+    if member.is_dir():
+        ended(3)
+    elif member.flag_bits & 1:
+        ended(2)
+    else:
+        try:
+            with archive.open(member) as file:
+                while chunk := file.read(65536):
+                    said.write(struct.pack("<I", len(chunk)) + chunk)
+        except (zipfile.BadZipFile, NotImplementedError, RuntimeError, ValueError, EOFError, OSError, struct.error, zlib.error):
+            ended(1)
+        else:
+            ended(0)
+"""
+
+EACH_MEMBER_BY_PERL = r"""
+use strict;
+use Archive::Zip qw(:ERROR_CODES :CONSTANTS);
+binmode STDOUT;
+Archive::Zip::setErrorHandler(sub {});
+my $archive = Archive::Zip->new;
+exit 1 unless $archive->read($ARGV[0]) == AZ_OK;
+for my $member ($archive->members) {
+    my $ended = 1;
+    if ($member->isEncrypted) { $ended = 2 }
+    else {
+        eval {
+            $member->desiredCompressionMethod(COMPRESSION_STORED);
+            my $status = $member->rewindData;
+            while ($status == AZ_OK) {
+                my $chunk;
+                ($chunk, $status) = $member->readChunk;
+                print pack('V', length $$chunk), $$chunk if length $$chunk;
+            }
+            $ended = 0 if $status == AZ_STREAM_END;
+        };
+    }
+    print pack('VC', 0, $ended);
+}
+"""
+
+
+class PastABound(Exception):
+    pass
+
+
+class GaveUpOnAProgram(Exception):
+    pass
+
+
+class LongerThanAnyWanted(Exception):
+    pass
+
+
+class Extracted:
+    def __init__(self):
+        self.contents = {}
+        self.refused = []
+
+    def take(self, place, content, how=WHOLE):
+        if how == WHOLE and not content:
+            how = EMPTY
+        if how == WHOLE:
+            self.contents.setdefault(content, place)
+        else:
+            self.refused.append((place, REFUSED_AS[how]))
+
+
+class Listed:
+    def __init__(self, size, checksum, encrypted, asked_for_as):
+        self.size = size if isinstance(size, int) and size >= 0 else None
+        self.checksum, self.encrypted, self.asked_for_as = checksum, encrypted, asked_for_as
+
+    def is_all_of(self, content):
+        return len(content) == self.size and zlib.crc32(content) == self.checksum
+
+
+class ListedWithoutChecksum(Listed):
+    def __init__(self, size, asked_for_as):
+        super().__init__(size, None, False, asked_for_as)
+
+    def is_all_of(self, content):
+        return len(content) == self.size
+
+
+class Ended:
+    def __init__(self, status, printed, complaints):
+        self.status, self.printed, self.complaints = status, printed, complaints
+
+    def without_complaint(self):
+        return self.status == 0 and not self.complaints
+
+
+class Programs:
+    def __init__(self, source, directory):
+        self.directory = directory
+        self.archive = os.path.join(directory, "archive")
+        os.symlink(os.path.realpath(source), self.archive)
+        self.may_still_print = MOST_PRINTED_BY_ALL_PROGRAMS
+
+    def run(self, *command):
+        empty = tempfile.mkdtemp(dir=self.directory)
+        running = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=empty,
+            env={"PATH": WHERE_THE_PROGRAMS_ARE, "LC_ALL": "C.UTF-8", "TZ": "UTC", "HOME": empty, "TMPDIR": empty},
+            start_new_session=True,
+            preexec_fn=hold_to_the_bounds_of_a_program,
+        )
+        printed, complaints = bytearray(), bytearray()
+        ends_at = time.monotonic() + MOST_SECONDS_OF_A_PROGRAM
+        try:
+            with selectors.DefaultSelector() as ready:
+                ready.register(running.stdout, selectors.EVENT_READ, printed)
+                ready.register(running.stderr, selectors.EVENT_READ, complaints)
+                while ready.get_map():
+                    heard = ready.select(max(0, ends_at - time.monotonic()))
+                    if time.monotonic() >= ends_at:
+                        raise GaveUpOnAProgram
+                    for key, _ in heard:
+                        chunk = os.read(key.fd, READ_AT_ONCE)
+                        if not chunk:
+                            ready.unregister(key.fileobj)
+                        elif key.data is printed:
+                            self.may_still_print -= len(chunk)
+                            if self.may_still_print < 0:
+                                raise PastABound
+                            printed += chunk
+                        elif len(complaints) < MOST_COMPLAINTS_KEPT:
+                            complaints += chunk
+            status = running.wait(max(0, ends_at - time.monotonic()))
+        except subprocess.TimeoutExpired as expired:
+            raise GaveUpOnAProgram from expired
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(running.pid, signal.SIGKILL)
+            running.wait()
+            running.stdout.close()
+            running.stderr.close()
+        return Ended(status, bytes(printed), bytes(complaints))
+
+
+def hold_to_the_bounds_of_a_program():
+    resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+    resource.setrlimit(resource.RLIMIT_AS, (MOST_MEMORY_OF_A_PROGRAM, MOST_MEMORY_OF_A_PROGRAM))
+
+
+def refuse_too_many(members):
+    if len(members) > MOST_MEMBERS:
+        raise PastABound
+    return members
+
+
+def take_each_member_alone(extracted, program, listed, extract):
+    asked = 0
+    for number, member in enumerate(refuse_too_many(listed), 1):
+        place = f"{program}.{number}"
+        if member.encrypted:
+            extracted.take(place, None, ENCRYPTED)
+        elif member.size == 0:
+            extracted.take(place, None, EMPTY)
+        elif member.size is None or member.asked_for_as is None:
+            extracted.take(place, None, IN_ERROR)
+        else:
+            asked += 1
+            if asked > MOST_MEMBERS_ASKED_FOR_ALONE:
+                raise GaveUpOnAProgram
+            alone = extract(member.asked_for_as)
+            whole = alone.without_complaint() and member.is_all_of(alone.printed)
+            extracted.take(place, alone.printed, WHOLE if whole else IN_ERROR)
+
+
+def names_of_one_member_alone(names):
+    paths = [
+        b"/".join(part for part in name.lower().split(b"/") if part not in (b"", b".", b"..")) + b"/" for name in names
+    ]
+    times = collections.Counter(paths)
+    in_order = sorted(times)
+    folders = {path for path, following in zip(in_order, in_order[1:]) if following.startswith(path)}
+    return [
+        name
+        if NAME_TAKEN_LITERALLY.fullmatch(name)
+        and path == name.lower() + b"/"
+        and times[path] == 1
+        and path not in folders
+        else None
+        for name, path in zip(names, paths)
+    ]
+
+
+def each_line_of(listing, describes_a_member):
+    lines = [describes_a_member.fullmatch(line) for line in listing.split(b"\n") if line]
+    return [line for line in lines if line], all(lines)
+
+
+def take_from_7_zip(programs, extracted):
+    reading = ("-tzip", "-p" + NO_PASSWORD_OF_ANYONE, "-bsp0")
+    listing = programs.run("7z", "l", "-slt", "-ba", *reading, "--", programs.archive).printed
+    names, told = [], []
+    for described in filter(None, re.split(rb"(?:\A|\n\n)Path = ", listing.strip(b"\n"))):
+        path, *lines = described.split(b"\n")
+        names.append(path)
+        told.append(dict(line.split(b" = ", 1) for line in lines if b" = " in line))
+    listed = [
+        Listed(
+            int(each[b"Size"]) if each.get(b"Size", b"").isdigit() else None,
+            int(each[b"CRC"], 16) if each.get(b"CRC") else None,
+            each.get(b"Encrypted") != b"-",
+            name,
+        )
+        for each, name in zip(told, names_of_one_member_alone(names))
+    ]
+    take_each_member_alone(
+        extracted,
+        "7-zip",
+        listed,
+        lambda name: programs.run("7z", "x", "-so", "-bso0", "-spd", *reading, "--", programs.archive, name),
+    )
+
+
+def take_from_unzip(programs, extracted):
+    listing = programs.run("unzip", "-qqv", programs.archive).printed
+    members, no_other_line = each_line_of(listing, LISTED_BY_UNZIP)
+    names = names_of_one_member_alone([member[3] for member in members])
+    listed = [
+        Listed(int(member[1]), int(member[2], 16), False, name if no_other_line else None)
+        for member, name in zip(members, names)
+    ]
+    take_each_member_alone(
+        extracted, "unzip", listed, lambda name: programs.run("unzip", "-p", programs.archive, name)
+    )
+
+
+def take_from_unar(programs, extracted):
+    try:
+        listing = programs.run("lsar", "-json", programs.archive).printed
+        told = json.loads(listing.decode(errors="replace"), strict=False)
+    except ValueError:
+        return
+    if told.get("lsarFormatName") not in READ_AS_ZIP_BY_UNAR:
+        return
+    listed = [
+        Listed(
+            member.get("XADFileSize"),
+            member.get("ZipCRC32"),
+            bool(member.get("XADIsEncrypted")),
+            str(member["XADIndex"]) if "XADIndex" in member else None,
+        )
+        for member in told.get("lsarContents", [])
+    ]
+    take_each_member_alone(
+        extracted,
+        "unar",
+        listed,
+        lambda index: programs.run(
+            "unar", "-quiet", "-no-recursion", "-indexes", "-output-directory", "-", programs.archive, index
+        ),
+    )
+
+
+def take_from_bsdtar(programs, extracted):
+    printed = programs.run("bsdtar", "-tvvf", programs.archive).printed
+    listing, _, archive_format = printed.rstrip(b"\n").rpartition(b"\n")
+    if not READ_AS_ZIP_BY_BSDTAR.match(archive_format):
+        return
+    members, no_other_line = each_line_of(listing, LISTED_BY_BSDTAR)
+    names = names_of_one_member_alone([member[3] for member in members])
+    listed = [
+        ListedWithoutChecksum(int(member[2]) if member[1] == b"-" else 0, name if no_other_line else None)
+        for member, name in zip(members, names)
+    ]
+    take_each_member_alone(
+        extracted,
+        "bsdtar",
+        listed,
+        lambda name: programs.run(
+            "bsdtar", "--passphrase", NO_PASSWORD_OF_ANYONE, "-xOf", programs.archive, "--", name
+        ),
+    )
+
+
+def take_from_ziptool(programs, extracted):
+    count = re.match(rb"(\d+) entr", programs.run("ziptool", programs.archive, "get_num_entries", "0").printed)
+    for number in refuse_too_many(range(int(count[1]) if count else 0)):
+        ended = programs.run("ziptool", programs.archive, "cat", str(number))
+        encrypted = b"No password provided" in ended.complaints
+        how = WHOLE if ended.without_complaint() else ENCRYPTED if encrypted else IN_ERROR
+        extracted.take(f"ziptool.{number + 1}", ended.printed, how)
+
+
+def take_each_member_told(extracted, program, printed):
+    at, number, chunks = 0, 1, []
+    while at + ANOTHER_CHUNK.size < len(printed):
+        (length,) = ANOTHER_CHUNK.unpack_from(printed, at)
+        at += ANOTHER_CHUNK.size
+        if length:
+            chunks.append(printed[at : at + length])
+            at += length
+            continue
+        extracted.take(f"{program}.{number}", b"".join(chunks), printed[at])
+        at, number, chunks = at + 1, number + 1, []
+        if number > MOST_MEMBERS + 1:
+            raise PastABound
+
+
+def take_from_python(programs, extracted):
+    ended = programs.run("python3", "-I", "-c", EACH_MEMBER_BY_PYTHON, programs.archive)
+    take_each_member_told(extracted, "python", ended.printed)
+
+
+def take_from_perl(programs, extracted):
+    ended = programs.run("perl", "-e", EACH_MEMBER_BY_PERL, programs.archive)
+    take_each_member_told(extracted, "perl", ended.printed)
+
+
+TAKE_FROM_EACH_PROGRAM = (
+    ("7-zip", take_from_7_zip),
+    ("unzip", take_from_unzip),
+    ("bsdtar", take_from_bsdtar),
+    ("unar", take_from_unar),
+    ("perl", take_from_perl),
+    ("ziptool", take_from_ziptool),
+    ("python", take_from_python),
+)
+
+
+class Deflated:
+    def __init__(self, container):
+        self.container = container
+        self.may_still_decode = MOST_DECODED
+
+    def content_and_end(self, start, longest):
+        inflating = zlib.decompressobj(RAW_DEFLATE)
+        content, at, left = bytearray(), start, b""
+        while not inflating.eof:
+            if not left:
+                left = self.container[at : at + READ_AT_ONCE]
+                at += len(left)
+                if not left:
+                    return None, None
+            try:
+                decoded = inflating.decompress(left, min(DECODED_AT_ONCE, longest + 1 - len(content)))
+            except zlib.error:
+                return None, None
+            self.may_still_decode -= len(decoded) + len(left) - len(inflating.unconsumed_tail)
+            if self.may_still_decode < 0:
+                raise PastABound
+            content += decoded
+            left = inflating.unconsumed_tail
+            if len(content) > longest:
+                raise LongerThanAnyWanted
+        return bytes(content), at - len(inflating.unused_data)
+
+    def places_with_how_long(self, longest_with_each_start):
+        container, longest = self.container, max(longest_with_each_start.values(), default=0)
+        for at in range(len(container) if longest else 0):
+            kind = container[at] >> 1 & 3
+            if kind == NO_BLOCK or (kind == STORED_BLOCK and not is_the_length_of_a_stored_block(container, at + 1)):
+                continue
+            inflating = zlib.decompressobj(RAW_DEFLATE)
+            try:
+                start = inflating.decompress(container[at : at + TRIED_FOR_A_START], START)
+            except zlib.error:
+                continue
+            if start in longest_with_each_start:
+                yield at, longest_with_each_start[start]
+            elif len(start) < START and not inflating.eof:
+                yield at, longest
+
+
+def is_the_length_of_a_stored_block(container, at):
+    return (
+        at + 4 <= len(container)
+        and container[at] ^ container[at + 2] == 0xFF
+        and container[at + 1] ^ container[at + 3] == 0xFF
+    )
+
+
+def deflated_stretches(container, contents):
+    deflated = Deflated(container)
+    longest = {}
+    for content in contents:
+        start = content[:START]
+        longest[start] = max(longest.get(start, 0), len(content))
+    for at, how_long in deflated.places_with_how_long(longest):
+        try:
+            content, end = deflated.content_and_end(at, how_long)
+        except LongerThanAnyWanted:
+            continue
+        if content in contents:
+            yield at, container[at:end], content
+
+
+def stored_stretches(container, contents):
+    for content in contents:
+        at = container.find(content)
+        if at != -1 and holds_nothing_but_what_was_extracted(content, contents):
+            yield at, content, content
+
+
+def holds_nothing_but_what_was_extracted(stretch, contents):
+    try:
+        content, end = Deflated(stretch).content_and_end(0, MOST_WRITTEN)
+    except LongerThanAnyWanted:
+        return False
+    return not content or end != len(stretch) or content in contents
+
+
+def stretches_and_what_they_hold(container, contents):
+    stretches, held, written = {}, set(), 0
+    for find in (stored_stretches, deflated_stretches):
+        for at, stretch, content in find(container, contents):
+            held.add(content)
+            if stretch in stretches:
+                continue
+            written += len(stretch)
+            if written > MOST_WRITTEN or len(stretches) == MOST_STRETCHES:
+                raise PastABound
+            stretches[stretch] = at
+    return sorted(stretches, key=stretches.get), held
+
+
+def stop(*_):
+    raise PastABound
+
+
+def searched(source, most):
+    with open(source, "rb") as file:
+        size = os.fstat(file.fileno()).st_size
+        if size == 0:
+            return None
+        with mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as whole:
+            if not MARKS_OF_AN_ARCHIVE.search(whole):
+                return None
+            if size > most:
+                raise PastABound
+            return bytes(whole)
+
+
+def extracted_by_each_program(source):
+    extracted = Extracted()
+    with tempfile.TemporaryDirectory() as private:
+        programs = Programs(source, private)
+        for program, take_from_it in TAKE_FROM_EACH_PROGRAM:
+            try:
+                take_from_it(programs, extracted)
+            except GaveUpOnAProgram:
+                extracted.refused.append((program, "stopped"))
+    if not extracted.contents and any(reason == "stopped" for _, reason in extracted.refused):
+        raise PastABound
+    return extracted
+
+
+def main():
+    source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    resource.setrlimit(resource.RLIMIT_AS, (MOST_MEMORY, MOST_MEMORY))
+    signal.signal(signal.SIGALRM, stop)
+    signal.alarm(MOST_SECONDS)
+    container = searched(source, min(largest, MOST_SEARCHED))
+    if container is None:
+        return NOT_AN_ARCHIVE
+    extracted = extracted_by_each_program(source)
+    if not extracted.contents and not extracted.refused:
+        return NOT_AN_ARCHIVE
+    stretches, held = stretches_and_what_they_hold(container, extracted.contents)
+    not_found = [(place, "not-found") for content, place in extracted.contents.items() if content not in held]
+    for number, stretch in enumerate(stretches, 1):
+        with open(f"{directory}/{number}", "xb") as file:
+            file.write(stretch)
+    with open(directory + ".failed", "x", encoding="ascii") as refused:
+        for place, reason in extracted.refused + not_found:
+            refused.write(f"{place}\t{reason}\n")
+    return 0
+
+
+def extract():
+    try:
+        return main()
+    except (MemoryError, RecursionError, PastABound):
+        return STOPPED_BY_A_LIMIT
+
+
+if __name__ == "__main__":
+    sys.exit(extract())
