@@ -167,9 +167,9 @@ def end_of_the_stream_decoded_from(starts_at, form, content, written):
     for piece, ended_at, damaged in decoding(form, content, starts_at):
         if damaged:
             last = last_bytes_before_the_damage(form, content, starts_at, length)
-            if last != piece:
+            if not piece.startswith(last):
                 raise NotSureOfTheStream
-            written.add(piece)
+            written.add(last)
             return None
         written.add(piece)
         length += len(piece)

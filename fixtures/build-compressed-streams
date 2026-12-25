@@ -14,8 +14,10 @@ destination, fixtures = sys.argv[1:]
 sys.dont_write_bytecode = True
 sys.path.insert(0, fixtures)
 from compressed_files import (
+    A_CHUNK_OF_NO_KIND,
     XZ_MARK,
     XZ_PIECE_THE_REFERENCE_READS_AT_ONCE,
+    stored_chunks,
     up_to_where_the_reference_stops,
     xz_stream,
     xz_stream_as_long_as,
@@ -59,6 +61,7 @@ def with_a_wrong_check(_content):
 FIRST = filler(700, "the first stream")
 LATER = detected("a later stream")
 LAST = filler(300, "the last stream")
+CUT_OFF = filler(300, "what is cut off")
 IN_TWO_STREAMS = archive("inside.bin", detected("a member of an archive in two streams"))
 BZIP2_FIRST = bz2.compress(FIRST)
 XZ_FIRST = up_to_where_the_reference_stops(xz_stream(FIRST))
@@ -87,6 +90,8 @@ write(
 )
 write("words-behind-them.xz", XZ_FIRST + xz_stream(LATER) + b"words that are no stream")
 write("a-later-one-failing-its-check.xz", XZ_FIRST + xz_stream(LATER, check=with_a_wrong_check) + xz_stream(LAST))
+write("a-later-one-damaged-in-its-block.xz", XZ_FIRST + xz_stream(LATER, data=stored_chunks(LATER) + A_CHUNK_OF_NO_KIND) + xz_stream(LAST))
+write("a-later-one-cut-in-its-block.xz", XZ_FIRST + xz_stream(LATER + CUT_OFF)[:-len(stored_chunks(CUT_OFF))])
 write(
     "an-archive-in-two.xz",
     up_to_where_the_reference_stops(xz_stream(IN_TWO_STREAMS[:400])) + xz_stream(IN_TWO_STREAMS[400:]),

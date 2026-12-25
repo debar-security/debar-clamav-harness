@@ -53,6 +53,20 @@ def with_its_byte_changed(content, at):
     return bytes(changed)
 
 
+def decoded_by_python_but_for_a_byte_made_with_the_error(stream):
+    decoder = lzma.LZMADecompressor()
+    decoded, given = b"", stream
+    try:
+        while not decoder.eof:
+            piece = decoder.decompress(given, max_length=1)
+            if not piece and not given:
+                break
+            decoded, given = decoded + piece, b""
+    except lzma.LZMAError:
+        pass
+    return decoded
+
+
 class Extraction:
     def __init__(self, content, largest=LARGEST, most_kib=None):
         with tempfile.TemporaryDirectory() as scratch:
@@ -146,6 +160,17 @@ class EveryCompressedStream(unittest.TestCase):
         ):
             with self.subTest(length=len(damaged)):
                 self.assert_credited(first + damaged, ONE + TWO, ["2\tdamaged-stream"])
+
+    def test_what_a_decoder_makes_of_the_bytes_behind_a_stream_cut_short_is_not_credited(self):
+        first = up_to_where_the_reference_stops(xz_stream(ONE))
+        whole = lzma.compress(text(9000, "a repeated line"))
+        for kept in range(30, len(whole) - 40):
+            with self.subTest(kept=kept):
+                damaged = whole[:kept] + bytes(4000)
+                decoded = ONE + decoded_by_python_but_for_a_byte_made_with_the_error(damaged)
+                extraction = Extraction(first + damaged)
+                self.assertEqual((extraction.errors, extraction.refused), ("", ["2\tdamaged-stream"]))
+                self.assertIn(decoded, (extraction.credited["1"], extraction.credited["1"][:-1]))
 
     def test_a_stream_damaged_before_it_decodes_to_anything_adds_nothing(self):
         self.assert_credited(bz2.compress(ONE) + b"BZh9" + noise(400), None, ["2\tdamaged-stream"])

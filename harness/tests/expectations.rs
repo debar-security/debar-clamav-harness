@@ -458,7 +458,7 @@ fn every_compressed_stream_fixture_is_held_to_what_debar_must_report_and_must_no
     ));
 
     assert!(required.refused_inputs().is_empty());
-    assert_eq!(required.required_inputs().len(), 15);
+    assert_eq!(required.required_inputs().len(), 17);
     assert_eq!(
         required.required_inputs(),
         refused_in_a_normal_scan.refused_inputs()
