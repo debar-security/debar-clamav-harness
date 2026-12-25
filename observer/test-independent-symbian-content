@@ -1,0 +1,185 @@
+#!/usr/bin/python3 -I
+import pathlib
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+
+EXTRACTOR, FIXTURES = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, FIXTURES)
+from symbian_packages import (
+    CONTENTS,
+    END_OF_CONDITION,
+    FIRST_VERSION,
+    OTHER_CONDITION,
+    OTHERWISE,
+    PACKED,
+    bare,
+    condition,
+    field,
+    file,
+    file_for_each_language,
+    older_package,
+    options,
+    packed_field,
+    symbian_9_package,
+    symbian_9_package_of_fields,
+    text_of,
+    words,
+)
+
+LARGEST_FILE = 1 << 16
+OPENED = 0
+NOT_A_SYMBIAN_PACKAGE = 3
+STOPPED_BY_A_LIMIT = 4
+FIRST, SECOND, OTHER = text_of(900, "the first file"), text_of(500, "the second file"), text_of(700, "something else")
+FORMS = {"later": {}, "stored": {"packed": False}, "first version": {"version": FIRST_VERSION}}
+
+
+class Extraction:
+    def __init__(self, package):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "file")
+            source.write_bytes(package)
+            found = pathlib.Path(scratch, "found")
+            found.mkdir()
+            run = subprocess.run(
+                [sys.executable, "-I", EXTRACTOR, source, found, str(LARGEST_FILE)],
+                stderr=subprocess.PIPE,
+                timeout=60,
+            )
+            self.status = run.returncode
+            self.errors = run.stderr.decode()
+            self.credited = [
+                content.read_bytes() for content in sorted(found.iterdir(), key=lambda part: int(part.name))
+            ]
+            failed = pathlib.Path(scratch, "found.failed")
+            self.not_sure_of = [line.split("\t")[1] for line in failed.read_text().splitlines()] if failed.exists() else []
+
+
+class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
+    def assert_credited(self, package, parts, not_sure_of=()):
+        extraction = Extraction(package)
+        self.assertEqual(extraction.status, OPENED, extraction.errors)
+        self.assertEqual(extraction.credited, list(parts))
+        self.assertEqual(extraction.not_sure_of, list(not_sure_of))
+
+    def assert_not_opened(self, package):
+        extraction = Extraction(package)
+        self.assertEqual(extraction.status, NOT_A_SYMBIAN_PACKAGE, extraction.errors)
+        self.assertEqual(extraction.credited, [])
+
+    def assert_stopped(self, package):
+        extraction = Extraction(package)
+        self.assertEqual(extraction.status, STOPPED_BY_A_LIMIT, extraction.errors)
+
+    def test_each_file_of_an_older_package_is_credited_in_every_form(self):
+        for form, told in FORMS.items():
+            with self.subTest(form=form):
+                self.assert_credited(older_package(file(FIRST), file(b""), file(SECOND), **told), [FIRST, SECOND])
+
+    def test_a_file_for_each_language_is_credited(self):
+        for form, told in FORMS.items():
+            with self.subTest(form=form):
+                package = older_package(file_for_each_language(FIRST, SECOND, OTHER), file(OTHER[:90]), languages=3, **told)
+                self.assert_credited(package, [FIRST, SECOND, OTHER, OTHER[:90]])
+
+    def test_the_files_behind_options_and_conditions_are_credited(self):
+        records = [options(3), condition(OTHER), file(FIRST), condition(OTHER[:8], OTHER_CONDITION), bare(OTHERWISE), file(SECOND), bare(END_OF_CONDITION)]
+        for form, told in FORMS.items():
+            with self.subTest(form=form):
+                self.assert_credited(older_package(*records, languages=2, **told), [OTHER, FIRST, OTHER[:8], SECOND])
+
+    def test_what_a_condition_or_the_certificates_pack_is_credited_unpacked(self):
+        for held, credited in ((OTHER, OTHER), (zlib.compress(OTHER), OTHER), (zlib.compress(OTHER)[:-9], zlib.compress(OTHER)[:-9])):
+            with self.subTest(held=held[:6]):
+                self.assert_credited(older_package(condition(held), file(FIRST)), [credited, FIRST])
+                self.assert_credited(older_package(file(FIRST), certificates=held), [FIRST, credited])
+
+    def test_the_capabilities_are_credited_as_they_stand(self):
+        self.assert_credited(older_package(file(FIRST), capabilities=OTHER[:80]), [OTHER[:80], FIRST])
+
+    def test_bytes_nothing_in_the_package_tells_of_are_credited_as_they_stand(self):
+        self.assert_credited(older_package(file(FIRST)) + OTHER, [FIRST, OTHER], ["other-bytes"])
+        self.assert_credited(older_package(file(FIRST)) + bytes(80), [FIRST])
+        extraction = Extraction(symbian_9_package(FIRST, [SECOND], behind=OTHER))
+        *files, behind = extraction.credited
+        self.assertEqual((files, behind.lstrip(b"\x00")), ([FIRST, SECOND], OTHER))
+        self.assertEqual(extraction.not_sure_of, ["damaged-structure", "other-bytes"])
+
+    def test_a_file_no_counted_record_names_is_never_taken_for_a_file(self):
+        package = older_package(file(FIRST), file(SECOND), declares=1)
+        extraction = Extraction(package)
+        self.assertEqual(extraction.credited[0], FIRST)
+        self.assertNotIn(SECOND, extraction.credited)
+        self.assertEqual(extraction.not_sure_of, ["other-bytes"])
+
+    def test_a_file_whose_data_is_damaged_is_credited_up_to_the_damage(self):
+        packed = bytearray(zlib.compress(FIRST * 8))
+        packed[-30:-10] = bytes([0xFF]) * 20
+        for package in (
+            older_package(file(FIRST, stored=bytes(packed)), file(SECOND)),
+            symbian_9_package_of_fields(SECOND, [packed_field(FIRST, stored=bytes(packed))]),
+        ):
+            with self.subTest(start=package[:4]):
+                extraction = Extraction(package)
+                before = next(part for part in extraction.credited if part != SECOND)
+                self.assertTrue(before.startswith(FIRST))
+                self.assertIn(SECOND, extraction.credited)
+                self.assertIn("damaged-data", extraction.not_sure_of)
+
+    def test_a_file_of_another_length_than_the_package_says_is_named(self):
+        self.assert_credited(older_package(file(FIRST, declared=[5])), [FIRST], ["another-length"])
+        self.assert_credited(symbian_9_package_of_fields(SECOND, [packed_field(FIRST, declared=5)]), [SECOND, FIRST], ["another-length"])
+
+    def test_records_that_end_early_or_have_no_known_kind_are_named(self):
+        for package in (older_package(file(FIRST), declares=2), older_package(file(FIRST), bare(77), file(SECOND))):
+            with self.subTest(length=len(package)):
+                extraction = Extraction(package)
+                self.assertEqual(extraction.credited[0], FIRST)
+                self.assertNotIn(SECOND, extraction.credited)
+                self.assertIn("damaged-records", extraction.not_sure_of)
+
+    def test_the_controller_and_each_file_of_a_symbian_9_package_are_credited(self):
+        for told in ({}, {"packed": False}, {"long_length": True}, {"older_mark": True}):
+            with self.subTest(told=told):
+                self.assert_credited(symbian_9_package(FIRST, [SECOND, OTHER], [], [OTHER[:300]], **told), [FIRST, SECOND, OTHER, OTHER[:300]])
+
+    def test_a_field_where_the_format_has_none_is_not_opened(self):
+        marks = symbian_9_package(FIRST)[:16]
+        for contents in (field(PACKED, OTHER), field(CONTENTS, field(77, OTHER))):
+            with self.subTest(contents=contents[:4]):
+                extraction = Extraction(marks + contents)
+                self.assertEqual(extraction.status, OPENED, extraction.errors)
+                self.assertNotIn(OTHER, extraction.credited)
+                self.assertIn("damaged-structure", extraction.not_sure_of)
+
+    def test_a_file_packed_in_an_unknown_way_is_credited_as_it_stands(self):
+        unknown = field(PACKED, struct.pack("<IQ", 9, len(FIRST)) + FIRST)
+        self.assert_credited(symbian_9_package_of_fields(SECOND, [unknown]), [SECOND, FIRST], ["unknown-packing"])
+
+    def test_a_package_cut_anywhere_never_breaks_the_reader(self):
+        for whole in (older_package(options(1), file(FIRST[:90]), certificates=OTHER[:60]), symbian_9_package(FIRST[:90], [SECOND[:90]])):
+            for length in range(16, len(whole), 7):
+                with self.subTest(length=length):
+                    extraction = Extraction(whole[:length])
+                    self.assertEqual((extraction.status, extraction.errors), (OPENED, ""))
+
+    def test_a_file_without_a_mark_is_not_opened(self):
+        whole = older_package(file(FIRST))
+        for other in (b"", b"\x7a\x1a\x20", whole[4:], bytes(4) + words(0x10000419), symbian_9_package(FIRST)[1:]):
+            with self.subTest(other=other[:12]):
+                self.assert_not_opened(other)
+
+    def test_a_package_or_what_it_holds_larger_than_the_bound_stops_the_extractor(self):
+        large = bytes(LARGEST_FILE + 1)
+        self.assert_stopped(older_package(file(FIRST)) + large)
+        self.assert_stopped(older_package(file(large)))
+        self.assert_stopped(symbian_9_package(FIRST, [large]))
+        self.assert_stopped(older_package(*[file(large[:-9])] * 3))
+
+
+unittest.main(argv=sys.argv[:1])

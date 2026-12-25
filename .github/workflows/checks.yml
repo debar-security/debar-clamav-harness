@@ -122,6 +122,28 @@ jobs:
             --entrypoint /usr/bin/python3 "$(cat observer-image)" \
             -I /observer/test-independent-disk-image-files /observer/independent-disk-image-files /fixtures
 
+  binhex-extractor:
+    name: test the independent extractor of BinHex files
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I observer/test-independent-binhex-content observer/independent-binhex-content fixtures
+
+  symbian-extractor:
+    name: test the independent extractor of Symbian packages
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I observer/test-independent-symbian-content observer/independent-symbian-content fixtures
+
   damaged-zip-extractor:
     name: test the independent extractor of damaged ZIP members
     runs-on: ubuntu-24.04

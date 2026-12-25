@@ -2414,7 +2414,11 @@ const ONENOTE_SECTION: &[u8] = b"\xe4\x52\x5c\x7b a section with a picture";
 const ONENOTE_PICTURE: &[u8] = b"the picture of the section";
 const TWO_BZIP2_STREAMS: &[u8] = b"BZh9 a stream the reference reads, and one it leaves out";
 const EVERY_STREAM: &[u8] = b"what both streams decode to, one after another";
-const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 5] = [
+const BINHEX_FILE: &[u8] = b"(This file must be converted with BinHex 4.0) two streams";
+const BINHEX_PART: &[u8] = b"the data fork of the second stream";
+const SYMBIAN_FILE: &[u8] = b"\x7a\x1a\x20\x10 a package of Symbian 9";
+const SYMBIAN_PART: &[u8] = b"a file of the package of Symbian 9";
+const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 7] = [
     (Extractor::TnefContent, TNEF_FILE, TNEF_BODY),
     (Extractor::HelpFileParts, HELP_FILE, HELP_FILE_STRETCH),
     (Extractor::SzddContent, SZDD_FILE, SZDD_CONTENT),
@@ -2424,6 +2428,8 @@ const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 5] = [
         TWO_BZIP2_STREAMS,
         EVERY_STREAM,
     ),
+    (Extractor::BinHexContent, BINHEX_FILE, BINHEX_PART),
+    (Extractor::SymbianContent, SYMBIAN_FILE, SYMBIAN_PART),
 ];
 
 #[test]
@@ -2522,6 +2528,241 @@ fn what_the_reference_reaches_elsewhere_is_never_what_it_leaves_out_of_a_file() 
             ),
             "{extractor:?}"
         );
+    }
+}
+
+const READ_AGAIN: &[u8] = b"a file Debar reads a second time, further than the reference";
+const FOUND_READING_AGAIN: &[u8] = b"what only the second reading finds";
+
+fn the_file_read_again_and_what_it_holds(whole: Seen) -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .scanning(READ_AGAIN, whole)
+        .scanning(
+            FOUND_READING_AGAIN,
+            sees(
+                Verdict::StrongIndicator,
+                &[(FOUND_READING_AGAIN, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(Extractor::SzddContent, READ_AGAIN, &[FOUND_READING_AGAIN])
+}
+
+#[test]
+fn what_debar_finds_reading_a_file_again_is_proved_in_the_file_itself() {
+    let scratch = Scratch::new("read-again");
+    let request = scratch.request(
+        READ_AGAIN,
+        &[READ_AGAIN, READ_AGAIN, FOUND_READING_AGAIN],
+        "Html.Big",
+    );
+    let reference = the_file_read_again_and_what_it_holds(sees(
+        Verdict::NothingFound,
+        &[(READ_AGAIN, None, &[])],
+    ));
+
+    assert_eq!(
+        proof_of(&scratch, &request, &reference),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(FOUND_READING_AGAIN),
+            scanned_in: content_of(FOUND_READING_AGAIN),
+            links: vec![link(
+                Extractor::SzddContent,
+                &[READ_AGAIN, READ_AGAIN, FOUND_READING_AGAIN]
+            )],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+#[test]
+fn what_the_reference_reaches_in_a_file_debar_reads_again_is_judged_where_the_reference_reaches_it()
+{
+    for (chain, object, on_the_file, on_its_content) in [
+        (vec![READ_AGAIN], READ_AGAIN, ["Html.Big"], ["Html.Small"]),
+        (
+            vec![READ_AGAIN, FOUND_READING_AGAIN],
+            FOUND_READING_AGAIN,
+            ["Html.Small"],
+            ["Html.Big"],
+        ),
+    ] {
+        let scratch = Scratch::new("read-again-and-reached");
+        let reference = the_file_read_again_and_what_it_holds(sees(
+            Verdict::StrongIndicator,
+            &[
+                (READ_AGAIN, None, &on_the_file),
+                (FOUND_READING_AGAIN, Some(0), &on_its_content),
+            ],
+        ));
+
+        assert_eq!(
+            proof_of(
+                &scratch,
+                &scratch.request(READ_AGAIN, &chain, "Html.Big"),
+                &reference
+            ),
+            Proof::Confirmed(Confirmation::InWholeInput {
+                object: content_of(object)
+            })
+        );
+        assert!(matches!(
+            proof_of(
+                &scratch,
+                &scratch.request(READ_AGAIN, &chain, "Html.Invented"),
+                &reference
+            ),
+            Proof::NotConfirmed(Unconfirmed::NotReportedInWholeInput { .. })
+        ));
+    }
+}
+
+#[test]
+fn a_file_read_again_somewhere_else_in_itself_is_never_the_file_it_lies_in() {
+    let scratch = Scratch::new("read-again-below-another");
+    let request = scratch.request(
+        READ_AGAIN,
+        &[FOUND_READING_AGAIN, READ_AGAIN, FOUND_READING_AGAIN],
+        "Html.Big",
+    );
+    let reference = the_file_read_again_and_what_it_holds(sees(
+        Verdict::NothingFound,
+        &[(READ_AGAIN, None, &[])],
+    ));
+
+    assert!(matches!(
+        proof_of(&scratch, &request, &reference),
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
+    ));
+}
+
+const READ_AGAIN_BY_BOTH: &[u8] = b"a file the reference reads again as another type, below itself";
+const HELD_BY_IT: &[u8] = b"what the file holds";
+
+#[test]
+fn a_detection_the_reference_does_not_make_reading_the_file_again_is_refused() {
+    let scratch = Scratch::new("nested-refused");
+    let reference = ReferenceStandIn::default().scanning(
+        READ_AGAIN_BY_BOTH,
+        sees(
+            Verdict::StrongIndicator,
+            &[
+                (READ_AGAIN_BY_BOTH, None, &["Html.Big"]),
+                (READ_AGAIN_BY_BOTH, Some(0), &["Html.Small"]),
+            ],
+        ),
+    );
+    let proof = proof_of(
+        &scratch,
+        &scratch.request(READ_AGAIN_BY_BOTH, &[READ_AGAIN_BY_BOTH], "Html.Big"),
+        &reference,
+    );
+    assert!(matches!(proof, Proof::NotConfirmed(_)), "{proof:?}");
+}
+
+#[test]
+fn a_detection_the_reference_does_not_make_in_the_file_read_again_is_refused() {
+    let scratch = Scratch::new("nested-held");
+    let reference = ReferenceStandIn::default().scanning(
+        READ_AGAIN_BY_BOTH,
+        sees(
+            Verdict::StrongIndicator,
+            &[
+                (READ_AGAIN_BY_BOTH, None, &[]),
+                (READ_AGAIN_BY_BOTH, Some(0), &[]),
+                (HELD_BY_IT, Some(1), &["Html.Small"]),
+                (HELD_BY_IT, Some(0), &["Html.Big"]),
+            ],
+        ),
+    );
+    let proof = proof_of(
+        &scratch,
+        &scratch.request(
+            READ_AGAIN_BY_BOTH,
+            &[READ_AGAIN_BY_BOTH, HELD_BY_IT],
+            "Html.Big",
+        ),
+        &reference,
+    );
+    assert!(matches!(proof, Proof::NotConfirmed(_)), "{proof:?}");
+}
+
+#[test]
+fn a_detection_the_reference_makes_only_reading_the_file_again_is_proved() {
+    let scratch = Scratch::new("nested-proved");
+    let reference = ReferenceStandIn::default().scanning(
+        READ_AGAIN_BY_BOTH,
+        sees(
+            Verdict::StrongIndicator,
+            &[
+                (READ_AGAIN_BY_BOTH, None, &[]),
+                (READ_AGAIN_BY_BOTH, Some(0), &["Html.Big"]),
+            ],
+        ),
+    );
+    let proof = proof_of(
+        &scratch,
+        &scratch.request(READ_AGAIN_BY_BOTH, &[READ_AGAIN_BY_BOTH], "Html.Big"),
+        &reference,
+    );
+    assert!(matches!(proof, Proof::Confirmed(_)), "{proof:?}");
+}
+
+#[test]
+fn a_detection_the_reference_makes_only_in_the_file_read_again_is_proved() {
+    let scratch = Scratch::new("nested-held-proved");
+    let reference = ReferenceStandIn::default().scanning(
+        READ_AGAIN_BY_BOTH,
+        sees(
+            Verdict::StrongIndicator,
+            &[
+                (READ_AGAIN_BY_BOTH, None, &[]),
+                (READ_AGAIN_BY_BOTH, Some(0), &[]),
+                (HELD_BY_IT, Some(1), &["Html.Big"]),
+            ],
+        ),
+    );
+    let proof = proof_of(
+        &scratch,
+        &scratch.request(
+            READ_AGAIN_BY_BOTH,
+            &[READ_AGAIN_BY_BOTH, HELD_BY_IT],
+            "Html.Big",
+        ),
+        &reference,
+    );
+    assert!(matches!(proof, Proof::Confirmed(_)), "{proof:?}");
+}
+
+#[test]
+fn a_detection_a_scan_alone_does_not_make_reading_the_object_again_is_refused() {
+    let scratch = Scratch::new("nested-alone");
+    let path = [READ_AGAIN_BY_BOTH, READ_AGAIN_BY_BOTH];
+    for (on_the_object, reading_it_again, is_proved) in [
+        ("Html.Big", "Html.Small", false),
+        ("Html.Small", "Html.Big", true),
+    ] {
+        let reference = ReferenceStandIn::default()
+            .scanning(
+                READ_AGAIN,
+                sees(Verdict::NothingFound, &[(READ_AGAIN, None, &[])]),
+            )
+            .scanning(
+                READ_AGAIN_BY_BOTH,
+                sees(
+                    Verdict::StrongIndicator,
+                    &[
+                        (READ_AGAIN_BY_BOTH, None, &[on_the_object]),
+                        (READ_AGAIN_BY_BOTH, Some(0), &[reading_it_again]),
+                    ],
+                ),
+            )
+            .extracting_with(Extractor::SzddContent, READ_AGAIN, &[READ_AGAIN_BY_BOTH]);
+        let proof = proof_of(
+            &scratch,
+            &scratch.request(READ_AGAIN, &path, "Html.Big"),
+            &reference,
+        );
+        assert_eq!(matches!(proof, Proof::Confirmed(_)), is_proved, "{proof:?}");
     }
 }
 

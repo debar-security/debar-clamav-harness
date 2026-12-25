@@ -1988,9 +1988,11 @@ const TNEF_TYPE: &str = "CL_TYPE_TNEF";
 const HELP_FILE_TYPE: &str = "CL_TYPE_MSCHM";
 const SZDD_TYPE: &str = "CL_TYPE_MSSZDD";
 const ONENOTE_TYPE: &str = "CL_TYPE_ONENOTE";
+const BINHEX_TYPE: &str = "CL_TYPE_BINHEX";
+const SYMBIAN_TYPE: &str = "CL_TYPE_SIS";
 const BZIP2_TYPE: &str = "CL_TYPE_BZ";
 const XZ_TYPE: &str = "CL_TYPE_XZ";
-const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor, &str); 6] = [
+const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor, &str); 8] = [
     (
         TNEF_TYPE,
         "tnef-content",
@@ -2026,6 +2028,28 @@ const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor, &str); 6] = [
         "compressed-streams",
         Extractor::CompressedStreams,
         include_str!("../../debar-additions-compressed-streams.jsonl"),
+    ),
+    (
+        BINHEX_TYPE,
+        "binhex-content",
+        Extractor::BinHexContent,
+        include_str!("../../debar-additions-binhex.jsonl"),
+    ),
+    (
+        SYMBIAN_TYPE,
+        "symbian-content",
+        Extractor::SymbianContent,
+        include_str!("../../debar-additions-symbian.jsonl"),
+    ),
+];
+const ADDITIONS_OF_ONE_JOB: [(&str, &str); 2] = [
+    (
+        BINHEX_TYPE,
+        include_str!("../../debar-additions-binhex.jsonl"),
+    ),
+    (
+        SYMBIAN_TYPE,
+        include_str!("../../debar-additions-symbian.jsonl"),
     ),
 ];
 
@@ -2099,6 +2123,22 @@ fn a_detection_in_what_only_debar_reads_fails_while_the_extractor_of_its_kind_di
 }
 
 #[test]
+fn an_object_of_a_kind_one_job_admits_fails_every_other_job() {
+    for (container_type, _) in ADDITIONS_OF_ONE_JOB {
+        let invented = only_in_debar_at(&[7], "CL_TYPE_BINARY_DATA", container_type);
+
+        assert_eq!(
+            judged(
+                &[include_str!("../../debar-additions.jsonl")],
+                &[(&[7], Extractor::Zip)],
+                vec![invented.clone()],
+            ),
+            [failing(invented, AdditionFailure::NotListed)]
+        );
+    }
+}
+
+#[test]
 fn what_only_debar_reads_of_a_file_is_admitted_in_no_container_of_another_type() {
     for (container_type, cause, extractor, _) in CONTENT_ONLY_DEBAR_READS {
         let elsewhere = an_archive_only_debar_reads_and_its_member("CL_TYPE_MSCAB");
@@ -2110,6 +2150,42 @@ fn what_only_debar_reads_of_a_file_is_admitted_in_no_container_of_another_type()
         );
 
         assert_eq!(failures.len(), 4, "{cause}");
+    }
+}
+
+#[test]
+fn what_a_file_read_again_holds_passes_below_each_reading_of_it() {
+    for (container_type, cause, extractor, _) in CONTENT_ONLY_DEBAR_READS {
+        let differences = || {
+            vec![
+                only_in_debar_at(&[1], container_type, container_type),
+                only_in_debar_at(&[1, 7], "CL_TYPE_ZIP", container_type),
+                only_in_debar_at(&[1, 7, 7], "CL_TYPE_ZIP", "CL_TYPE_ZIP"),
+                only_in_debar_at(&[1, 7, 7, 8], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+                detected_at(&[1, 7, 7, 8]),
+            ]
+        };
+        let rules: &[&str] = &[&admission_of(container_type, cause)];
+
+        assert_eq!(
+            judged(
+                rules,
+                &[(&[1, 7], extractor), (&[1, 7, 7, 8], Extractor::Zip)],
+                differences(),
+            ),
+            [],
+            "{cause}"
+        );
+        assert_eq!(
+            judged(
+                rules,
+                &[(&[1, 7], Extractor::Zip), (&[1, 7, 7, 8], Extractor::Zip)],
+                differences(),
+            )
+            .len(),
+            1,
+            "{cause}"
+        );
     }
 }
 

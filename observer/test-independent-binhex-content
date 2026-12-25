@@ -1,0 +1,155 @@
+#!/usr/bin/python3 -I
+import pathlib
+import resource
+import subprocess
+import sys
+import tempfile
+import unittest
+
+EXTRACTOR, FIXTURES = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, FIXTURES)
+from binhex_files import NOTICE, binhex_file, forks, header, stream, text_of
+
+LARGEST_FILE = 1 << 16
+OPENED = 0
+NOT_A_BINHEX_FILE = 3
+STOPPED_BY_A_LIMIT = 4
+DATA, RESOURCES = text_of(900, "the data"), text_of(500, "the resources")
+OTHER = text_of(700, "another file")
+
+
+class Extraction:
+    def __init__(self, file, largest=LARGEST_FILE, most_memory=resource.RLIM_INFINITY):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "file")
+            source.write_bytes(file)
+            found = pathlib.Path(scratch, "found")
+            found.mkdir()
+            run = subprocess.run(
+                [sys.executable, "-I", EXTRACTOR, source, found, str(largest)],
+                preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (most_memory, most_memory)),
+                stderr=subprocess.PIPE,
+                timeout=60,
+            )
+            self.status = run.returncode
+            self.errors = run.stderr.decode()
+            self.credited = [
+                content.read_bytes() for content in sorted(found.iterdir(), key=lambda part: int(part.name))
+            ]
+            failed = pathlib.Path(scratch, "found.failed")
+            self.not_sure_of = [line.split("\t")[1] for line in failed.read_text().splitlines()] if failed.exists() else []
+
+
+class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
+    def assert_credited(self, file, parts, not_sure_of=()):
+        extraction = Extraction(file)
+        self.assertEqual(extraction.status, OPENED, extraction.errors)
+        self.assertEqual(extraction.credited, list(parts))
+        self.assertEqual(extraction.not_sure_of, list(not_sure_of))
+
+    def assert_not_opened(self, file):
+        extraction = Extraction(file)
+        self.assertEqual(extraction.status, NOT_A_BINHEX_FILE, extraction.errors)
+        self.assertEqual(extraction.credited, [])
+
+    def test_both_forks_are_credited_however_the_lines_end(self):
+        for line_end in (b"\n", b"\r", b"\r\n", b" \n\t"):
+            with self.subTest(line_end=line_end):
+                file = binhex_file(stream(forks(DATA, RESOURCES), line_end), line_end=line_end)
+                self.assert_credited(file, [DATA, RESOURCES])
+
+    def test_a_fork_of_no_bytes_is_no_part(self):
+        self.assert_credited(binhex_file(stream(forks(b"", RESOURCES))), [RESOURCES])
+        self.assert_credited(binhex_file(stream(forks(DATA))), [DATA])
+
+    def test_a_repeated_byte_is_written_out_and_the_mark_itself_is_kept(self):
+        for data in (b"a" * 1000 + b"b", b"\x90", b"\x90" * 700, bytes(300) + b"\x90a\x90\x90", b"\x90\x00\x90\x01"):
+            for shortened in (True, False):
+                with self.subTest(data=data[:8], shortened=shortened):
+                    self.assert_credited(binhex_file(stream(forks(data), shortened=shortened)), [data])
+
+    def test_content_of_every_length_is_whole(self):
+        for length in range(1, 12):
+            with self.subTest(length=length):
+                self.assert_credited(binhex_file(stream(forks(DATA[:length]))), [DATA[:length]])
+
+    def test_each_stream_of_a_file_is_credited(self):
+        first, second = stream(forks(DATA)), stream(forks(OTHER, RESOURCES))
+        for file in (
+            binhex_file(first, second),
+            NOTICE + b"\n" + first + second,
+            binhex_file(first) + binhex_file(second),
+            binhex_file(first) + bytes(20) + second,
+        ):
+            with self.subTest(length=len(file)):
+                self.assert_credited(file, [DATA, OTHER, RESOURCES])
+
+    def test_a_stream_right_behind_the_notice_may_have_lost_its_first_colon(self):
+        self.assert_credited(binhex_file(b"." + stream(forks(DATA))[1:]), [DATA])
+
+    def test_text_beside_the_streams_is_credited_as_it_stands(self):
+        self.assert_credited(
+            binhex_file(b"A line: of text.", stream(forks(DATA)), b"~ another ~"),
+            [b"\n\nA line: of text.\n\n", DATA, b"\n\n~ another ~\n"],
+            ["other-text"],
+        )
+
+    def test_bytes_behind_the_forks_are_credited_unless_they_are_zeros(self):
+        self.assert_credited(
+            binhex_file(stream(forks(DATA, RESOURCES, behind=OTHER))),
+            [DATA, RESOURCES, OTHER],
+            ["bytes-behind-the-forks"],
+        )
+        self.assert_credited(binhex_file(stream(forks(DATA, RESOURCES, behind=bytes(5)))), [DATA, RESOURCES])
+
+    def test_a_fork_that_fails_its_check_is_credited_and_named(self):
+        self.assert_credited(binhex_file(stream(forks(DATA, RESOURCES, data_damage=1))), [DATA, RESOURCES], ["fails-its-check"])
+
+    def test_a_stream_whose_header_fails_its_check_is_credited_whole_as_decoded(self):
+        content = forks(DATA, RESOURCES, header_damage=1)
+        self.assert_credited(binhex_file(stream(content)), [content], ["damaged-header"])
+
+    def test_a_stream_that_ends_early_is_credited_up_to_there(self):
+        text = stream(forks(DATA, RESOURCES))
+        for cut in (text[:804], text[:804] + b"~"):
+            with self.subTest(cut=cut[-1:]):
+                extraction = Extraction(NOTICE + b"\n" + cut)
+                self.assertEqual(extraction.status, OPENED, extraction.errors)
+                self.assertTrue(DATA.startswith(extraction.credited[0]))
+                self.assertGreater(len(extraction.credited[0]), 500)
+                self.assertIn("cut-short", extraction.not_sure_of)
+
+    def test_a_word_between_colons_is_no_stream(self):
+        self.assert_credited(NOTICE + b"\n:abc:\n", [b"\n:abc:\n"], ["other-text"])
+
+    def test_a_file_that_does_not_start_with_the_notice_is_not_opened(self):
+        whole = binhex_file(stream(forks(DATA)))
+        for file in (b"", whole[1:], b"\n" + whole, NOTICE[:-1], NOTICE.lower() + whole):
+            with self.subTest(file=file[:12]):
+                self.assert_not_opened(file)
+
+    def test_a_file_that_is_or_decodes_to_more_than_the_bound_stops_the_extractor(self):
+        long_run = bytes(LARGEST_FILE)
+        for file in (
+            binhex_file(stream(forks(DATA))) + bytes(LARGEST_FILE),
+            binhex_file(stream(header(len(long_run), 0) + long_run)),
+            binhex_file(*[stream(forks(bytes(LARGEST_FILE - 100)))] * 3),
+        ):
+            with self.subTest(length=len(file)):
+                extraction = Extraction(file)
+                self.assertEqual(extraction.status, STOPPED_BY_A_LIMIT)
+
+    def test_many_colons_are_read_in_time(self):
+        self.assertEqual(Extraction(NOTICE + b":" * (LARGEST_FILE - 100)).status, OPENED)
+
+
+    def test_blanks_and_notices_between_streams_take_no_memory_of_their_own(self):
+        longest = 1 << 24
+        for between in (bytes(longest - 100), (NOTICE + b" ") * ((longest - 100) // (len(NOTICE) + 1))):
+            with self.subTest(between=between[:4]):
+                extraction = Extraction(NOTICE + b"\n" + between, longest, most_memory=8 * longest)
+                self.assertEqual((extraction.status, extraction.credited), (OPENED, []), extraction.errors)
+
+
+unittest.main(argv=sys.argv[:1])
