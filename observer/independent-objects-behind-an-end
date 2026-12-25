@@ -7,7 +7,7 @@ import sys
 import zipfile
 import zlib
 
-NOTHING_BEHIND_A_KNOWN_FORMAT = 3
+NOTHING_BEHIND_A_PROVED_END = 3
 STOPPED_BY_A_LIMIT = 4
 ZEROS = b"\0"
 BLANKS = b"\0\t\n\f\r "
@@ -198,22 +198,20 @@ def main():
         content = file.read(largest + 1)
     ends_of = next((ends for mark, ends in ENDS_OF_WHAT_STARTS_WITH.items() if content.startswith(mark)), None)
     if ends_of is None:
-        return NOTHING_BEHIND_A_KNOWN_FORMAT
+        return NOTHING_BEHIND_A_PROVED_END
     if len(content) > largest:
         return STOPPED_BY_A_LIMIT
-    not_sure = ""
     try:
         objects = objects_behind(content, ends_of(content, source, directory))
-        if not objects:
-            return NOTHING_BEHIND_A_KNOWN_FORMAT
     except (NotSureOfTheEnd, struct.error, IndexError, zlib.error):
-        objects, not_sure = [], "0\tno-proved-end\n"
+        objects = []
+    if not objects:
+        return NOTHING_BEHIND_A_PROVED_END
     for number, behind in enumerate(objects, 1):
         with open(f"{directory}/{number}", "xb") as file:
             file.write(behind)
-    with open(directory + ".failed", "x", encoding="ascii") as failed:
-        failed.write(not_sure)
-    return 0
+    with open(directory + ".failed", "x"):
+        return 0
 
 
 try:
