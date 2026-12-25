@@ -1,8 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::num::NonZeroUsize;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
@@ -12,9 +12,15 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::inputs::Inputs;
+use crate::answers::{
+    About, Answer, AnswerBook, AnswersByQuestion, AnswersError, Asking, is_whole,
+    times_of_scans_run_one_after_another,
+};
+use crate::inputs::{Inputs, InputsError};
 use crate::matching::Matching;
+use crate::moment::Moment;
 use crate::no_follow;
+use crate::question::{ContainerRun, Databases, Handed, Question, Unseen, content_of_file};
 use crate::scan_options::{ScanOptions, SizeLimitsInForce};
 use crate::side_by_side::side_by_side;
 
@@ -24,7 +30,9 @@ const DATABASE_MOUNT: &str = "/var/lib/clamav";
 const INPUT_MOUNT: &str = "/input";
 const REPORT_MOUNT: &str = "/reports";
 const INPUTS_PER_CONTAINER: usize = 2000;
+const SCANS_BEFORE_AN_ANSWER_IS_KEPT: usize = 2;
 const FIRST_MATCH_OPTION: &str = "--first-match";
+const CLEAN_CACHE_OFF: &str = "--disable-cache";
 const DOCKER_COULD_NOT_RUN_THE_CONTAINER: [i32; 3] = [125, 126, 127];
 pub const CONTAINER_LABEL: &str = "debar-clamav-harness";
 const OBSERVER_TEMPORARY_SPACE: &str = "/tmp:size=4g";
@@ -52,6 +60,19 @@ pub struct Observer {
     time_limit_per_input: Option<Duration>,
     run_labels: Vec<String>,
     containers_at_once: NonZeroUsize,
+    answers: AnswerBook,
+}
+
+#[derive(Debug)]
+pub struct Observed {
+    pub report: PathBuf,
+    pub asked_at: Moment,
+}
+
+#[derive(Clone, Copy)]
+pub struct WayToMatch<'reports> {
+    pub matching: Matching,
+    pub reports: &'reports Path,
 }
 
 pub enum RunUntilStalled {
@@ -78,6 +99,12 @@ pub enum ObserverError {
     NotStopped {
         container: String,
     },
+    Unreadable(InputsError),
+    Report {
+        path: PathBuf,
+        error: io::Error,
+    },
+    Answers(AnswersError),
 }
 
 impl Observer {
@@ -88,7 +115,18 @@ impl Observer {
             time_limit_per_input: None,
             run_labels: Vec::new(),
             containers_at_once: NonZeroUsize::MIN,
+            answers: AnswerBook::new(None, Asking::default(), Moment::now(), None),
         }
+    }
+
+    #[must_use]
+    pub fn with_answers(mut self, answers: AnswerBook) -> Self {
+        self.answers = answers;
+        self
+    }
+
+    pub fn write_answers(&self) -> Result<(), ObserverError> {
+        self.answers.write().map_err(ObserverError::Answers)
     }
 
     #[must_use]
@@ -130,28 +168,37 @@ impl Observer {
         copied.and(removed).map(|_| ())
     }
 
-    pub fn observe(
+    pub fn observe_in_each_way(
         &self,
         inputs: &Inputs,
-        reports: &Path,
-        databases: &Path,
-        matching: Matching,
+        ways: &[WayToMatch<'_>],
+        databases: &Databases,
         scan_options: &ScanOptions,
-    ) -> Result<Vec<PathBuf>, ObserverError> {
-        self.observe_with(inputs, reports, databases, matching, scan_options.words())
+    ) -> Result<Vec<Vec<Observed>>, ObserverError> {
+        let observations: Vec<Observation<'_>> = ways
+            .iter()
+            .map(|way| Observation {
+                reports: way.reports,
+                databases,
+                matching: way.matching,
+                scan_words: scan_options.words(),
+                trust_probe: None,
+            })
+            .collect();
+        self.observe_every_input(inputs, &observations)
     }
 
     pub fn observe_with(
         &self,
         inputs: &Inputs,
         reports: &Path,
-        databases: &Path,
+        databases: &Databases,
         matching: Matching,
         scan_words: &[String],
     ) -> Result<Vec<PathBuf>, ObserverError> {
-        self.observe_every_input(
+        self.reports_of(
             inputs,
-            &Observation {
+            Observation {
                 reports,
                 databases,
                 matching,
@@ -165,13 +212,13 @@ impl Observer {
         &self,
         inputs: &Inputs,
         reports: &Path,
-        databases: &Path,
+        databases: &Databases,
         scan_words: &[String],
         trust_probe: &Path,
     ) -> Result<Vec<PathBuf>, ObserverError> {
-        self.observe_every_input(
+        self.reports_of(
             inputs,
-            &Observation {
+            Observation {
                 reports,
                 databases,
                 matching: Matching::EveryMatch,
@@ -181,77 +228,306 @@ impl Observer {
         )
     }
 
+    fn reports_of(
+        &self,
+        inputs: &Inputs,
+        observation: Observation<'_>,
+    ) -> Result<Vec<PathBuf>, ObserverError> {
+        Ok(self
+            .observe_every_input(inputs, &[observation])?
+            .into_iter()
+            .flatten()
+            .map(|observed| observed.report)
+            .collect())
+    }
+
     pub fn context_bound_signatures(
         &self,
-        databases: &Path,
+        databases: &Databases,
     ) -> Result<BTreeSet<String>, ObserverError> {
-        let mut arguments = vec!["run".to_owned(), "--rm".to_owned()];
-        arguments.extend(labels(&self.run_labels));
-        arguments.extend(
-            [
-                "--network",
-                "none",
-                "--volume",
-                &format!("{}:{DATABASE_MOUNT}:ro", databases.display()),
-                "--entrypoint",
-                CONTEXT_BOUND_SIGNATURES_IN_IMAGE,
-                &self.image,
-            ]
-            .map(str::to_owned),
-        );
+        let question = question_of_the_context_bound_signatures(&self.image, databases);
+        let kept = self.kept_answers(&question, |about| *about == About::Databases)?;
+        let listed = match kept.get(&About::Databases) {
+            Some(answer) if self.answers.asking() == Asking::WhatIsNotKept => answer.clone(),
+            kept => {
+                let listed = Answer {
+                    asked_at: self.answers.asked_at(),
+                    text: self.list_context_bound_signatures(&question)?,
+                };
+                refuse_another_answer(&About::Databases, kept, &listed.text)?;
+                listed
+            }
+        };
+        let signatures = listed
+            .text
+            .lines()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect();
+        self.answers
+            .use_answers(&question, [(About::Databases, listed)].into())
+            .map_err(ObserverError::Answers)?;
+        Ok(signatures)
+    }
+
+    fn list_context_bound_signatures(&self, question: &Question) -> Result<String, ObserverError> {
+        let arguments = question.container_arguments(&ContainerRun {
+            name: "",
+            labels: &every_label(&self.run_labels),
+            owner: "",
+            inputs: Path::new(""),
+            reports: Path::new(""),
+        });
         let borrowed: Vec<&str> = arguments.iter().map(String::as_str).collect();
         let listed = docker(
             "list the signatures that carry a container condition",
             &borrowed,
         )?;
-        Ok(String::from_utf8_lossy(&listed.stdout)
-            .lines()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .collect())
+        Ok(String::from_utf8_lossy(&listed.stdout).into_owned())
+    }
+
+    fn kept_answers(
+        &self,
+        question: &Question,
+        wanted: impl Fn(&About) -> bool,
+    ) -> Result<AnswersByQuestion, ObserverError> {
+        if self.answers.takes_part_in(question) {
+            self.answers
+                .kept(question, wanted)
+                .map_err(ObserverError::Answers)
+        } else {
+            Ok(AnswersByQuestion::new())
+        }
     }
 
     fn observe_every_input(
         &self,
         inputs: &Inputs,
-        scan: &Observation<'_>,
-    ) -> Result<Vec<PathBuf>, ObserverError> {
-        let every_input: Vec<usize> = (0..inputs.relative_paths().len()).collect();
-        let batches: Vec<&[usize]> = every_input.chunks(INPUTS_PER_CONTAINER).collect();
-        side_by_side(self.containers_at_once, &batches, |_, batch| {
-            match self.observe_batch(inputs, scan, batch)? {
-                BatchOutcome::EveryInputObserved => Ok(()),
-                BatchOutcome::SomeInputsNotObserved(output) => Err(ObserverError::DockerFailed {
+        observations: &[Observation<'_>],
+    ) -> Result<Vec<Vec<Observed>>, ObserverError> {
+        let questions = observations
+            .iter()
+            .map(|observation| question_of(&self.image, observation))
+            .collect::<Result<Vec<_>, _>>()?;
+        let about = if questions
+            .iter()
+            .any(|question| self.answers.takes_part_in(question))
+        {
+            each_input(inputs)?
+        } else {
+            Vec::new()
+        };
+        let wanted: BTreeSet<&About> = about.iter().collect();
+        let kept = questions
+            .iter()
+            .map(|question| self.kept_answers(question, |about| wanted.contains(about)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let (answered, to_ask): (Vec<usize>, Vec<usize>) = (0..inputs.relative_paths().len())
+            .partition(|index| {
+                self.answers.asking() == Asking::WhatIsNotKept
+                    && about
+                        .get(*index)
+                        .is_some_and(|about| answered_at_one_moment(&kept, about))
+            });
+        observations
+            .iter()
+            .zip(&questions)
+            .zip(&kept)
+            .map(|((observation, question), kept)| {
+                let observing = Observing {
+                    inputs,
+                    about: &about,
+                    reports: observation.reports,
+                    question,
+                    kept,
+                };
+                self.answer(&observing, &answered, &to_ask)
+            })
+            .collect()
+    }
+
+    fn answer(
+        &self,
+        observing: &Observing<'_>,
+        answered: &[usize],
+        to_ask: &[usize],
+    ) -> Result<Vec<Observed>, ObserverError> {
+        let mut observed = BTreeMap::new();
+        let mut used = AnswersByQuestion::new();
+        for index in answered {
+            let Some((about, answer)) = observing
+                .about
+                .get(*index)
+                .and_then(|about| observing.kept.get_key_value(about))
+            else {
+                continue;
+            };
+            let report = report_path(observing.reports, *index);
+            no_follow::create(&report)
+                .and_then(|mut file| file.write_all(answer.text.as_bytes()))
+                .map_err(|error| ObserverError::Report {
+                    path: report.clone(),
+                    error,
+                })?;
+            observed.insert(*index, answer.asked_at);
+            used.insert(about.clone(), answer.clone());
+        }
+        let scans_an_input = if self.answers.writes(observing.question) {
+            SCANS_BEFORE_AN_ANSWER_IS_KEPT
+        } else {
+            1
+        };
+        let batches: Vec<&[usize]> = to_ask
+            .chunks(INPUTS_PER_CONTAINER.div_euclid(scans_an_input))
+            .collect();
+        for whole in side_by_side(self.containers_at_once, &batches, |_, batch| {
+            self.ask(observing, batch, scans_an_input)
+        })? {
+            used.extend(whole);
+        }
+        observed.extend(to_ask.iter().map(|index| (*index, self.answers.asked_at())));
+        self.answers
+            .use_answers(observing.question, used)
+            .map_err(ObserverError::Answers)?;
+        Ok(observed
+            .into_iter()
+            .map(|(index, asked_at)| Observed {
+                report: report_path(observing.reports, index),
+                asked_at,
+            })
+            .collect())
+    }
+
+    fn ask(
+        &self,
+        observing: &Observing<'_>,
+        batch: &[usize],
+        scans_an_input: usize,
+    ) -> Result<AnswersByQuestion, ObserverError> {
+        let scans: Vec<Scan> = (0..scans_an_input)
+            .flat_map(|round| {
+                let in_turn = batch.iter().map(move |input| Scan {
+                    input: *input,
+                    round,
+                });
+                let turns: Vec<Scan> = if round == 0 {
+                    in_turn.collect()
+                } else {
+                    in_turn.rev().collect()
+                };
+                turns
+            })
+            .collect();
+        let started = SystemTime::now();
+        match self.observe_batch(
+            observing.inputs,
+            observing.question,
+            observing.reports,
+            &scans,
+        )? {
+            BatchOutcome::EveryInputObserved => {}
+            BatchOutcome::SomeInputsNotObserved(output) => {
+                return Err(ObserverError::DockerFailed {
                     step: RUN_STEP,
                     output,
-                }),
+                });
             }
-        })?;
-        Ok(every_input
+        }
+        if observing.about.is_empty() {
+            return Ok(AnswersByQuestion::new());
+        }
+        self.whole_answers(observing, started, &scans)
+    }
+
+    fn whole_answers(
+        &self,
+        observing: &Observing<'_>,
+        started: SystemTime,
+        scans: &[Scan],
+    ) -> Result<AnswersByQuestion, ObserverError> {
+        let ended: Vec<Option<SystemTime>> = scans
             .iter()
-            .map(|index| report_path(scan.reports, *index))
-            .collect())
+            .map(|scan| {
+                fs::symlink_metadata(scan.report(observing.reports))
+                    .and_then(|report| report.modified())
+                    .ok()
+            })
+            .collect();
+        let times = times_of_scans_run_one_after_another(started, &ended);
+        let mut answers: BTreeMap<usize, Vec<(String, Option<Duration>)>> = BTreeMap::new();
+        for (scan, time) in scans.iter().zip(times) {
+            let path = scan.report(observing.reports);
+            let read = read_report_text(&path).and_then(|text| {
+                if scan.round > 0 {
+                    fs::remove_file(&path)?;
+                }
+                Ok(text)
+            });
+            let text = read.map_err(|error| ObserverError::Report { path, error })?;
+            answers.entry(scan.input).or_default().push((text, time));
+        }
+        let mut whole = AnswersByQuestion::new();
+        for (input, answers) in answers {
+            let Some(about) = observing.about.get(input) else {
+                continue;
+            };
+            for (answer, _) in &answers {
+                refuse_another_answer(about, observing.kept.get(about), answer)?;
+            }
+            if !self.answers.writes(observing.question) {
+                continue;
+            }
+            if !is_whole(&answers) {
+                eprintln!(
+                    "harness: the reference's answer on {about} is not kept: its scans differed or none was shown to end well within its time limits"
+                );
+                continue;
+            }
+            whole.extend(answers.into_iter().next().map(|(text, _)| {
+                (
+                    about.clone(),
+                    Answer {
+                        asked_at: self.answers.asked_at(),
+                        text,
+                    },
+                )
+            }));
+        }
+        Ok(whole)
     }
 
     pub fn observe_each(
         &self,
         inputs: &Inputs,
         reports: &Path,
-        databases: &Path,
+        databases: &Databases,
         matching: Matching,
         scan_options: &ScanOptions,
     ) -> Result<Vec<Option<PathBuf>>, ObserverError> {
-        let scan = Observation {
-            reports,
-            databases,
-            matching,
-            scan_words: scan_options.words(),
-            trust_probe: None,
-        };
+        let question = question_of(
+            &self.image,
+            &Observation {
+                reports,
+                databases,
+                matching,
+                scan_words: scan_options.words(),
+                trust_probe: None,
+            },
+        )?;
         let observed = observe_until_settled(
             inputs.relative_paths().len(),
-            |batch| self.observe_batch(inputs, &scan, batch).map(|_| ()),
+            |batch| {
+                let scans: Vec<Scan> = batch
+                    .iter()
+                    .map(|input| Scan {
+                        input: *input,
+                        round: 0,
+                    })
+                    .collect();
+                self.observe_batch(inputs, &question, reports, &scans)
+                    .map(|_| ())
+            },
             |index| report_path(reports, index).is_file(),
         )?;
         if !observed.iter().any(|observed| *observed) {
@@ -267,25 +543,20 @@ impl Observer {
     fn observe_batch(
         &self,
         inputs: &Inputs,
-        scan: &Observation<'_>,
-        batch: &[usize],
+        question: &Question,
+        reports: &Path,
+        batch: &[Scan],
     ) -> Result<BatchOutcome, ObserverError> {
-        let Observation {
-            reports,
-            databases,
-            matching,
-            scan_words,
-            trust_probe,
-        } = *scan;
         let owner = owner_of(reports)?;
+        let labels = every_label(&self.run_labels);
         let pairs: Vec<(String, String, PathBuf)> = batch
             .iter()
-            .filter_map(|index| {
-                let relative = inputs.relative_paths().get(*index)?;
+            .filter_map(|scan| {
+                let relative = inputs.relative_paths().get(scan.input)?;
                 Some((
-                    format!("{INPUT_MOUNT}/{}", relative.display()),
-                    format!("{REPORT_MOUNT}/{}", report_name(*index)),
-                    report_path(reports, *index),
+                    input_in_the_container(relative),
+                    format!("{REPORT_MOUNT}/{}", scan.report_name()),
+                    scan.report(reports),
                 ))
             })
             .collect();
@@ -296,27 +567,13 @@ impl Observer {
                 *FIRST_CONTAINER_NAMED_AT,
                 CONTAINERS_STARTED.fetch_add(1, Ordering::Relaxed),
             );
-            let mut arguments = observer_container_arguments(
-                &self.image,
-                &name,
-                &self.run_labels,
-                &owner,
-                inputs.root(),
+            let mut arguments = question.container_arguments(&ContainerRun {
+                name: &name,
+                labels: &labels,
+                owner: &owner,
+                inputs: inputs.root(),
                 reports,
-                databases,
-            );
-            if let Some(trust_probe) = trust_probe {
-                let image = arguments.pop().unwrap_or_default();
-                arguments.push("--volume".to_owned());
-                arguments.push(format!("{}:{TRUST_PROBE_MOUNT}:ro", trust_probe.display()));
-                arguments.push(image);
-                arguments.push(TRUST_PROBE_OPTION.to_owned());
-                arguments.push(TRUST_PROBE_MOUNT.to_owned());
-            }
-            if matching == Matching::FirstMatch {
-                arguments.push(FIRST_MATCH_OPTION.to_owned());
-            }
-            arguments.extend(scan_words.iter().cloned());
+            });
             for (input, report, _) in chunk {
                 arguments.push(input.clone());
                 arguments.push(report.clone());
@@ -613,54 +870,6 @@ pub fn observer_container_name(
 }
 
 #[must_use]
-pub fn observer_container_arguments(
-    image: &str,
-    name: &str,
-    run_labels: &[String],
-    owner: &str,
-    inputs: &Path,
-    reports: &Path,
-    databases: &Path,
-) -> Vec<String> {
-    let mut arguments = vec![
-        "run".to_owned(),
-        "--rm".to_owned(),
-        "--name".to_owned(),
-        name.to_owned(),
-    ];
-    arguments.extend(labels(run_labels));
-    arguments.extend([
-        "--network".to_owned(),
-        "none".to_owned(),
-        "--read-only".to_owned(),
-        "--tmpfs".to_owned(),
-        OBSERVER_TEMPORARY_SPACE.to_owned(),
-        "--cap-drop".to_owned(),
-        "ALL".to_owned(),
-        "--security-opt".to_owned(),
-        "no-new-privileges".to_owned(),
-        "--memory".to_owned(),
-        OBSERVER_MEMORY.to_owned(),
-        "--memory-swap".to_owned(),
-        OBSERVER_MEMORY.to_owned(),
-        "--pids-limit".to_owned(),
-        OBSERVER_PROCESSES.to_owned(),
-        "--user".to_owned(),
-        owner.to_owned(),
-        "--env".to_owned(),
-        OBSERVER_LOCALE.to_owned(),
-        "--volume".to_owned(),
-        format!("{}:{INPUT_MOUNT}:ro", inputs.display()),
-        "--volume".to_owned(),
-        format!("{}:{REPORT_MOUNT}", reports.display()),
-        "--volume".to_owned(),
-        format!("{}:{DATABASE_MOUNT}:ro", databases.display()),
-        image.to_owned(),
-    ]);
-    arguments
-}
-
-#[must_use]
 pub fn database_copy_arguments(image: &str, run_labels: &[String]) -> Vec<String> {
     let mut arguments = vec!["create".to_owned()];
     arguments.extend(labels(run_labels));
@@ -669,19 +878,182 @@ pub fn database_copy_arguments(image: &str, run_labels: &[String]) -> Vec<String
 }
 
 fn labels(run_labels: &[String]) -> Vec<String> {
-    std::iter::once(CONTAINER_LABEL)
-        .chain(run_labels.iter().map(String::as_str))
-        .flat_map(|label| ["--label".to_owned(), label.to_owned()])
+    every_label(run_labels)
+        .into_iter()
+        .flat_map(|label| ["--label".to_owned(), label])
+        .collect()
+}
+
+pub fn question_of(image: &str, observation: &Observation<'_>) -> Result<Question, ObserverError> {
+    let word = |word: &str| Handed::Word(word.to_owned());
+    let mut handed: Vec<Handed> = vec![
+        word("run"),
+        word("--rm"),
+        Handed::Unseen(Unseen::ContainerName),
+        Handed::Unseen(Unseen::Labels),
+    ];
+    handed.extend(
+        [
+            "--network",
+            "none",
+            "--read-only",
+            "--tmpfs",
+            OBSERVER_TEMPORARY_SPACE,
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--memory",
+            OBSERVER_MEMORY,
+            "--memory-swap",
+            OBSERVER_MEMORY,
+            "--pids-limit",
+            OBSERVER_PROCESSES,
+        ]
+        .map(word),
+    );
+    handed.extend([
+        Handed::Unseen(Unseen::ReportsOwner),
+        word("--env"),
+        word(OBSERVER_LOCALE),
+        Handed::EachInputAt(INPUT_MOUNT),
+        Handed::Unseen(Unseen::ReportsAt(REPORT_MOUNT)),
+        observation.databases.handed_at(DATABASE_MOUNT),
+    ]);
+    if let Some(trust_probe) = observation.trust_probe {
+        handed.push(Handed::Content {
+            path: trust_probe.to_owned(),
+            mounted_at: TRUST_PROBE_MOUNT,
+            content: content_of_file(trust_probe).map_err(|error| ObserverError::Report {
+                path: trust_probe.to_owned(),
+                error,
+            })?,
+        });
+    }
+    handed.push(Handed::Image(image.to_owned()));
+    if observation.trust_probe.is_some() {
+        handed.extend([TRUST_PROBE_OPTION, TRUST_PROBE_MOUNT].map(word));
+    }
+    if observation.matching == Matching::FirstMatch {
+        handed.push(word(FIRST_MATCH_OPTION));
+    }
+    handed.extend(observation.scan_words.iter().map(|given| word(given)));
+    if !observation
+        .scan_words
+        .iter()
+        .any(|given| given == CLEAN_CACHE_OFF)
+    {
+        handed.push(word(CLEAN_CACHE_OFF));
+    }
+    Ok(Question::new(handed))
+}
+
+fn question_of_the_context_bound_signatures(image: &str, databases: &Databases) -> Question {
+    let word = |word: &str| Handed::Word(word.to_owned());
+    Question::new(vec![
+        word("run"),
+        word("--rm"),
+        Handed::Unseen(Unseen::Labels),
+        word("--network"),
+        word("none"),
+        databases.handed_at(DATABASE_MOUNT),
+        word("--entrypoint"),
+        word(CONTEXT_BOUND_SIGNATURES_IN_IMAGE),
+        Handed::Image(image.to_owned()),
+    ])
+}
+
+fn each_input(inputs: &Inputs) -> Result<Vec<About>, ObserverError> {
+    inputs
+        .relative_paths()
+        .iter()
+        .map(|relative| {
+            let path = inputs.root().join(relative);
+            let content = content_of_file(&path).map_err(|error| {
+                ObserverError::Unreadable(InputsError::Unreadable { path, error })
+            })?;
+            Ok(About::Input {
+                name: input_in_the_container(relative),
+                content,
+            })
+        })
+        .collect()
+}
+
+fn input_in_the_container(relative: &Path) -> String {
+    format!("{INPUT_MOUNT}/{}", relative.display())
+}
+
+fn answered_at_one_moment(kept: &[AnswersByQuestion], about: &About) -> bool {
+    let moments: Option<BTreeSet<Moment>> = kept
+        .iter()
+        .map(|answers| answers.get(about).map(|answer| answer.asked_at))
+        .collect();
+    moments.is_some_and(|moments| moments.len() == 1)
+}
+
+fn refuse_another_answer(
+    about: &About,
+    kept: Option<&Answer>,
+    answer: &str,
+) -> Result<(), ObserverError> {
+    match kept {
+        Some(kept) if kept.text != answer => {
+            Err(ObserverError::Answers(AnswersError::AnsweredOtherwise {
+                about: about.clone(),
+                kept_at: kept.asked_at,
+            }))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn read_report_text(path: &Path) -> io::Result<String> {
+    let mut text = String::new();
+    no_follow::open(path)?.read_to_string(&mut text)?;
+    Ok(text)
+}
+
+fn every_label(run_labels: &[String]) -> Vec<String> {
+    std::iter::once(CONTAINER_LABEL.to_owned())
+        .chain(run_labels.iter().cloned())
         .collect()
 }
 
 #[derive(Clone, Copy)]
-struct Observation<'scan> {
+pub struct Observation<'scan> {
+    pub reports: &'scan Path,
+    pub databases: &'scan Databases,
+    pub matching: Matching,
+    pub scan_words: &'scan [String],
+    pub trust_probe: Option<&'scan Path>,
+}
+
+struct Observing<'scan> {
+    inputs: &'scan Inputs,
+    about: &'scan [About],
     reports: &'scan Path,
-    databases: &'scan Path,
-    matching: Matching,
-    scan_words: &'scan [String],
-    trust_probe: Option<&'scan Path>,
+    question: &'scan Question,
+    kept: &'scan AnswersByQuestion,
+}
+
+struct Scan {
+    input: usize,
+    round: usize,
+}
+
+impl Scan {
+    fn report_name(&self) -> String {
+        if self.round == 0 {
+            report_name(self.input)
+        } else {
+            format!("{}.{}.jsonl", self.input, self.round)
+        }
+    }
+
+    fn report(&self, reports: &Path) -> PathBuf {
+        reports.join(self.report_name())
+    }
 }
 
 enum BatchOutcome {
@@ -846,6 +1218,11 @@ impl fmt::Display for ObserverError {
                     path.display()
                 )
             }
+            Self::Unreadable(error) => error.fmt(formatter),
+            Self::Report { path, error } => {
+                write!(formatter, "cannot use {}: {error}", path.display())
+            }
+            Self::Answers(error) => error.fmt(formatter),
             Self::NothingObserved => {
                 formatter.write_str("the reference observer reported on none of the inputs")
             }
