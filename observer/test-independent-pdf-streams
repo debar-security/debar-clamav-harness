@@ -1,0 +1,118 @@
+#!/usr/bin/python3 -I
+import base64
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+
+EXTRACTOR = sys.argv[1]
+LARGEST = 1 << 20
+OPENED = 0
+NOT_A_PDF = 3
+STOPPED_BY_A_LIMIT = 4
+TEXT = b"what a stream of the document holds. " * 40
+FLATE = b"/Filter /FlateDecode"
+
+
+def stream(keys, data, length=None):
+    stated = len(data) if length is None else length
+    return b"<< " + keys + b" /Length %d >>\nstream\n" % stated + data + b"\nendstream"
+
+
+def document(*objects):
+    objects = (
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+        *objects,
+    )
+    written = b"%PDF-1.7\n"
+    offsets = []
+    for number, content in enumerate(objects, 1):
+        offsets.append(len(written))
+        written += b"%d 0 obj\n" % number + content + b"\nendobj\n"
+    table = len(written)
+    written += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    written += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    return written + b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, table)
+
+
+class Extraction:
+    def __init__(self, content):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "document")
+            source.write_bytes(content)
+            parts = pathlib.Path(scratch, "parts")
+            parts.mkdir()
+            run = subprocess.run(
+                [sys.executable, "-I", EXTRACTOR, source, parts, str(LARGEST)], stderr=subprocess.PIPE, timeout=60
+            )
+            self.status = run.returncode
+            self.errors = run.stderr.decode()
+            self.credited = {part.name: part.read_bytes() for part in parts.iterdir()}
+            failed = pathlib.Path(scratch, "parts.failed")
+            self.refused = failed.read_text().splitlines() if failed.exists() else []
+
+
+class PdfStreams(unittest.TestCase):
+    def assert_credited(self, content, credited, refused=()):
+        extraction = Extraction(content)
+        self.assertEqual(extraction.errors, "")
+        self.assertEqual(extraction.status, OPENED)
+        self.assertEqual(extraction.credited, credited)
+        self.assertEqual(extraction.refused, list(refused))
+
+    def test_each_stream_is_credited_as_its_decoded_data(self):
+        flated = zlib.compress(TEXT)
+        for keys, data in (
+            (b"", TEXT),
+            (FLATE, flated),
+            (b"/Filter [/ASCIIHexDecode /FlateDecode]", flated.hex().encode() + b">"),
+            (b"/Filter [/ASCII85Decode /FlateDecode]", base64.a85encode(flated) + b"~>"),
+            (b"/Subtype /application#2Foctet-stream " + FLATE, flated),
+            (b"/Desc (a stream of bytes)", TEXT),
+        ):
+            with self.subTest(keys=keys):
+                self.assert_credited(document(stream(keys, data), stream(b"", b"another")), {"1": TEXT, "2": b"another"})
+
+    def test_a_stream_holding_a_document_is_credited_to_the_length_it_gives(self):
+        held = document(stream(b"", TEXT))
+        self.assert_credited(document(stream(b"", held)), {"1": held})
+
+    def test_a_stream_qpdf_does_not_decode_whole_is_not_credited(self):
+        self.assert_credited(document(stream(b"/Filter /DCTDecode", TEXT)), {}, ["1\tundecoded-filter"])
+        self.assert_credited(
+            document(stream(b"/Filter [/FlateDecode /DCTDecode]", zlib.compress(TEXT))), {}, ["1\tundecoded-filter"]
+        )
+
+    def test_a_stream_whose_data_a_predictor_changes_is_not_credited(self):
+        rows = b"".join(b"\x00" + TEXT[at : at + 10] for at in range(0, len(TEXT), 10))
+        keys = FLATE + b" /DecodeParms << /Predictor 12 /Columns 10 >>"
+        self.assert_credited(document(stream(keys, zlib.compress(rows))), {}, ["1\tpredictor"])
+
+    def test_nothing_of_a_document_qpdf_warns_about_is_credited(self):
+        flated = zlib.compress(TEXT)
+        whole = document(stream(FLATE, flated))
+        for case, content in {
+            "a wrong length": document(stream(b"", TEXT, length=5)),
+            "data that does not decode": document(stream(FLATE, b"no zlib data")),
+            "no cross-reference table": whole[: whole.index(b"xref\n")],
+            "a header alone": b"%PDF-1.7\n",
+        }.items():
+            with self.subTest(case=case):
+                self.assert_credited(content, {}, ["0\tdamaged-structure"])
+
+    def test_a_file_that_is_not_a_pdf_is_not_opened(self):
+        for content in (b"", b"words", b"\n" + document()):
+            with self.subTest(length=len(content)):
+                extraction = Extraction(content)
+                self.assertEqual(extraction.status, NOT_A_PDF)
+                self.assertEqual(extraction.credited, {})
+
+    def test_a_document_larger_than_the_bound_stops_the_extractor(self):
+        self.assertEqual(Extraction(document(stream(b"", bytes(LARGEST)))).status, STOPPED_BY_A_LIMIT)
+
+
+unittest.main(argv=sys.argv[:1])

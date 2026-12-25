@@ -1,0 +1,421 @@
+#!/usr/bin/python3 -I
+import itertools
+import re
+import struct
+import sys
+import zlib
+
+NOT_A_SETUP = 3
+STOPPED_BY_A_LIMIT = 4
+MOST_PARTS = 100000
+MOST_WRITTEN_FOR_THE_LARGEST_FILE = 2
+PACKAGE, SETUP_STREAM, CABINET = b"InstallShield\x00", b"ISSetupStream\x00", b"ISc("
+HEADER_BYTES, NAME_BYTES, LONGEST_WIDE_NAME = 46, 260, 520
+FILE_IN_A_PACKAGE, FILE_IN_A_STREAM = struct.Struct("<260sIIQ36x"), struct.Struct("<IIHI10x")
+STORED, HIGHEST_WAY_OF_PACKING = 0, 7
+NAME_IS_MIXED_WITH, KEY_STARTS_AGAIN_AFTER = bytes([0xEC, 0xCA, 0x79, 0xF8]), 1024
+HALVES_SWAPPED = bytes((byte << 4 | byte >> 4) & 0xFF for byte in range(256))
+RECORD = re.compile(rb"([ -\xff]{1,259})\x00([ -\xff]{0,259})\x00([0-9., ]{0,259})\x00([0-9]{1,18})\x00")
+HEADER_NAME, CABINET_NAME = re.compile(rb"data1\.hdr", re.I), re.compile(rb"data([0-9]{1,5})\.cab", re.I)
+CABINET_START, TABLES = struct.Struct("<4s4I"), struct.Struct("<12xI4xII12xII")
+OLDER_VOLUME, NEWER_VOLUME = struct.Struct("<10I"), struct.Struct("<QII6Q")
+OLDER_FILE, NEWER_FILE = struct.Struct("<8xHII20xI16x"), struct.Struct("<HQQQ59xH")
+FIRST_VERSION_WITH_NEWER_FILES, NO_PLACE = 6, 0x7FFFFFFF
+SPLIT, SCRAMBLED, COMPRESSED = 1, 2, 4
+SCRAMBLE_REPEATS_AFTER = 0x47
+UNSCRAMBLED = bytes(((byte ^ 0xD5) >> 2 | (byte ^ 0xD5) << 6) & 0xFF for byte in range(256))
+ONE_BYTE_REPEATED = re.compile(rb"(.)\1*", re.DOTALL)
+CHUNK_BYTES, SHORTEST_REST, READ_AT_ONCE = 10240, 5, 4096
+PROGRAM, PROGRAM_HEADER_AT, PROGRAM_OF_32_BITS, PROGRAM_OF_64_BITS = b"MZ", 0x3C, 0x10B, 0x20B
+CERTIFICATES_AT = {PROGRAM_OF_32_BITS: 128, PROGRAM_OF_64_BITS: 144}
+ZLIB_STREAM, RAW_STREAM = 15, -15
+
+
+class NotAsDefined(Exception):
+    pass
+
+
+class TooLarge(Exception):
+    pass
+
+
+class Setup:
+    def __init__(self, file, largest):
+        self.file = file
+        self.largest = largest
+        self.not_sure_of = []
+
+    def numbers(self, form, at):
+        if at < 0 or at + form.size > len(self.file):
+            raise NotAsDefined
+        return form.unpack_from(self.file, at)
+
+    def unpacked(self, packed, form):
+        unpacking = zlib.decompressobj(form)
+        written, at, step = bytearray(), 0, READ_AT_ONCE
+        while at < len(packed) and not unpacking.eof:
+            tried = unpacking.copy()
+            try:
+                written += tried.decompress(packed[at : at + step], self.largest + 1 - len(written))
+            except zlib.error:
+                if step == 1:
+                    return bytes(written), False, at
+                step = 1
+                continue
+            unpacking = tried
+            at += step
+            if len(written) > self.largest:
+                raise TooLarge
+        return bytes(written), unpacking.eof, min(at, len(packed)) - len(unpacking.unused_data)
+
+    def parts(self):
+        form = self.form_at(0)
+        if form is not None:
+            end = yield from form(self, 0)
+            yield from self.what_follows(end)
+        elif self.file.startswith(CABINET):
+            yield from Cabinets(self, {1: self.file}, self.file).parts()
+        else:
+            yield from self.setups_in_a_program()
+
+    def form_at(self, at):
+        for mark, form in ((PACKAGE, Setup.package), (SETUP_STREAM, Setup.setup_stream)):
+            if self.file.startswith(mark, at):
+                count = int.from_bytes(self.file[at + len(mark) : at + len(mark) + (4 if mark == PACKAGE else 2)], "little")
+                file = self.packed_file(at + HEADER_BYTES, form == Setup.package) if count else None
+                return form if file is not None else None
+        return Setup.records if self.record(at) else None
+
+    def packed_file(self, at, is_in_a_package):
+        try:
+            if is_in_a_package:
+                name, how, _, length = self.numbers(FILE_IN_A_PACKAGE, at)
+                name, data_at = name.split(b"\x00")[0], at + FILE_IN_A_PACKAGE.size
+            else:
+                name_bytes, how, _, length = self.numbers(FILE_IN_A_STREAM, at)
+                name_at = at + FILE_IN_A_STREAM.size
+                data_at = name_at + name_bytes
+                if name_bytes > LONGEST_WIDE_NAME or data_at > len(self.file):
+                    return None
+                name = self.file[name_at:data_at:2]
+        except NotAsDefined:
+            return None
+        if not name or min(name) < ord(" ") or how > HIGHEST_WAY_OF_PACKING:
+            return None
+        return name, how, data_at, length
+
+    def package(self, start):
+        return (yield from self.packed_files(start, len(PACKAGE), 4, True))
+
+    def setup_stream(self, start):
+        return (yield from self.packed_files(start, len(SETUP_STREAM), 2, False))
+
+    def packed_files(self, start, count_at, count_bytes, is_in_a_package):
+        count = int.from_bytes(self.file[start + count_at : start + count_at + count_bytes], "little")
+        at = start + HEADER_BYTES
+        for number in itertools.count(1):
+            file = self.packed_file(at, is_in_a_package)
+            if number > count:
+                if file is None or not 0 < file[3] <= len(self.file) - file[2]:
+                    return at
+                self.not_sure_of.append("more-files-than-counted")
+            elif file is None:
+                self.not_sure_of.append("damaged-structure")
+                return at
+            name, how, data_at, length = file
+            at = data_at + length
+            if at > len(self.file):
+                self.not_sure_of.append("cut-short")
+            yield self.file_of_a_package(name, how, self.file[data_at:at])
+
+    def file_of_a_package(self, name, how, data):
+        content, is_whole, used = self.unpacked(unscrambled_by_name(name, data), ZLIB_STREAM)
+        if how == STORED and not is_whole:
+            return data
+        if data and not is_whole:
+            self.not_sure_of.append("damaged-data")
+        elif used < len(data):
+            self.not_sure_of.append("other-bytes")
+        return content
+
+    def record(self, at):
+        told = RECORD.match(self.file, at)
+        if told is None or told.end() + int(told[4]) > len(self.file):
+            return None
+        return told[1], told.end(), told.end() + int(told[4])
+
+    def records(self, start):
+        header, cabinets, at = None, {}, start
+        while record := self.record(at):
+            name, data_at, at = record
+            content = self.file[data_at:at]
+            yield content
+            number = CABINET_NAME.fullmatch(name)
+            if HEADER_NAME.fullmatch(name) and header is None:
+                header = content
+            elif number and content.startswith(CABINET):
+                cabinets.setdefault(int(number[1]), content)
+        if cabinets:
+            yield from Cabinets(self, cabinets, header or cabinets.get(1, b"")).parts()
+        return at
+
+    def what_follows(self, at):
+        rest = self.file[at:]
+        if self.form_at(at):
+            yield rest
+        elif len(rest) >= SHORTEST_REST and len(set(rest)) > 1:
+            self.not_sure_of.append("other-bytes")
+            yield rest
+
+    def setups_in_a_program(self):
+        sections_end_at, certificates_at = self.program_ends()
+        marks = [mark.start() for mark in re.finditer(PACKAGE + b"|" + SETUP_STREAM, self.file)]
+        read_up_to = 0
+        for at in sorted({sections_end_at, *marks}):
+            if at < read_up_to or not self.form_at(at):
+                continue
+            read_up_to = self.where_setups_end(at)
+            ends = {read_up_to, len(self.file)}
+            if certificates_at > at:
+                ends.add(certificates_at)
+            for end in sorted(ends):
+                yield self.file[at:end]
+
+    def where_setups_end(self, at):
+        walked = Setup(self.file, self.largest)
+        while form := walked.form_at(at):
+            if form == Setup.records:
+                while record := walked.record(at):
+                    at = record[2]
+            else:
+                at = walked.where_packed_files_end(at, form == Setup.package)
+        return min(at, len(self.file))
+
+    def where_packed_files_end(self, start, is_in_a_package):
+        count_at = start + len(PACKAGE)
+        count = int.from_bytes(self.file[count_at : count_at + (4 if is_in_a_package else 2)], "little")
+        at = start + HEADER_BYTES
+        for number in itertools.count(1):
+            file = self.packed_file(at, is_in_a_package)
+            if file is None or number > count and not 0 < file[3] <= len(self.file) - file[2]:
+                return at
+            at = file[2] + file[3]
+
+    def program_ends(self):
+        try:
+            [header_at] = self.numbers(struct.Struct("<I"), PROGRAM_HEADER_AT)
+            mark, sections, optional_bytes, kind = self.numbers(struct.Struct("<4s2xH12xH2xH"), header_at)
+        except NotAsDefined:
+            raise NotASetup from None
+        if not self.file.startswith(PROGRAM) or mark != b"PE\x00\x00" or kind not in CERTIFICATES_AT:
+            raise NotASetup
+        end, certificates_at = 0, 0
+        try:
+            if optional_bytes >= CERTIFICATES_AT[kind] + 8:
+                [certificates_at] = self.numbers(struct.Struct("<I"), header_at + 24 + CERTIFICATES_AT[kind])
+            for number in range(sections):
+                length, at = self.numbers(struct.Struct("<16xII16x"), header_at + 24 + optional_bytes + 40 * number)
+                end = max(end, at + length if at else 0)
+        except NotAsDefined:
+            self.not_sure_of.append("damaged-structure")
+        return end, certificates_at if certificates_at <= len(self.file) else 0
+
+
+class NotASetup(Exception):
+    pass
+
+
+class Cabinets:
+    def __init__(self, setup, cabinets, header):
+        self.setup, self.cabinets, self.header = setup, cabinets, header
+        self.read = {number: [(0, CABINET_START.size)] for number in cabinets}
+        self.volumes = {}
+        for number, cabinet in cabinets.items():
+            self.volumes[number] = self.volume(number, cabinet)
+
+    def volume(self, number, cabinet):
+        if len(cabinet) < CABINET_START.size:
+            return None
+        form = OLDER_VOLUME if is_older(cabinet) else NEWER_VOLUME
+        told = Setup(cabinet, 0)
+        try:
+            fields = told.numbers(form, CABINET_START.size)
+        except NotAsDefined:
+            return None
+        self.read[number].append((0, CABINET_START.size + form.size))
+        if form == OLDER_VOLUME:
+            fields = fields[:1] + fields[2:]
+        data_at, first, last, *pieces = fields
+        pieces = [(at, expanded, compressed) if at not in (0, NO_PLACE) else None for at, expanded, compressed in (pieces[:3], pieces[3:])]
+        return data_at, first, last, *pieces
+
+    def parts(self):
+        seen = set()
+        for file in self.listed():
+            index, flags, _, _, at, volume = file
+            if (volume, at, flags & ~SPLIT, file[2:4]) not in seen:
+                seen.add((volume, at, flags & ~SPLIT, file[2:4]))
+                yield from self.file(*file)
+        for number, cabinet in self.cabinets.items():
+            yield from self.bytes_no_table_lists(number, cabinet)
+
+    def listed(self):
+        told = Setup(self.header, 0)
+        try:
+            _, _, _, tables_at, tables_bytes = told.numbers(CABINET_START, 0)
+            if not tables_bytes:
+                self.setup.not_sure_of.append("no-tables")
+                return
+            files_at, files_bytes, _, count, records_at = told.numbers(TABLES, tables_at)
+            for number, cabinet in self.cabinets.items():
+                end = tables_at + tables_bytes + files_bytes
+                if cabinet[tables_at:end] == self.header[tables_at:end]:
+                    self.read[number].append((tables_at, end))
+            files_at += tables_at
+            for index in range(count):
+                if is_older(self.header):
+                    directories = self.header[tables_at + 0x1C : tables_at + 0x20]
+                    pointer_at = files_at + 4 * (int.from_bytes(directories, "little") + index)
+                    [at] = told.numbers(struct.Struct("<I"), pointer_at)
+                    flags, expanded, compressed, data_at = told.numbers(OLDER_FILE, files_at + at)
+                    volume = next((number for number, volume in sorted(self.volumes.items()) if volume and index <= volume[2]), None)
+                else:
+                    record_at = files_at + records_at + index * NEWER_FILE.size
+                    flags, expanded, compressed, data_at, volume = told.numbers(NEWER_FILE, record_at)
+                if data_at and expanded:
+                    yield index, flags, expanded, compressed, data_at, volume
+        except NotAsDefined:
+            self.setup.not_sure_of.append("damaged-structure")
+
+    def file(self, index, flags, expanded, compressed, at, volume):
+        length = compressed if flags & COMPRESSED else expanded
+        data = self.data(index, flags, length, at, volume)
+        if len(data) < length:
+            self.setup.not_sure_of.append("cut-short")
+        if flags & SCRAMBLED:
+            data = unscrambled_by_place(data)
+        content = data
+        if flags & COMPRESSED:
+            content, used = self.unpacked(data)
+            if used < len(data):
+                self.setup.not_sure_of.append("damaged-data")
+        if len(content) != expanded:
+            self.setup.not_sure_of.append("another-length")
+        yield content
+
+    def data(self, index, flags, length, at, number):
+        data = b""
+        while len(data) < length and self.volumes.get(number):
+            _, first, last, first_piece, last_piece = self.volumes[number]
+            left, goes_on = length - len(data), False
+            piece = None
+            if index == last and last_piece:
+                piece, goes_on = last_piece, True
+            elif index == first and data:
+                piece = first_piece
+            if piece:
+                at, left = piece[0], min(left, piece[2] if flags & COMPRESSED else piece[1])
+            elif data:
+                break
+            at = min(at, len(self.cabinets[number]))
+            found = self.cabinets[number][at : at + left]
+            self.read[number].append((at, at + len(found)))
+            data += found
+            if not goes_on or not found:
+                break
+            number += 1
+        return data
+
+    def unpacked(self, data):
+        content, used = self.in_chunks(data, False)
+        if used:
+            return content, used
+        content, _, used = self.setup.unpacked(data, RAW_STREAM)
+        return content, used
+
+    def in_chunks(self, data, up_to_a_short_chunk):
+        content, at = bytearray(), 0
+        while at + 2 <= len(data):
+            length = int.from_bytes(data[at : at + 2], "little")
+            chunk = bytes(data[at + 2 : at + 2 + length])
+            if length:
+                piece, is_whole, used = self.setup.unpacked(chunk, RAW_STREAM)
+                if not (is_whole and used == length):
+                    return bytes(content + (piece if content else b"")), at
+                content += piece
+                if len(content) > self.setup.largest:
+                    raise TooLarge
+            elif not content:
+                break
+            at += 2 + length
+            if up_to_a_short_chunk and (not length or len(piece) != CHUNK_BYTES):
+                break
+        return bytes(content), at
+
+    def bytes_no_table_lists(self, number, cabinet):
+        at = 0
+        whole = memoryview(cabinet)
+        for start, end in [*sorted(self.read[number]), (len(cabinet), len(cabinet))]:
+            while start - at >= SHORTEST_REST and ONE_BYTE_REPEATED.match(cabinet, at, start).end() < start:
+                content, used = self.in_chunks(whole[at:start], True)
+                if not used:
+                    self.setup.not_sure_of.append("other-bytes")
+                    yield cabinet[at:start]
+                    break
+                self.setup.not_sure_of.append("unlisted-file")
+                yield content
+                at += used
+            at = max(at, end)
+
+
+def is_older(cabinet):
+    version = int.from_bytes(cabinet[4:8], "little")
+    major = version >> 12 & 0xF if version >> 24 == 1 else (version & 0xFFFF) // 100
+    return major < FIRST_VERSION_WITH_NEWER_FILES
+
+
+def unscrambled_by_name(name, data):
+    key = bytes(letter ^ other for letter, other in zip(name, itertools.cycle(NAME_IS_MIXED_WITH)))
+    key = (key * (KEY_STARTS_AGAIN_AFTER // len(key) + 1))[:KEY_STARTS_AGAIN_AFTER]
+    return mixed(data.translate(HALVES_SWAPPED), key)
+
+
+def mixed(data, key):
+    key = (key * (len(data) // len(key) + 1))[: len(data)]
+    return (int.from_bytes(data, "little") ^ int.from_bytes(key, "little")).to_bytes(len(data), "little")
+
+
+def unscrambled_by_place(data):
+    return bytes(byte - turn & 0xFF for byte, turn in zip(data.translate(UNSCRAMBLED), itertools.cycle(range(SCRAMBLE_REPEATS_AFTER))))
+
+
+def main():
+    source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as file:
+        content = file.read(largest + 1)
+    if len(content) > largest:
+        return STOPPED_BY_A_LIMIT if content.startswith((PACKAGE, SETUP_STREAM, CABINET, PROGRAM)) or RECORD.match(content) else NOT_A_SETUP
+    setup = Setup(content, largest)
+    left = MOST_WRITTEN_FOR_THE_LARGEST_FILE * largest
+    number = 0
+    for part in filter(None, setup.parts()):
+        number += 1
+        left -= len(part)
+        if number > MOST_PARTS or len(part) > largest or left < 0:
+            raise TooLarge
+        with open(f"{directory}/{number}", "xb") as file:
+            file.write(part)
+    if not number:
+        return NOT_A_SETUP
+    with open(directory + ".failed", "w", encoding="ascii") as not_sure:
+        for why in dict.fromkeys(setup.not_sure_of):
+            not_sure.write(f"0\t{why}\n")
+    return 0
+
+
+try:
+    sys.exit(main())
+except NotASetup:
+    sys.exit(NOT_A_SETUP)
+except (MemoryError, TooLarge):
+    sys.exit(STOPPED_BY_A_LIMIT)

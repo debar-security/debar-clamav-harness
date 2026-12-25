@@ -1,0 +1,70 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from install_shield_setups import (
+    AS_IT_IS,
+    AS_ONE_STREAM,
+    NEWER,
+    OLDER,
+    CabinetFile,
+    CabinetSet,
+    archive,
+    one_cabinet,
+    package,
+    packed_file,
+    program,
+    record,
+    setup_stream,
+    stored_file,
+    text_of,
+)
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def detected(about, before=900, after=300):
+    return text_of(before, about) + GENERIC + text_of(after, f"what follows {about}")
+
+
+clean = text_of(1200, "a file with nothing in it")
+stream = setup_stream((b"setup.exe", detected("the first file of a stream")), (b"readme.txt", clean), (b"data.bin", detected("the last file of a stream")))
+nothing = CabinetFile(b"readme.txt", clean)
+
+write("install-shield-content-stream-of-a-program-in-a-zip.zip", archive("setup.exe", program(stream)))
+write("install-shield-content-stream-behind-a-program.exe", program(stream))
+write("install-shield-content-stream-holds-a-zip.exe", program(setup_stream((b"member.zip", archive("member.bin", detected("a member of a stream"))))))
+write("install-shield-content-stream-nothing-detected.exe", program(setup_stream((b"readme.txt", clean))))
+write("install-shield-content-stored-package.exe", program(package(stored_file(b"setup.ini", detected("a stored file")), stored_file(b"readme.txt", clean))))
+write("install-shield-content-more-files-than-counted.bin", package(packed_file(b"first.txt", clean), packed_file(b"second.txt", detected("a file past the count")), counted=1))
+write("install-shield-content-package-beside-a-detection.bin", package(packed_file(b"first.txt", detected("a counted file")), packed_file(b"second.txt", detected("a file past the count")), counted=1))
+for edition, version, behind in (("older", OLDER, detected("the file behind it")), ("newer", NEWER, clean)):
+    write(f"install-shield-content-{edition}-cabinet.cab", one_cabinet(CabinetFile(b"first.txt", detected("a file in chunks")), nothing, version=version))
+    write(f"install-shield-content-{edition}-cabinet-one-stream.cab", one_cabinet(CabinetFile(b"first.txt", detected("a file in one stream"), AS_ONE_STREAM), nothing, version=version))
+    write(f"install-shield-content-{edition}-cabinet-stored.cab", one_cabinet(CabinetFile(b"first.txt", detected("a stored file"), AS_IT_IS), nothing, version=version))
+    write(f"install-shield-content-{edition}-cabinet-scrambled.cab", one_cabinet(CabinetFile(b"first.txt", detected("a scrambled file"), scrambled=True), CabinetFile(b"second.txt", detected("a scrambled stored file"), AS_IT_IS, scrambled=True), version=version))
+    write(f"install-shield-content-{edition}-cabinet-deleted-file.cab", one_cabinet(CabinetFile(b"first.txt", detected("a deleted file"), deleted=True), nothing, version=version))
+    write(f"install-shield-content-{edition}-cabinet-unlisted-file.cab", one_cabinet(CabinetFile(b"first.txt", detected("a file no table lists"), listed=False), nothing, version=version))
+    write(f"install-shield-content-{edition}-set-of-several-cabinets.exe", program(CabinetSet(CabinetFile(b"long.txt", detected("a file cut over cabinets", 25000, 9000)), CabinetFile(b"last.txt", behind), version=version, bytes_a_volume=900).records() + b"\x00"))
+write("install-shield-content-older-set.exe", program(CabinetSet(CabinetFile(b"first.txt", detected("a file of an older set")), nothing).records() + b"\x00"))
+write("install-shield-content-deleted-file-of-a-set.exe", program(CabinetSet(nothing, CabinetFile(b"second.txt", detected("a deleted file of a set"), deleted=True), version=NEWER).records() + b"\x00"))
+write("install-shield-content-cabinet-in-a-zip.zip", archive("data1.cab", one_cabinet(CabinetFile(b"first.txt", detected("a file of a member")))))
+write("install-shield-content-cabinet-holds-a-zip.cab", one_cabinet(CabinetFile(b"member.zip", archive("member.bin", detected("a member of a cabinet")))))
+write("install-shield-content-cabinet-nothing-detected.cab", one_cabinet(nothing))
+write("install-shield-content-none-in-a-counted-package.bin", package(packed_file(b"setup.ini", detected("the only file"))))
+write("install-shield-content-none-in-records.exe", program(record(b"setup.ini", detected("the only record")) + b"\x00"))
+write("install-shield-content-none-in-half-a-mark.bin", stream[:9] + b"\x00" + text_of(400, "a file that is no setup") + GENERIC)
+PYTHON

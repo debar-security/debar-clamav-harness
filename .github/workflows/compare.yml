@@ -100,7 +100,8 @@ on:
           databases fixtures/own-types-databases), mail-links (messages with links for each
           kind of line in the lists of monitored and allowed addresses, and others no line
             reports, to scan with the databases fixtures/mail-links-databases), disk-images (ISO 9660 and
-            UDF disk images with files the reference leaves out, and those it reads whole), zip-damage (ZIP and
+            UDF disk images with files the reference leaves out, and those it reads whole), pdf-streams (PDFs with an
+          attached file the reference does not read whole, and look-alikes it does), zip-damage (ZIP and
           Office Open XML archives with a member whose compressed data is damaged part way, and
           the look-alikes the reference scans or that hold nothing to scan), zip-behind-bytes (ZIP
           archives behind other bytes, such as Java module files, with members only the directory
@@ -108,7 +109,13 @@ on:
           archives whose end records do not agree), compressed-streams (bzip2
             and xz files with streams the reference leaves out, and others with none), nsis (NSIS
           installers with files the reference leaves out or with an uninstaller, and those it reads
-          whole, to scan with the databases fixtures/nsis-databases), old-archives (ARJ,
+          whole, to scan with the databases fixtures/nsis-databases), binhex (BinHex 4.0 files whose
+          forks both scanners read), binhex-content (such files holding what the reference leaves
+          out, and others that hold nothing of it), symbian (Symbian packages of the older
+          form whose files both scanners read), symbian-content (packages of both forms holding what
+          the reference leaves out, and others that hold nothing of it), install-shield (InstallShield packages, records
+          and cabinets both scanners read), install-shield-content (setup streams, cabinets and
+          others holding what the reference leaves out, and some that hold nothing of it), old-archives (ARJ,
           LHA, EGG and ALZ archives, whole, damaged and with parts the reference leaves out), xml-and-xar (Word and
           Excel 2003 XML, HWPML and XDP documents and XAR archives with content the reference
           leaves out, and those it reads whole, to scan with the databases
