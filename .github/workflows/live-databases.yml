@@ -112,6 +112,8 @@ jobs:
             --expectations harness/debar-refused-onenote.jsonl
           FIXTURE_SETS=binhex judge binhex debar-known-differences-binhex.jsonl \
             --expectations harness/debar-refused-binhex.jsonl
+          FIXTURE_SETS=symbian judge symbian debar-known-differences-symbian.jsonl \
+            --expectations harness/debar-refused-symbian.jsonl
           FIXTURE_SETS=rar judge rar debar-known-differences-rar.jsonl
           FIXTURE_SETS="basic scan-core containers" judge raw-only debar-known-differences-scan-core.jsonl \
             --scan-options --raw-only

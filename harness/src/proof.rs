@@ -58,7 +58,7 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Zip,
         Self::Zip64Entries,
         Self::PdfAttachments,
@@ -79,6 +79,7 @@ impl Extractor {
         Self::EggParts,
         Self::AlzParts,
         Self::BinHexContent,
+        Self::SymbianContent,
     ];
 
     #[must_use]
@@ -104,6 +105,7 @@ impl Extractor {
             Self::EggParts => "egg-parts",
             Self::AlzParts => "alz-parts",
             Self::BinHexContent => "binhex-content",
+            Self::SymbianContent => "symbian-content",
         }
     }
 
@@ -125,6 +127,7 @@ impl Extractor {
             | Self::AlzParts
             | Self::TnefContent
             | Self::BinHexContent
+            | Self::SymbianContent
             | Self::ZipMembersListedBehindBytes => true,
             Self::Zip | Self::Rar | Self::ZipMemberRecord => false,
         }
@@ -152,6 +155,7 @@ impl Extractor {
             | Self::AlzParts
             | Self::TnefContent
             | Self::BinHexContent
+            | Self::SymbianContent
             | Self::ZipMembersListedBehindBytes => true,
         }
     }
@@ -220,6 +224,7 @@ pub enum Extractor {
     EggParts,
     AlzParts,
     BinHexContent,
+    SymbianContent,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

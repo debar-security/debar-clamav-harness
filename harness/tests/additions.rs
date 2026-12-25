@@ -1989,17 +1989,25 @@ const HELP_FILE_TYPE: &str = "CL_TYPE_MSCHM";
 const SZDD_TYPE: &str = "CL_TYPE_MSSZDD";
 const ONENOTE_TYPE: &str = "CL_TYPE_ONENOTE";
 const BINHEX_TYPE: &str = "CL_TYPE_BINHEX";
-const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor); 5] = [
+const SYMBIAN_TYPE: &str = "CL_TYPE_SIS";
+const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor); 6] = [
     (TNEF_TYPE, "tnef-content", Extractor::TnefContent),
     (HELP_FILE_TYPE, "help-file-part", Extractor::HelpFileParts),
     (SZDD_TYPE, "szdd-content", Extractor::SzddContent),
     (ONENOTE_TYPE, "onenote-content", Extractor::OneNoteContent),
     (BINHEX_TYPE, "binhex-content", Extractor::BinHexContent),
+    (SYMBIAN_TYPE, "symbian-content", Extractor::SymbianContent),
 ];
-const ADDITIONS_OF_ONE_JOB: [(&str, &str); 1] = [(
-    BINHEX_TYPE,
-    include_str!("../../debar-additions-binhex.jsonl"),
-)];
+const ADDITIONS_OF_ONE_JOB: [(&str, &str); 2] = [
+    (
+        BINHEX_TYPE,
+        include_str!("../../debar-additions-binhex.jsonl"),
+    ),
+    (
+        SYMBIAN_TYPE,
+        include_str!("../../debar-additions-symbian.jsonl"),
+    ),
+];
 
 fn committed_additions_for(container_type: &str) -> &'static str {
     ADDITIONS_OF_ONE_JOB

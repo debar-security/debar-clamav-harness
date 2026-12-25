@@ -2414,12 +2414,15 @@ const ONENOTE_SECTION: &[u8] = b"\xe4\x52\x5c\x7b a section with a picture";
 const ONENOTE_PICTURE: &[u8] = b"the picture of the section";
 const BINHEX_FILE: &[u8] = b"(This file must be converted with BinHex 4.0) two streams";
 const BINHEX_PART: &[u8] = b"the data fork of the second stream";
-const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 5] = [
+const SYMBIAN_FILE: &[u8] = b"\x7a\x1a\x20\x10 a package of Symbian 9";
+const SYMBIAN_PART: &[u8] = b"a file of the package of Symbian 9";
+const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 6] = [
     (Extractor::TnefContent, TNEF_FILE, TNEF_BODY),
     (Extractor::HelpFileParts, HELP_FILE, HELP_FILE_STRETCH),
     (Extractor::SzddContent, SZDD_FILE, SZDD_CONTENT),
     (Extractor::OneNoteContent, ONENOTE_SECTION, ONENOTE_PICTURE),
     (Extractor::BinHexContent, BINHEX_FILE, BINHEX_PART),
+    (Extractor::SymbianContent, SYMBIAN_FILE, SYMBIAN_PART),
 ];
 
 #[test]

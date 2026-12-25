@@ -1018,6 +1018,40 @@ jobs:
           test ! -e "$none/binhex-content.stopped"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Credit only what the extractor of Symbian packages is sure of, with the image's own Python
+        run: |
+          docker run --rm --network none \
+            --volume "$PWD/observer/test-independent-symbian-content:/test-independent-symbian-content:ro" \
+            --volume "$PWD/fixtures:/fixtures:ro" \
+            --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            -I /test-independent-symbian-content /usr/local/bin/independent-symbian-content /fixtures
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Find what a Symbian package holds, never in a file that is none, and of one cut short only what is sure
+        run: |
+          mkdir -p "$RUNNER_TEMP/symbian-input" "$RUNNER_TEMP/symbian-extracted"
+          chmod 777 "$RUNNER_TEMP/symbian-extracted"
+          fixtures/build-symbian-content "$RUNNER_TEMP/symbian-input"
+          head --bytes 700 "$RUNNER_TEMP/symbian-input/symbian-content-symbian-9.sisx" > "$RUNNER_TEMP/symbian-input/cut-short.sisx"
+          set --
+          for name in $(ls "$RUNNER_TEMP/symbian-input"); do set -- "$@" "/input/$name" "/extracted/$name"; done
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/symbian-input:/input:ro" \
+            --volume "$RUNNER_TEMP/symbian-extracted:/extracted" \
+            --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
+          jq --raw-output '.input as $input | .debar_path | map(select(. != $input)) | select(length == 1) | [$input, .[0]] | @tsv' debar-expected-symbian-content.jsonl > "$RUNNER_TEMP/symbian-expected"
+          test -s "$RUNNER_TEMP/symbian-expected"
+          while read -r input content; do
+            name="$(cd "$RUNNER_TEMP/symbian-input" && sha256sum -- * | awk -v input="$input" '$1 == input { print $2 }')"
+            find "$RUNNER_TEMP/symbian-extracted/$name/symbian-content" -type f -exec sha256sum {} + | cut -d ' ' -f 1 | grep --quiet "^$content$"
+          done < "$RUNNER_TEMP/symbian-expected"
+          grep --quiet cut-short "$RUNNER_TEMP/symbian-extracted/cut-short.sisx/symbian-content.failed"
+          none="$RUNNER_TEMP/symbian-extracted/symbian-content-none-in-half-a-mark.bin"
+          test -f "$none/extraction.finished"
+          test ! -e "$none/symbian-content.opened"
+          test ! -e "$none/symbian-content.stopped"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
       - name: Credit only the ZIP members a directory behind other bytes surely lists, with the image's own Python
         run: |
           docker run --rm --network none \

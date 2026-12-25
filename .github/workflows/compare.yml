@@ -106,7 +106,9 @@ on:
           tells of, and the look-alikes that hold none), zip-behind-bytes-told-otherwise (such
           archives whose end records do not agree), binhex (BinHex 4.0 files whose
           forks both scanners read), binhex-content (such files holding what the reference leaves
-          out, and others that hold nothing of it), old-archives (ARJ,
+          out, and others that hold nothing of it), symbian (Symbian packages of the older
+          form whose files both scanners read), symbian-content (packages of both forms holding what
+          the reference leaves out, and others that hold nothing of it), old-archives (ARJ,
           LHA, EGG and ALZ archives, whole, damaged and with parts the reference leaves out) and
           switches (a file for each thing a line of a .cfg database turns off or changes, to scan
           with the databases fixtures/switches-off-databases or

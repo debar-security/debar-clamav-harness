@@ -479,6 +479,13 @@ fn every_fixture_holding_what_only_debar_reads_is_held_to_what_debar_must_report
             13,
             2,
         ),
+        (
+            include_str!("../../debar-expected-symbian-content.jsonl"),
+            include_str!("../../debar-refused-symbian-content.jsonl"),
+            include_str!("../../debar-refused-symbian-content-in-a-normal-scan.jsonl"),
+            19,
+            2,
+        ),
     ] {
         let (required, refused) = (read(required), read(refused));
         let refused_in_a_normal_scan = read(refused_in_a_normal_scan);
@@ -501,6 +508,7 @@ fn every_fixture_holding_what_only_debar_reads_is_held_to_what_debar_must_report
         (include_str!("../../debar-refused-szdd.jsonl"), 19),
         (include_str!("../../debar-refused-onenote.jsonl"), 45),
         (include_str!("../../debar-refused-binhex.jsonl"), 23),
+        (include_str!("../../debar-refused-symbian.jsonl"), 14),
     ] {
         let refused = read(refused);
 
