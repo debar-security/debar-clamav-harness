@@ -31,7 +31,7 @@ ARG SEVEN_ZIP_VERSION=25.01+dfsg-1~deb13u2
 ARG QPDF_VERSION=12.2.0-1
 ARG PYTHON_VERSION=3.13.5-1
 ARG OLEFILE_VERSION=0.47-1
-ARG LHASA_VERSION=0.4.0-1*
+ARG LHASA_VERSION=0.4.0-1+b2
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends "7zip=${SEVEN_ZIP_VERSION}" "qpdf=${QPDF_VERSION}" "python3=${PYTHON_VERSION}" "python3-olefile=${OLEFILE_VERSION}" "lhasa=${LHASA_VERSION}" \
     && rm -rf /var/lib/apt/lists/*
