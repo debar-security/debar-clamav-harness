@@ -2054,6 +2054,138 @@ fn the_committed_additions_admit_the_parts_of_an_ole2_document_and_what_they_hol
     );
 }
 
+const ZIP_TYPE: &str = "CL_TYPE_ZIP";
+
+fn damaged_member_admission() -> &'static str {
+    r#"{"kind":"object_only_in_debar","container_type":"CL_TYPE_ZIP","cause":"The reference drops what a ZIP member decodes to when its data is damaged","verified_cause":"zip-content-before-damage"}"#
+}
+
+fn a_damaged_member_holding_an_archive_and_its_member() -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_ZIP", ZIP_TYPE),
+        only_in_debar_at(&[7, 8], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+        detected_at(&[7]),
+        detected_at(&[7, 8]),
+    ]
+}
+
+#[test]
+fn what_a_damaged_zip_member_held_admits_what_lies_in_it_and_each_detection_passes_by_its_own_proof()
+ {
+    let member_alone = &a_damaged_member_holding_an_archive_and_its_member()[..3];
+    assert_eq!(
+        judged(
+            &[damaged_member_admission()],
+            &[(&[7], Extractor::ZipContentBeforeDamage)],
+            member_alone.to_vec(),
+        ),
+        []
+    );
+
+    let its_member = [0, 1, 3]
+        .map(|at| a_damaged_member_holding_an_archive_and_its_member()[at].clone())
+        .to_vec();
+    assert_eq!(
+        judged(
+            &[damaged_member_admission()],
+            &[
+                (&[7], Extractor::ZipContentBeforeDamage),
+                (&[7, 8], Extractor::Zip)
+            ],
+            its_member,
+        ),
+        []
+    );
+}
+
+#[test]
+fn a_detection_in_a_damaged_zip_member_fails_while_only_7_zip_found_what_it_held() {
+    let member_only = [0, 1, 3]
+        .map(|at| a_damaged_member_holding_an_archive_and_its_member()[at].clone())
+        .to_vec();
+
+    assert_eq!(
+        judged(
+            &[damaged_member_admission()],
+            &[(&[7], Extractor::Zip), (&[7, 8], Extractor::Zip)],
+            member_only,
+        ),
+        [failing(
+            detected_at(&[7, 8]),
+            AdditionFailure::AdmittedCauseNotVerified {
+                debar_path: ObjectPath(vec![sha(7)]),
+                extractors: BTreeSet::from([Extractor::Zip]),
+            }
+        )]
+    );
+}
+
+#[test]
+fn a_zip_attached_to_a_mail_message_is_admitted_as_both_kinds_say() {
+    let differences = || {
+        vec![
+            only_in_debar_at(&[7], ZIP_TYPE, MAIL_TYPE),
+            only_in_debar_at(&[7, 8], "CL_TYPE_ZIP", ZIP_TYPE),
+            only_in_debar_at(&[7, 8, 9], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+            detected_at(&[7, 8, 9]),
+        ]
+    };
+    let links: &[Link] = &[
+        (&[7], Extractor::MailParts),
+        (&[7, 8], Extractor::ZipContentBeforeDamage),
+        (&[7, 8, 9], Extractor::Zip),
+    ];
+
+    for rules in [
+        [mail_part_admission(), damaged_member_admission()],
+        [damaged_member_admission(), mail_part_admission()],
+    ] {
+        assert_eq!(judged(&rules, links, differences()), [], "{rules:?}");
+    }
+}
+
+#[test]
+fn the_committed_additions_admit_what_a_damaged_zip_member_held_and_what_lies_in_it() {
+    let member_only = [0, 1, 3]
+        .map(|at| a_damaged_member_holding_an_archive_and_its_member()[at].clone())
+        .to_vec();
+
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions-zip-damage.jsonl")],
+            &[
+                (&[7], Extractor::ZipContentBeforeDamage),
+                (&[7, 8], Extractor::Zip)
+            ],
+            member_only,
+        ),
+        []
+    );
+}
+
+#[test]
+fn an_object_only_debar_reached_in_a_zip_archive_fails_every_job_but_the_one_over_damaged_members()
+{
+    let invented = only_in_debar_at(&[7], "CL_TYPE_BINARY_DATA", ZIP_TYPE);
+
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions.jsonl")],
+            &[(&[7], Extractor::Zip)],
+            vec![invented.clone()],
+        ),
+        [failing(invented.clone(), AdditionFailure::NotListed)]
+    );
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions-zip-damage.jsonl")],
+            &[(&[7], Extractor::Zip)],
+            vec![invented],
+        ),
+        []
+    );
+}
+
 #[test]
 fn a_rule_that_admits_nothing_in_a_run_is_reported_and_one_that_admits_an_object_is_not() {
     let judgement = judge(
@@ -2149,19 +2281,19 @@ fn the_committed_additions_admit_a_part_of_an_old_archive_and_what_lies_in_it() 
 
 #[test]
 fn a_detection_in_a_part_of_an_old_archive_fails_while_only_another_extractor_found_the_part() {
-    let others = OLD_ARCHIVES.iter().cycle().skip(1);
-    for ((old_archive, _), (_, another)) in OLD_ARCHIVES.iter().zip(others) {
+    let another = Extractor::Ole2Parts;
+    for (old_archive, _) in OLD_ARCHIVES {
         assert_eq!(
             judged(
                 &[include_str!("../../debar-additions-old-archives.jsonl")],
-                &[(&[7], *another), (&[7, 8], Extractor::Zip)],
+                &[(&[7], another), (&[7, 8], Extractor::Zip)],
                 an_archive_in_an_old_archive_and_its_member(old_archive),
             ),
             [failing(
                 detected_at(&[7, 8]),
                 AdditionFailure::AdmittedCauseNotVerified {
                     debar_path: ObjectPath(vec![sha(7)]),
-                    extractors: BTreeSet::from([*another]),
+                    extractors: BTreeSet::from([another]),
                 }
             )],
             "{old_archive}"
@@ -2181,6 +2313,72 @@ fn an_object_only_debar_reached_in_an_old_archive_fails_every_job_but_the_one_ov
                 vec![invented.clone()],
             ),
             [failing(invented, AdditionFailure::NotListed)]
+        );
+    }
+}
+
+fn judged_with_the_zip64_cause_too(
+    links: &[Link],
+    differences: Vec<Difference>,
+) -> Vec<FailingAddition> {
+    let zip64 = format!(
+        r#"{{"kind":"object_only_in_debar","container_type":"CL_TYPE_ZIP",{ZIP64_CAUSE},"verified_cause":"zip64-entry"}}"#
+    );
+    judged(
+        &[
+            include_str!("../../debar-additions-old-archives.jsonl").trim_end(),
+            &zip64,
+        ],
+        links,
+        differences,
+    )
+}
+
+#[test]
+fn a_part_only_another_extractor_found_in_an_old_archive_whose_own_cause_is_another_fails() {
+    let another = Extractor::Zip;
+    for (old_archive, extractor) in OLD_ARCHIVES {
+        let through = |part| {
+            judged_with_the_zip64_cause_too(
+                &[(&[7], Extractor::Zip64Entries), (&[7, 8], part)],
+                vec![
+                    only_in_debar_at(&[7], old_archive, "CL_TYPE_ZIP"),
+                    only_in_debar_at(&[7, 8], "CL_TYPE_HTML", old_archive),
+                    detected_at(&[7, 8]),
+                ],
+            )
+        };
+
+        assert_eq!(through(extractor), [], "{old_archive}");
+        assert_eq!(
+            through(another),
+            [failing(
+                detected_at(&[7, 8]),
+                AdditionFailure::AdmittedCauseNotVerified {
+                    debar_path: ObjectPath(vec![sha(7), sha(8)]),
+                    extractors: BTreeSet::from([another]),
+                },
+            )],
+            "{old_archive}"
+        );
+    }
+}
+
+#[test]
+fn a_member_whose_own_container_no_extractor_found_is_not_inside_a_part_of_an_old_archive() {
+    for (old_archive, extractor) in OLD_ARCHIVES {
+        let mut differences = an_archive_in_an_old_archive_and_its_member(old_archive);
+        differences.truncate(2);
+        differences.push(only_in_debar_at(&[7, 8, 9], "CL_TYPE_HTML", "CL_TYPE_ZIP"));
+        differences.push(detected_at(&[7, 8, 9]));
+
+        assert_ne!(
+            judged_with_the_zip64_cause_too(
+                &[(&[7], extractor), (&[7, 8, 9], Extractor::Zip)],
+                differences,
+            ),
+            [],
+            "{old_archive}"
         );
     }
 }

@@ -2459,6 +2459,68 @@ fn an_ole2_stream_the_reference_reaches_elsewhere_in_the_input_is_never_one_it_l
     ));
 }
 
+const DAMAGED_ZIP: &[u8] = b"PK\x03\x04 an archive with a member whose data is damaged";
+const BEFORE_THE_DAMAGE: &[u8] = b"what the member decodes to before its damage";
+
+fn a_reference_that_detects_what_a_damaged_member_held_alone(whole: Seen) -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .scanning(DAMAGED_ZIP, whole)
+        .scanning(
+            BEFORE_THE_DAMAGE,
+            sees(
+                Verdict::StrongIndicator,
+                &[(BEFORE_THE_DAMAGE, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(
+            Extractor::ZipContentBeforeDamage,
+            DAMAGED_ZIP,
+            &[BEFORE_THE_DAMAGE],
+        )
+}
+
+#[test]
+fn what_a_zip_member_held_before_its_damage_is_proved_by_its_extractor_and_a_scan_alone() {
+    let scratch = Scratch::new("damaged-member");
+    let request = scratch.request(DAMAGED_ZIP, &[BEFORE_THE_DAMAGE], "Html.Big");
+    let reference = a_reference_that_detects_what_a_damaged_member_held_alone(sees(
+        Verdict::NothingFound,
+        &[(DAMAGED_ZIP, None, &[])],
+    ));
+
+    assert_eq!(
+        proof_of(&scratch, &request, &reference),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(BEFORE_THE_DAMAGE),
+            scanned_in: content_of(BEFORE_THE_DAMAGE),
+            links: vec![link(
+                Extractor::ZipContentBeforeDamage,
+                &[BEFORE_THE_DAMAGE]
+            )],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+#[test]
+fn what_a_damaged_zip_member_held_is_never_left_out_when_the_reference_reaches_it_elsewhere() {
+    let scratch = Scratch::new("damaged-member-reached-elsewhere");
+    let request = scratch.request(DAMAGED_ZIP, &[BEFORE_THE_DAMAGE], "Html.Big");
+    let reference = a_reference_that_detects_what_a_damaged_member_held_alone(sees(
+        Verdict::StrongIndicator,
+        &[
+            (DAMAGED_ZIP, None, &[]),
+            (NESTED, Some(0), &[]),
+            (BEFORE_THE_DAMAGE, Some(1), &["Html.Big"]),
+        ],
+    ));
+
+    assert!(matches!(
+        proof_of(&scratch, &request, &reference),
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
+    ));
+}
+
 const OLD_ARCHIVE: &[u8] = b"an old archive with a part the reference leaves out";
 const PART_OF_THE_ARCHIVE: &[u8] = b"a part only the extractor of its format finds";
 const OLD_ARCHIVE_EXTRACTORS: [Extractor; 4] = [

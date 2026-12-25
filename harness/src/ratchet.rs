@@ -55,6 +55,7 @@ pub enum AdmittedCause {
     RarEndingAnUnsearchedObject,
     MailPart,
     Ole2Part,
+    ZipContentBeforeDamage,
     ArjPart,
     LhaPart,
     EggPart,
@@ -610,12 +611,12 @@ fn admitted_cause(
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, arj-part, lha-part, egg-part, alz-part, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
             )
         }),
         _ => Err(malformed(
             line,
-            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, arj-part, lha-part, egg-part, alz-part, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
+            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
         )),
     }
 }
@@ -637,7 +638,7 @@ fn refuse_an_unverified_cause_naming_no_content(
 }
 
 impl AdmittedCause {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Zip64Entry,
         Self::PdfAttachment,
         Self::RarExtraContent,
@@ -645,6 +646,7 @@ impl AdmittedCause {
         Self::UpxLzmaImage,
         Self::MailPart,
         Self::Ole2Part,
+        Self::ZipContentBeforeDamage,
         Self::ArjPart,
         Self::LhaPart,
         Self::EggPart,
@@ -661,6 +663,7 @@ impl AdmittedCause {
             Self::UpxLzmaImage => "upx-lzma-image",
             Self::MailPart => "mail-part",
             Self::Ole2Part => "ole2-part",
+            Self::ZipContentBeforeDamage => "zip-content-before-damage",
             Self::ArjPart => "arj-part",
             Self::LhaPart => "lha-part",
             Self::EggPart => "egg-part",
@@ -682,6 +685,7 @@ impl AdmittedCause {
             Self::RarEndingAnUnsearchedObject => Some(Extractor::RarEndingAnUnsearchedObject),
             Self::MailPart => Some(Extractor::MailParts),
             Self::Ole2Part => Some(Extractor::Ole2Parts),
+            Self::ZipContentBeforeDamage => Some(Extractor::ZipContentBeforeDamage),
             Self::ArjPart => Some(Extractor::ArjParts),
             Self::LhaPart => Some(Extractor::LhaParts),
             Self::EggPart => Some(Extractor::EggParts),
@@ -716,6 +720,7 @@ impl AdmittedCause {
             }),
             Self::MailPart
             | Self::Ole2Part
+            | Self::ZipContentBeforeDamage
             | Self::ArjPart
             | Self::LhaPart
             | Self::EggPart
@@ -734,6 +739,7 @@ impl AdmittedCause {
         match self {
             Self::MailPart
             | Self::Ole2Part
+            | Self::ZipContentBeforeDamage
             | Self::ArjPart
             | Self::LhaPart
             | Self::EggPart

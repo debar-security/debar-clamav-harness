@@ -70,7 +70,7 @@ class Header:
             first = struct.unpack_from("<H", content, end)[0]
         if end < after_the_crc or sum(content[at + 2 : at + 2 + size]) & 0xFF != total:
             raise NotSureOfThePart("damaged-header")
-        self.area = content[after_the_crc + SYSTEM_BYTES : end]
+        self.fields.append(content[after_the_crc + SYSTEM_BYTES : end])
         self.end = at + 2 + size
         if self.level == 1:
             before = self.end
@@ -148,9 +148,7 @@ def read_parts(content, parts):
             surely_a_header = True
         except NotSureOfThePart as reason:
             parts.refuse("file", reason)
-        if header.level < 2:
-            parts.keep("header-area", header.area)
-        for field in header.fields:
+        for field in filter(None, header.fields):
             if surely_a_header:
                 parts.keep("header-field", field)
             else:

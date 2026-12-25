@@ -77,18 +77,25 @@ on:
           by spaces: basic (the harness's own fixtures), scan-core (binary data, compiled Python,
           AI models, ignored kinds, objects at offsets and handler-type rescans), containers
           (archives, documents and executables), cpio (CPIO archives of every variant, with
-          damaged headers, nested archives and large entries), ole2 (Word, Excel and PowerPoint
+          damaged headers, nested archives and large entries), autoit (compiled AutoIt scripts of
+          both formats, whole, damaged, nested and in a program), ole2 (Word, Excel and PowerPoint
           documents with packaged files, whole and damaged), ole2-parts (OLE2 documents holding
           parts the reference leaves out, and two that hold none), rar (stored RAR 1.5-4 and RAR 5
           archives: names, comments, encryption, compression, damage and a lone first volume),
           rar-carriers (a RAR 1.5-4 or RAR 5 archive ending a ZIP, gzip, tar, old CPIO, Office Open
-          XML, Hangul or TNEF object, and the look-alikes that no archive ends) and
+          XML, Hangul or TNEF object, and the look-alikes that no archive ends),
           packed-executables (32-bit Windows executables packed by UPX, and the reference's own
           samples of each packer it unpacks, decoded from its pinned source), own-types (archives
           before, beside and after the marks of an operator's own file types, to scan with the
-          databases fixtures/own-types-databases) and mail-links (messages with links for each
+          databases fixtures/own-types-databases), mail-links (messages with links for each
           kind of line in the lists of monitored and allowed addresses, and others no line
-          reports, to scan with the databases fixtures/mail-links-databases).
+          reports, to scan with the databases fixtures/mail-links-databases), zip-damage (ZIP and
+          Office Open XML archives with a member whose compressed data is damaged part way, and
+          the look-alikes the reference scans or that hold nothing to scan), old-archives (ARJ,
+          LHA, EGG and ALZ archives, whole, damaged and with parts the reference leaves out) and
+          switches (a file for each thing a line of a .cfg database turns off or changes, to scan
+          with the databases fixtures/switches-off-databases or
+          fixtures/switches-changed-databases).
         required: false
         type: string
         default: basic
@@ -168,51 +175,16 @@ jobs:
         run: sh -c "$BUILD_COMMAND"
         env:
           BUILD_COMMAND: ${{ inputs.build-command }}
-      - name: Build the fixtures
-        if: inputs.inputs-directory == '' && inputs.built-target == ''
-        run: |
-          for set in $FIXTURE_SETS; do
-            case "$set" in
-              basic) harness/fixtures/build fixtures ;;
-              scan-core | containers | cpio | ole2 | ole2-parts | old-archives | rar | rar-carriers | packed-executables | own-types | mail-links) "harness/fixtures/build-$set" fixtures ;;
-              *) echo "unknown fixture set $set" >&2; exit 2 ;;
-            esac
-          done
-        env:
-          FIXTURE_SETS: ${{ inputs.fixture-sets }}
-      - name: Build inputs from the signatures
-        if: inputs.built-target != ''
-        run: harness/builder/build-inputs.sh built
-        env:
-          EXTENDED_SAMPLE: ${{ inputs.extended-sample }}
-          LOGICAL_SAMPLE: ${{ inputs.logical-sample }}
-          SAMPLE_TARGET: ${{ inputs.built-target }}
-          BOUNDARY_SAMPLE: ${{ inputs.boundary-sample }}
       - name: Compare Debar with the reference scanner
-        run: |
-          if [ -n "$BUILT_TARGET" ]; then
-            set -- --input built/sample/inputs --manifest built/sample/manifest.tsv
-          else
-            set -- --input "${INPUTS_DIRECTORY:-fixtures}"
-          fi
-          if [ -n "$ADDITIONS" ]; then
-            set -- "$@" --additions "harness/$ADDITIONS"
-          fi
-          if [ -n "$DATABASES" ]; then
-            set -- "$@" --databases "harness/$DATABASES"
-          fi
-          for expectations in $EXPECTATIONS; do
-            set -- "$@" --expectations "harness/$expectations"
-          done
-          harness/run-harness run "$@" \
-            --debar-command "$DEBAR_COMMAND" \
-            --known-differences "harness/$KNOWN_DIFFERENCES" \
-            --matching "$MATCHING" \
-            --scan-options "$SCAN_OPTIONS" \
-            --work-directory "$GITHUB_WORKSPACE/harness-work"
+        run: harness/comparison-job
         env:
+          COMPARISON_DIRECTORY: comparison
           INPUTS_DIRECTORY: ${{ inputs.inputs-directory }}
           BUILT_TARGET: ${{ inputs.built-target }}
+          EXTENDED_SAMPLE: ${{ inputs.extended-sample }}
+          LOGICAL_SAMPLE: ${{ inputs.logical-sample }}
+          BOUNDARY_SAMPLE: ${{ inputs.boundary-sample }}
+          FIXTURE_SETS: ${{ inputs.fixture-sets }}
           KNOWN_DIFFERENCES: ${{ inputs.known-differences }}
           ADDITIONS: ${{ inputs.additions }}
           DATABASES: ${{ inputs.databases }}

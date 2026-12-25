@@ -39,6 +39,17 @@ jobs:
           persist-credentials: false
       - run: poll-tests/run-tests
 
+  compare-debar-command:
+    name: test the comparison of a Debar commit against stand-in jobs
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: comparison-tests/run-tests
+
   mail-extractor:
     name: test the independent mail extractor
     runs-on: ubuntu-24.04
@@ -66,6 +77,32 @@ jobs:
           "$RUNNER_TEMP/olefile/bin/pip" install --require-hashes --no-deps --only-binary :all: --requirement "$RUNNER_TEMP/olefile.txt"
       - run: |
           "$RUNNER_TEMP/olefile/bin/python" -I observer/test-independent-ole2-parts observer/independent-ole2-parts fixtures
+
+  damaged-zip-extractor:
+    name: test the independent extractor of damaged ZIP members
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I observer/test-independent-zip-content-before-damage observer/independent-zip-content-before-damage
+
+  old-archive-extractor:
+    name: test the independent extractors of old archives
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned lhasa and 7-Zip
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends lhasa=0.4.0-1build1 7zip=23.01+dfsg-11
+      - run: python3 -I observer/test-independent-old-archive-parts observer fixtures
 
   malware-coverage-scripts:
     name: test the malware coverage scripts against a stand-in API

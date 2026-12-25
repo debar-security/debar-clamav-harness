@@ -1,0 +1,34 @@
+#!/bin/sh
+set -eu
+
+usage="usage: debar-comparison-report PROGRAMS_DIRECTORY IMAGES_DIRECTORY COMPARISON_IMAGE [DEBAR_OPTION]..."
+programs="${1:?$usage}"
+images="${2:?$usage}"
+comparison_image="${3:?$usage}"
+shift 3
+
+if [ ! -e "$comparison_image" ]; then
+    mkdir -p "$images"
+    exec 9> "$images/compiling.lock"
+    flock 9
+    if [ ! -e "$comparison_image" ]; then
+        databases="$(cd "$HARNESS_DATABASES" && LC_ALL=C && export LC_ALL && sha256sum -- * | sha256sum | cut -d ' ' -f 1)"
+        image="$images/$databases.image"
+        if [ ! -e "$image" ]; then
+            rm -f "$image.unfinished"
+            "$programs/debar-compiler" --databases "$HARNESS_DATABASES" \
+                --image "$image.unfinished" --account "$images/$databases.account.json"
+            mv "$image.unfinished" "$image"
+        fi
+        ln "$image" "$comparison_image"
+    fi
+    exec 9>&-
+fi
+
+if [ "$HARNESS_MATCHING" = every ]; then
+    set -- --every-match "$@"
+fi
+mkdir -p "$HARNESS_OBJECTS"
+exec "$programs/debar" comparison-report --image "$comparison_image" --objects "$HARNESS_OBJECTS" \
+    --certificate-validity-time "$HARNESS_STARTED_AT" \
+    "$@" $HARNESS_SCAN_OPTIONS "$HARNESS_INPUT" "$HARNESS_REPORT"

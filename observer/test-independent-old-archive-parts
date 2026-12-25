@@ -231,6 +231,8 @@ class LhaParts(ReadsArchives, unittest.TestCase):
                 archive = lha_archive(lha_file(b"file", FIRST, method, packed=packed), lha_file(b"next", SECOND))
                 self.assert_credited(archive, SECOND, refused=["no-reader-for-its-method"])
 
+
+
     def test_the_bytes_behind_the_system_in_a_header_the_header_fields_and_the_data_of_a_directory_are_credited(self):
         archive = lha_archive(
             lha_file(b"area", FIRST, area=b"U" + THIRD[:90]),

@@ -11,19 +11,55 @@ use crate::ratchet::{AdditionFailure, AdditionsJudgement, Judgement, PassingGrou
 use crate::run::{ComparedInput, Judged, Outcome};
 
 pub fn print_outcome(outcome: &Outcome, output: &mut impl Write) -> io::Result<()> {
-    let names: BTreeMap<Sha256, &str> = outcome
-        .compared
-        .iter()
-        .map(|input| (input.input, input.name.as_str()))
-        .collect();
+    let names = names_of_inputs(outcome);
     match &outcome.judged {
         Judged::Differences(judgement) => print_differences(outcome, &names, judgement, output),
         Judged::CleanInputs(judgement) => print_clean(outcome, &names, judgement, output),
     }
 }
 
+pub fn print_failures(
+    outcome: &Outcome,
+    unmet: &[Unmet],
+    output: &mut impl Write,
+) -> io::Result<()> {
+    let names = names_of_inputs(outcome);
+    match &outcome.judged {
+        Judged::Differences(judgement) => {
+            print_new_differences(&names, judgement, output)?;
+            print_failing_additions(&names, &judgement.additions, output)?;
+        }
+        Judged::CleanInputs(judgement) => print_false_positives(&names, judgement, output)?,
+    }
+    print_unmet_expectations(outcome, unmet, output)
+}
+
+fn names_of_inputs(outcome: &Outcome) -> BTreeMap<Sha256, &str> {
+    outcome
+        .compared
+        .iter()
+        .map(|input| (input.input, input.name.as_str()))
+        .collect()
+}
+
 fn print_clean(
     outcome: &Outcome,
+    names: &BTreeMap<Sha256, &str>,
+    judgement: &CleanJudgement,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    print_false_positives(names, judgement, output)?;
+    print_limits_only_debar_reached(outcome, output)?;
+    print_limits_not_judged(outcome, output)?;
+    writeln!(
+        output,
+        "{} clean inputs compared: {} false positives.",
+        outcome.compared.len(),
+        judgement.false_positives.len()
+    )
+}
+
+fn print_false_positives(
     names: &BTreeMap<Sha256, &str>,
     judgement: &CleanJudgement,
     output: &mut impl Write,
@@ -42,14 +78,7 @@ fn print_clean(
         }
         writeln!(output)?;
     }
-    print_limits_only_debar_reached(outcome, output)?;
-    print_limits_not_judged(outcome, output)?;
-    writeln!(
-        output,
-        "{} clean inputs compared: {} false positives.",
-        outcome.compared.len(),
-        judgement.false_positives.len()
-    )
+    Ok(())
 }
 
 fn print_differences(
@@ -58,12 +87,7 @@ fn print_differences(
     judgement: &Judgement,
     output: &mut impl Write,
 ) -> io::Result<()> {
-    print_section(
-        output,
-        names,
-        "New differences. Each fails the run: fix Debar, or add its line to the known differences once the difference is accepted; a verdict that names no detection of its class can only be fixed.",
-        &judgement.new,
-    )?;
+    print_new_differences(names, judgement, output)?;
     print_section(output, names, "Known differences.", &judgement.known)?;
     print_section(
         output,
@@ -96,22 +120,25 @@ fn print_differences(
     )
 }
 
+fn print_new_differences(
+    names: &BTreeMap<Sha256, &str>,
+    judgement: &Judgement,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    print_section(
+        output,
+        names,
+        "New differences. Each fails the run: fix Debar, or add its line to the known differences once the difference is accepted; a verdict that names no detection of its class can only be fixed.",
+        &judgement.new,
+    )
+}
+
 fn print_additions(
     output: &mut impl Write,
     names: &BTreeMap<Sha256, &str>,
     additions: &AdditionsJudgement,
 ) -> io::Result<()> {
-    if !additions.failing.is_empty() {
-        writeln!(
-            output,
-            "Additions that fail: detections only Debar makes that are not proved, objects only Debar reached whose kind is not admitted, and stronger verdicts no passing detection explains. Each fails the run: fix Debar. A detection passes when the reference makes it on the same content in its own run over the whole input with its limits raised; or, under an admitted kind of object only Debar reached, when an independent extractor finds the object in the input and the reference makes it on that object with no ancestor trusted; or, under an admitted kind, by a person's decision on that one detection, recorded with its evidence."
-        )?;
-        for addition in &additions.failing {
-            print_difference(output, names, &addition.difference)?;
-            writeln!(output, "    fails: {}", failure_text(&addition.failure))?;
-        }
-        writeln!(output)?;
-    }
+    print_failing_additions(names, additions, output)?;
     if !additions.passing.is_empty() {
         writeln!(output, "Additions that pass.")?;
         for addition in &additions.passing {
@@ -133,6 +160,25 @@ fn print_additions(
         )?;
         for rule in &additions.rules_not_used {
             writeln!(output, "    {rule}")?;
+        }
+        writeln!(output)?;
+    }
+    Ok(())
+}
+
+fn print_failing_additions(
+    names: &BTreeMap<Sha256, &str>,
+    additions: &AdditionsJudgement,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    if !additions.failing.is_empty() {
+        writeln!(
+            output,
+            "Additions that fail: detections only Debar makes that are not proved, objects only Debar reached whose kind is not admitted, and stronger verdicts no passing detection explains. Each fails the run: fix Debar. A detection passes when the reference makes it on the same content in its own run over the whole input with its limits raised; or, under an admitted kind of object only Debar reached, when an independent extractor finds the object in the input and the reference makes it on that object with no ancestor trusted; or, under an admitted kind, by a person's decision on that one detection, recorded with its evidence."
+        )?;
+        for addition in &additions.failing {
+            print_difference(output, names, &addition.difference)?;
+            writeln!(output, "    fails: {}", failure_text(&addition.failure))?;
         }
         writeln!(output)?;
     }
@@ -303,11 +349,7 @@ pub fn print_unmet_expectations(
         output,
         "Expectations not met. Each fails the run whatever the known differences and additions say: Debar must report what is required of an input, and nothing on an input where it must claim none."
     )?;
-    let names: BTreeMap<Sha256, &str> = outcome
-        .compared
-        .iter()
-        .map(|input| (input.input, input.name.as_str()))
-        .collect();
+    let names = names_of_inputs(outcome);
     for unmet in unmet {
         let name = names
             .get(&unmet.input())
