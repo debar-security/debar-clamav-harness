@@ -2412,11 +2412,14 @@ const SZDD_FILE: &[u8] = b"SZDD a file that keeps a letter of its name";
 const SZDD_CONTENT: &[u8] = b"what the file that keeps a letter holds";
 const ONENOTE_SECTION: &[u8] = b"\xe4\x52\x5c\x7b a section with a picture";
 const ONENOTE_PICTURE: &[u8] = b"the picture of the section";
-const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 4] = [
+const BINHEX_FILE: &[u8] = b"(This file must be converted with BinHex 4.0) two streams";
+const BINHEX_PART: &[u8] = b"the data fork of the second stream";
+const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 5] = [
     (Extractor::TnefContent, TNEF_FILE, TNEF_BODY),
     (Extractor::HelpFileParts, HELP_FILE, HELP_FILE_STRETCH),
     (Extractor::SzddContent, SZDD_FILE, SZDD_CONTENT),
     (Extractor::OneNoteContent, ONENOTE_SECTION, ONENOTE_PICTURE),
+    (Extractor::BinHexContent, BINHEX_FILE, BINHEX_PART),
 ];
 
 #[test]
@@ -2516,6 +2519,110 @@ fn what_the_reference_reaches_elsewhere_is_never_what_it_leaves_out_of_a_file() 
             "{extractor:?}"
         );
     }
+}
+
+const READ_AGAIN: &[u8] = b"a file Debar reads a second time, further than the reference";
+const FOUND_READING_AGAIN: &[u8] = b"what only the second reading finds";
+
+fn the_file_read_again_and_what_it_holds(whole: Seen) -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .scanning(READ_AGAIN, whole)
+        .scanning(
+            FOUND_READING_AGAIN,
+            sees(
+                Verdict::StrongIndicator,
+                &[(FOUND_READING_AGAIN, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(Extractor::SzddContent, READ_AGAIN, &[FOUND_READING_AGAIN])
+}
+
+#[test]
+fn what_debar_finds_reading_a_file_again_is_proved_in_the_file_itself() {
+    let scratch = Scratch::new("read-again");
+    let request = scratch.request(
+        READ_AGAIN,
+        &[READ_AGAIN, READ_AGAIN, FOUND_READING_AGAIN],
+        "Html.Big",
+    );
+    let reference = the_file_read_again_and_what_it_holds(sees(
+        Verdict::NothingFound,
+        &[(READ_AGAIN, None, &[])],
+    ));
+
+    assert_eq!(
+        proof_of(&scratch, &request, &reference),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(FOUND_READING_AGAIN),
+            scanned_in: content_of(FOUND_READING_AGAIN),
+            links: vec![link(
+                Extractor::SzddContent,
+                &[READ_AGAIN, READ_AGAIN, FOUND_READING_AGAIN]
+            )],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+#[test]
+fn what_the_reference_reaches_in_a_file_debar_reads_again_is_judged_where_the_reference_reaches_it()
+{
+    for (chain, object, on_the_file, on_its_content) in [
+        (vec![READ_AGAIN], READ_AGAIN, ["Html.Big"], ["Html.Small"]),
+        (
+            vec![READ_AGAIN, FOUND_READING_AGAIN],
+            FOUND_READING_AGAIN,
+            ["Html.Small"],
+            ["Html.Big"],
+        ),
+    ] {
+        let scratch = Scratch::new("read-again-and-reached");
+        let reference = the_file_read_again_and_what_it_holds(sees(
+            Verdict::StrongIndicator,
+            &[
+                (READ_AGAIN, None, &on_the_file),
+                (FOUND_READING_AGAIN, Some(0), &on_its_content),
+            ],
+        ));
+
+        assert_eq!(
+            proof_of(
+                &scratch,
+                &scratch.request(READ_AGAIN, &chain, "Html.Big"),
+                &reference
+            ),
+            Proof::Confirmed(Confirmation::InWholeInput {
+                object: content_of(object)
+            })
+        );
+        assert!(matches!(
+            proof_of(
+                &scratch,
+                &scratch.request(READ_AGAIN, &chain, "Html.Invented"),
+                &reference
+            ),
+            Proof::NotConfirmed(Unconfirmed::NotReportedInWholeInput { .. })
+        ));
+    }
+}
+
+#[test]
+fn a_file_read_again_somewhere_else_in_itself_is_never_the_file_it_lies_in() {
+    let scratch = Scratch::new("read-again-below-another");
+    let request = scratch.request(
+        READ_AGAIN,
+        &[FOUND_READING_AGAIN, READ_AGAIN, FOUND_READING_AGAIN],
+        "Html.Big",
+    );
+    let reference = the_file_read_again_and_what_it_holds(sees(
+        Verdict::NothingFound,
+        &[(READ_AGAIN, None, &[])],
+    ));
+
+    assert!(matches!(
+        proof_of(&scratch, &request, &reference),
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
+    ));
 }
 
 const OLE2_DOCUMENT: &[u8] = b"\xd0\xcf\x11\xe0 a document with a stream the reference leaves out";

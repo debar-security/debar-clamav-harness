@@ -58,7 +58,7 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Zip,
         Self::Zip64Entries,
         Self::PdfAttachments,
@@ -78,6 +78,7 @@ impl Extractor {
         Self::ZipMemberRecord,
         Self::EggParts,
         Self::AlzParts,
+        Self::BinHexContent,
     ];
 
     #[must_use]
@@ -102,6 +103,7 @@ impl Extractor {
             Self::ZipMemberRecord => "zip-member-record",
             Self::EggParts => "egg-parts",
             Self::AlzParts => "alz-parts",
+            Self::BinHexContent => "binhex-content",
         }
     }
 
@@ -122,6 +124,7 @@ impl Extractor {
             | Self::EggParts
             | Self::AlzParts
             | Self::TnefContent
+            | Self::BinHexContent
             | Self::ZipMembersListedBehindBytes => true,
             Self::Zip | Self::Rar | Self::ZipMemberRecord => false,
         }
@@ -148,6 +151,7 @@ impl Extractor {
             | Self::EggParts
             | Self::AlzParts
             | Self::TnefContent
+            | Self::BinHexContent
             | Self::ZipMembersListedBehindBytes => true,
         }
     }
@@ -215,6 +219,7 @@ pub enum Extractor {
     ZipMemberRecord,
     EggParts,
     AlzParts,
+    BinHexContent,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -334,9 +339,25 @@ impl AddedDetection {
     }
 
     fn chain(&self) -> Vec<Sha256> {
-        std::iter::once(self.input)
+        let mut chain: Vec<Sha256> = std::iter::once(self.input)
             .chain(self.debar_path.0.iter().copied())
-            .collect()
+            .collect();
+        chain.dedup();
+        chain
+    }
+
+    fn path_to_each_object_of_the_chain(&self) -> Vec<ObjectPath> {
+        let mut paths = vec![ObjectPath::default()];
+        let mut container = self.input;
+        for (object, length) in self.debar_path.0.iter().zip(1..) {
+            if *object != container {
+                paths.push(ObjectPath(
+                    self.debar_path.0.iter().take(length).copied().collect(),
+                ));
+            }
+            container = *object;
+        }
+        paths
     }
 }
 
@@ -822,8 +843,16 @@ impl LoneProofs {
         unreached: &LoneRequest<'_>,
     ) -> Result<Vec<ExtractedLink>, Unconfirmed> {
         let chain = unreached.chain();
+        let paths = unreached
+            .request
+            .detection
+            .path_to_each_object_of_the_chain();
         let mut links = Vec::new();
-        for (position, link) in chain.windows(2).enumerate().skip(unreached.deepest_reached) {
+        for (link, debar_path) in chain
+            .windows(2)
+            .zip(paths.into_iter().skip(1))
+            .skip(unreached.deepest_reached)
+        {
             let (Some(container), Some(object)) = (link.first(), link.get(1)) else {
                 break;
             };
@@ -861,14 +890,7 @@ impl LoneProofs {
                 });
             }
             links.push(ExtractedLink {
-                debar_path: ObjectPath(
-                    chain
-                        .iter()
-                        .skip(1)
-                        .take(position.saturating_add(1))
-                        .copied()
-                        .collect(),
-                ),
+                debar_path,
                 extractors,
             });
         }
