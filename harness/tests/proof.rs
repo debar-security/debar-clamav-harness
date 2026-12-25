@@ -3292,3 +3292,38 @@ fn what_a_listed_member_holds_is_proved_in_a_part_only_debar_reads_too() {
         );
     }
 }
+
+#[test]
+fn an_object_debar_invented_in_a_file_the_reference_reads_again_is_refused() {
+    let scratch = Scratch::new("nested-invented");
+    for path in [
+        &[READ_AGAIN_BY_BOTH, READ_AGAIN_BY_BOTH, HELD_BY_IT][..],
+        &[READ_AGAIN_BY_BOTH, HELD_BY_IT][..],
+    ] {
+        let reference = ReferenceStandIn::default()
+            .scanning(
+                READ_AGAIN_BY_BOTH,
+                sees(
+                    Verdict::NothingFound,
+                    &[
+                        (READ_AGAIN_BY_BOTH, None, &[]),
+                        (READ_AGAIN_BY_BOTH, Some(0), &[]),
+                    ],
+                ),
+            )
+            .scanning(
+                HELD_BY_IT,
+                sees(
+                    Verdict::StrongIndicator,
+                    &[(HELD_BY_IT, None, &["Html.Big"])],
+                ),
+            );
+        scratch.export(HELD_BY_IT);
+        let proof = proof_of(
+            &scratch,
+            &scratch.request(READ_AGAIN_BY_BOTH, path, "Html.Big"),
+            &reference,
+        );
+        assert!(matches!(proof, Proof::NotConfirmed(_)), "{proof:?}");
+    }
+}

@@ -485,7 +485,7 @@ Each scan is also bounded by the observer's `--wall-clock-limit 900`: a scan sti
 
     A file or its content larger than the bound, or a block that needs more than 1 GiB of history, writes `compressed-streams.stopped` and credits nothing. Content is written as it is decoded, so a small file that unpacks to much takes no memory for it. `observer/test-independent-compressed-streams` tests these, in this repository's checks and in the image. As with a mail part, what lies inside is admitted with it.
 
-  - `pdf-stream`: a stream of a PDF as qpdf decodes it, where the PDF starts at the container's first byte. The extractor credits only what it is sure of, and records in `pdf-streams.failed` what it is not:
+  - `pdf-stream`: a stream of a PDF as qpdf decodes it, where the PDF starts at the container's first byte. The extractor credits what qpdf decodes without a warning, and records in `pdf-streams.failed` what it does not credit. qpdf says nothing of a wrong Adler-32 checksum, nor of LZW, base-85 or hexadecimal data without its end mark: what it decodes of those counts.
     - `damaged-structure`: qpdf warns of anything in the document, so none of its streams counts.
     - `undecoded-filter`: a filter qpdf leaves in place, as it does an image's, or data kept in another file.
     - `predictor`, `unread-parameters`: qpdf also undoes the predictor its filter's parameters name, which the reference does not, so a detection in such a stream fails until a person looks at it.
