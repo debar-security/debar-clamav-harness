@@ -2503,6 +2503,69 @@ fn an_object_only_debar_reached_in_a_compressed_file_fails_every_job_but_the_one
     }
 }
 
+const PDF_TYPE: &str = "CL_TYPE_PDF";
+
+fn a_pdf_stream_holding_an_archive_and_its_member() -> Vec<Difference> {
+    vec![
+        only_in_debar_at(&[7], "CL_TYPE_ZIP", PDF_TYPE),
+        only_in_debar_at(&[7, 8], "CL_TYPE_HTML", "CL_TYPE_ZIP"),
+        detected_at(&[7]),
+        detected_at(&[7, 8]),
+    ]
+}
+
+#[test]
+fn the_committed_additions_admit_a_stream_of_a_pdf_and_what_lies_in_it() {
+    let member_only = [0, 1, 3]
+        .map(|at| a_pdf_stream_holding_an_archive_and_its_member()[at].clone())
+        .to_vec();
+
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions-pdf-streams.jsonl")],
+            &[(&[7], Extractor::PdfStreams), (&[7, 8], Extractor::Zip)],
+            member_only,
+        ),
+        []
+    );
+}
+
+#[test]
+fn a_detection_in_a_stream_of_a_pdf_fails_while_only_another_extractor_found_the_stream() {
+    let member_only = [0, 1, 3]
+        .map(|at| a_pdf_stream_holding_an_archive_and_its_member()[at].clone())
+        .to_vec();
+
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions-pdf-streams.jsonl")],
+            &[(&[7], Extractor::Zip), (&[7, 8], Extractor::Zip)],
+            member_only,
+        ),
+        [failing(
+            detected_at(&[7, 8]),
+            AdditionFailure::AdmittedCauseNotVerified {
+                debar_path: ObjectPath(vec![sha(7)]),
+                extractors: BTreeSet::from([Extractor::Zip]),
+            }
+        )]
+    );
+}
+
+#[test]
+fn an_object_only_debar_reached_in_a_pdf_fails_every_job_but_the_one_over_its_streams() {
+    let invented = only_in_debar_at(&[7], "CL_TYPE_BINARY_DATA", PDF_TYPE);
+
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions.jsonl")],
+            &[(&[7], Extractor::Zip)],
+            vec![invented.clone()],
+        ),
+        [failing(invented, AdditionFailure::NotListed)]
+    );
+}
+
 #[test]
 fn a_rule_that_admits_nothing_in_a_run_is_reported_and_one_that_admits_an_object_is_not() {
     let judgement = judge(

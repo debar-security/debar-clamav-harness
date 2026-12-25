@@ -70,6 +70,7 @@ pub enum AdmittedCause {
     CompressedStreams,
     BinHexContent,
     SymbianContent,
+    PdfStream,
 }
 
 struct VerifiedLink {
@@ -621,12 +622,12 @@ fn admitted_cause(
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, tnef-content, zip-member-listed-behind-bytes, compressed-streams, binhex-content, symbian-content, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, tnef-content, zip-member-listed-behind-bytes, compressed-streams, binhex-content, symbian-content, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
             )
         }),
         _ => Err(malformed(
             line,
-            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, tnef-content, zip-member-listed-behind-bytes, compressed-streams, binhex-content, symbian-content, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
+            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, tnef-content, zip-member-listed-behind-bytes, compressed-streams, binhex-content, symbian-content, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
         )),
     }
 }
@@ -648,7 +649,7 @@ fn refuse_an_unverified_cause_naming_no_content(
 }
 
 impl AdmittedCause {
-    const ALL: [Self; 22] = [
+    const ALL: [Self; 23] = [
         Self::Zip64Entry,
         Self::PdfAttachment,
         Self::RarExtraContent,
@@ -671,6 +672,7 @@ impl AdmittedCause {
         Self::CompressedStreams,
         Self::BinHexContent,
         Self::SymbianContent,
+        Self::PdfStream,
     ];
 
     #[must_use]
@@ -698,6 +700,7 @@ impl AdmittedCause {
             Self::CompressedStreams => "compressed-streams",
             Self::BinHexContent => "binhex-content",
             Self::SymbianContent => "symbian-content",
+            Self::PdfStream => "pdf-stream",
         }
     }
 
@@ -730,6 +733,7 @@ impl AdmittedCause {
             Self::CompressedStreams => Some(Extractor::CompressedStreams),
             Self::BinHexContent => Some(Extractor::BinHexContent),
             Self::SymbianContent => Some(Extractor::SymbianContent),
+            Self::PdfStream => Some(Extractor::PdfStreams),
             Self::UpxLzmaImage => None,
         }
     }
@@ -778,7 +782,8 @@ impl AdmittedCause {
             | Self::TnefContent
             | Self::BinHexContent
             | Self::SymbianContent
-            | Self::ZipMemberListedBehindBytes => {
+            | Self::ZipMemberListedBehindBytes
+            | Self::PdfStream => {
                 inside.is_some_and(|container| container.verified_causes.contains(&self))
                     && !link.extractors.is_empty()
             }
@@ -807,7 +812,8 @@ impl AdmittedCause {
             | Self::TnefContent
             | Self::BinHexContent
             | Self::SymbianContent
-            | Self::ZipMemberListedBehindBytes => true,
+            | Self::ZipMemberListedBehindBytes
+            | Self::PdfStream => true,
             Self::Zip64Entry
             | Self::PdfAttachment
             | Self::RarExtraContent

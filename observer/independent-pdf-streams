@@ -1,0 +1,99 @@
+#!/usr/bin/python3 -I
+import json
+import os
+import subprocess
+import sys
+
+NOT_A_PDF = 3
+STOPPED_BY_A_LIMIT = 4
+MOST_STREAMS = 100000
+MOST_JSON_BYTES = 256 << 20
+DECODES_ONLY_BYTES = "generalized"
+NOTHING = "none"
+
+
+class NotSureOfTheDocument(Exception):
+    pass
+
+
+class NotSureOfTheStream(Exception):
+    pass
+
+
+class TooLarge(Exception):
+    pass
+
+
+def streams_as_qpdf_reads(source, decoded_by, *written_to):
+    listing = subprocess.run(
+        ["qpdf", "--json=2", "--json-key=qpdf", f"--decode-level={decoded_by}", *written_to, "--", source],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+    )
+    if listing.returncode < 0:
+        raise TooLarge
+    if listing.returncode != 0 or listing.stderr:
+        raise NotSureOfTheDocument
+    if len(listing.stdout) > MOST_JSON_BYTES:
+        raise TooLarge
+    objects = json.loads(listing.stdout)["qpdf"][1]
+    return {name: value["stream"] for name, value in objects.items() if "stream" in value}
+
+
+def as_a_list(value):
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def data_surely_of(as_written, decoded):
+    parameters = as_a_list(as_written.get("/DecodeParms", as_written.get("/DP")))
+    if any(not isinstance(given, dict) for given in parameters if given is not None):
+        raise NotSureOfTheStream("unread-parameters")
+    if any(given.get("/Predictor", 1) != 1 for given in parameters if given):
+        raise NotSureOfTheStream("predictor")
+    if "/Filter" in decoded["dict"] or "/F" in as_written:
+        raise NotSureOfTheStream("undecoded-filter")
+    return decoded["datafile"]
+
+
+def main():
+    source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as file:
+        if file.read(5) != b"%PDF-":
+            return NOT_A_PDF
+    if os.path.getsize(source) > largest:
+        return STOPPED_BY_A_LIMIT
+    held = f"{directory}/held"
+    with open(directory + ".failed", "w", encoding="ascii") as not_sure:
+        try:
+            as_written = streams_as_qpdf_reads(source, NOTHING, "--json-stream-data=none")
+            if len(as_written) > MOST_STREAMS:
+                return STOPPED_BY_A_LIMIT
+            decoded = streams_as_qpdf_reads(
+                source, DECODES_ONLY_BYTES, "--json-stream-data=file", f"--json-stream-prefix={held}"
+            )
+            if as_written.keys() != decoded.keys():
+                raise NotSureOfTheDocument
+        except NotSureOfTheDocument:
+            not_sure.write("0\tdamaged-structure\n")
+            decoded = {}
+        kept = {}
+        for number, (name, stream) in enumerate(decoded.items(), 1):
+            try:
+                kept[data_surely_of(as_written[name]["dict"], stream)] = number
+            except NotSureOfTheStream as reason:
+                not_sure.write(f"{number}\t{reason}\n")
+    for name in os.listdir(directory):
+        path = f"{directory}/{name}"
+        if path in kept and os.path.getsize(path) > 0:
+            os.rename(path, f"{directory}/{kept[path]}")
+        else:
+            os.unlink(path)
+    return 0
+
+
+try:
+    sys.exit(main())
+except (MemoryError, RecursionError, TooLarge):
+    sys.exit(STOPPED_BY_A_LIMIT)

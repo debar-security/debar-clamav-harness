@@ -100,7 +100,8 @@ on:
           databases fixtures/own-types-databases), mail-links (messages with links for each
           kind of line in the lists of monitored and allowed addresses, and others no line
             reports, to scan with the databases fixtures/mail-links-databases), disk-images (ISO 9660 and
-            UDF disk images with files the reference leaves out, and those it reads whole), zip-damage (ZIP and
+            UDF disk images with files the reference leaves out, and those it reads whole), pdf-streams (PDFs with an
+          attached file the reference does not read whole, and look-alikes it does), zip-damage (ZIP and
           Office Open XML archives with a member whose compressed data is damaged part way, and
           the look-alikes the reference scans or that hold nothing to scan), zip-behind-bytes (ZIP
           archives behind other bytes, such as Java module files, with members only the directory
