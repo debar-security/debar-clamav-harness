@@ -71,6 +71,14 @@ class ComparisonJob(unittest.TestCase):
             ("--expectations", f"{self.harness}/two.jsonl"),
             *self.always(**{"matching": "first", "scan-options": "--raw-only --max-files 3", "at-once": "4"})])
 
+    def test_the_answers_to_use_to_ask_again_and_to_write_reach_the_harness(self):
+        status, calls = self.run_job(KEPT_ANSWERS="/kept", ASK="everything", ANSWERS_WRITTEN_TO="/used", ASKED_AT="17")
+
+        self.assertEqual(status, 0)
+        self.assertEqual(self.options_of(calls), [
+            ("--input", "comparisons/one/fixtures"), ("--kept-answers", "/kept"), ("--ask", "everything"),
+            ("--write-answers", "/used"), ("--asked-at", "17"), *self.always()])
+
     def test_built_inputs_are_compared_with_their_manifest(self):
         for given, built in (({}, ("1000000", "0", "2000")),
                              ({"EXTENDED_SAMPLE": "0", "LOGICAL_SAMPLE": "9", "BOUNDARY_SAMPLE": "3"}, ("0", "9", "3"))):
