@@ -98,7 +98,7 @@ on:
           samples of each packer it unpacks, decoded from its pinned source), own-types (archives
           before, beside and after the marks of an operator's own file types, to scan with the
           databases fixtures/own-types-databases), regular-expressions (for each form of a regular
-          expression a file it matches and one it does not, and archives with such entry names, to scan with the databases
+          expression a file it matches and one it does not, archives with such entry names, and mail with such links, to scan with the databases
           fixtures/regular-expression-databases), mail-links (messages with links for each
           kind of line in the lists of monitored and allowed addresses, and others no line
             reports, to scan with the databases fixtures/mail-links-databases), disk-images (ISO 9660 and

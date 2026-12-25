@@ -1,0 +1,10 @@
+X:.+:.*rangetoitslastbyte\.allowed\.or[a-g]
+X:.+:.*rangepastitsbyte\.allowed\.or[a-h]
+X:.+:.*rangewithinanam[a-e]\.allowed\.org
+X:.+:.*namedclass\.allowed\.[[:alpha:]]rg
+X:^elsewhere\.test:www\.startoftheaddress\.allowed\.org
+X:.+:.*wordend\.allowed\.org\>
+X:.+:.*acount\.allowed\.o{1}rg
+X:.+:.*aplus\.allowed\.o+rg
+X:(?i)caseless\.allowed\.org
+X:.+:.*\<wordstartpastthetext\.allowed.+org

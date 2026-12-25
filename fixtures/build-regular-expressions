@@ -42,6 +42,11 @@ ENTRY_NAMES = (
     ("repeated-no-times", "nought", "noxught"),
 )
 
+ADDRESSES = (
+    "rangetoitslastbyte", "rangepastitsbyte", "rangewithinaname", "namedclass",
+    "startoftheaddress", "wordend", "acount", "aplus", "caseless", "wordstartpastthetext",
+)
+
 for name, matching, other in FORMS:
     for outcome, text in (("matches", matching), ("does-not-match", other)):
         with open(f"{destination}/expression-{name}-{outcome}.bin", "wb") as file:
@@ -52,4 +57,13 @@ for name, matching, other in ENTRY_NAMES:
         path = f"{destination}/entry-name-{name}-{outcome}.zip"
         with zipfile.ZipFile(path, "w") as archive:
             archive.writestr(zipfile.ZipInfo(entry), b"what the entry holds\n")
+
+for name in ADDRESSES:
+    for kind in ("monitored", "allowed"):
+        with open(f"{destination}/address-{kind}-{name}.eml", "wb") as file:
+            file.write(
+                b"From: a@sender.test\r\nSubject: s\r\nMIME-Version: 1.0\r\nContent-Type: text/html\r\n\r\n"
+                b'<html><body><a href="http://elsewhere.test/x">'
+                + f"www.{name}.{kind}.org</a></body></html>\r\n".encode()
+            )
 PYTHON
