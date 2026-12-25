@@ -1,0 +1,9 @@
+Own.Macro.Counted;Engine:51-255,Target:0;0&1;4d4143524f2d;${6-9}1$
+Own.Macro.CountedTwice;Engine:51-255,Target:0;0&1>1;4d4143524f2d;${6-9}1$
+Own.Macro.TwoLeft;Engine:51-255,Target:0;0=2&(1=0|1>0);4d4143524f2d;${6-9}1$
+Own.Macro.NoneFollowed;Engine:51-255,Target:0;0=1&1=0;4d4143524f2d;${6-9}1$
+Own.Macro.InParts;Engine:51-255,Target:0;0&1;50415254{1-4}2d4f4e45;${9-20}2$
+Own.Macro.AfterAnother;Engine:51-255,Target:0;0&1&2;545749434521;${6-9}1$;${0-4}2$
+Own.Macro.AfterAnExpression;Engine:51-255,Target:0;0&1&2;45585052;0/EXPR[0-9]/g;${5-8}2$
+Own.Macro.WrittenFirst;Engine:51-255,Target:0;0&1;${6-9}1$;4d4143524f2d
+Own.Boundary.InASubsignature;Engine:51-255,Target:0;0&1;53554253(W){1-3}(B)4544474521;4d41524b
