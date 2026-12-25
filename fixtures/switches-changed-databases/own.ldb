@@ -1,0 +1,11 @@
+Expression.Plain;Engine:81-255,Target:0;0&1;464c41474d41524b;0/word one/
+Expression.CaselessFlag;Engine:81-255,Target:0;0&1;464c41474d41524b;0/WORD one/i
+Expression.DotAllFlag;Engine:81-255,Target:0;0&1;464c41474d41524b;0/one.word/s
+Expression.MultilineFlag;Engine:81-255,Target:0;0&1;464c41474d41524b;0/^word two$/m
+Expression.ExtendedFlag;Engine:81-255,Target:0;0&1;464c41474d41524b;0/wo rd/x
+Expression.UngreedyFlag;Engine:81-255,Target:0;0&1;464c41474d41524b;0/FLAGMARK .*(?=word)word one$/Ums
+Expression.AnchoredFlag;Engine:81-255,Target:0;0&(1=0);464c41474d41524b;0/word/A
+Expression.EveryMatchFlag;Engine:81-255,Target:0;0&(1>1);464c41474d41524b;0/word/g
+Expression.OneMatch;Engine:81-255,Target:0;0&(1=1);464c41474d41524b;0/word/g
+Expression.RollingFlag;Engine:81-255,Target:0;0&1;464c41474d41524b;2:0/word/r
+Expression.EncompassingFlag;Engine:81-255,Target:0;0&(1=0);464c41474d41524b;0,7:0/word/e

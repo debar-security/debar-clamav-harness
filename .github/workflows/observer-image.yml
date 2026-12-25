@@ -982,6 +982,15 @@ jobs:
           test ! -e "$RUNNER_TEMP/onenote-extracted/onenote-content-none-in-a-text.txt/onenote-content.stopped"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Credit only the parts of old archives the extractor is sure of, with the image's own programs
+        run: |
+          docker run --rm --network none \
+            --volume "$PWD/observer/test-independent-old-archive-parts:/test-independent-old-archive-parts:ro" \
+            --volume "$PWD/fixtures:/fixtures:ro" \
+            --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            -I /test-independent-old-archive-parts /usr/local/bin /fixtures
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
       - name: Log in to the GitHub container registry
         run: echo "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
         env:

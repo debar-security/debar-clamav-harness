@@ -232,21 +232,25 @@ def run_logged(workspace, command, directory, log_path):
                               pass_fds=[workspace.lock.fileno()]).returncode
 
 
-def prepare_checkout(workspace, checkout, build, log_path):
-    (checkout / "target").mkdir(exist_ok=True)
-    for command in ([str(workspace.harness / "fetch-crates"), str(checkout)], build):
-        if run_logged(workspace, command, checkout, log_path) != 0:
-            return f"{' '.join(command)} failed in {checkout}; the end of {log_path}:\n{last_lines(log_path)}"
-    return None
+def failure_of(workspace, command, checkout, log_path):
+    if run_logged(workspace, command, checkout, log_path) == 0:
+        return None
+    return f"{' '.join(command)} failed in {checkout}; the end of {log_path}:\n{last_lines(log_path)}"
 
 
 def prepare(workspace):
     output_of([str(workspace.harness / "check-debar-limit-names"), str(workspace.debar)], workspace.directory,
               environment_of_a_program())
+    checkouts = [workspace.debar, workspace.harness]
+    logs = [workspace.directory / DEBAR_BUILD_LOG, workspace.directory / HARNESS_BUILD_LOG]
+    for checkout, log_path in zip(checkouts, logs):
+        (checkout / "target").mkdir(exist_ok=True)
+        fetch = [str(workspace.harness / "fetch-crates"), str(checkout)]
+        failure = failure_of(workspace, fetch, checkout, log_path)
+        if failure:
+            raise CannotCompare(failure)
     with concurrent.futures.ThreadPoolExecutor() as builds:
-        failures = list(builds.map(prepare_checkout, [workspace, workspace], [workspace.debar, workspace.harness],
-                                   [DEBAR_BUILD, HARNESS_BUILD],
-                                   [workspace.directory / DEBAR_BUILD_LOG, workspace.directory / HARNESS_BUILD_LOG]))
+        failures = list(builds.map(failure_of, [workspace, workspace], [DEBAR_BUILD, HARNESS_BUILD], checkouts, logs))
     if any(failures):
         raise CannotCompare("\n".join(failure for failure in failures if failure))
 

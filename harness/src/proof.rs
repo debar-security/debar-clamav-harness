@@ -58,7 +58,7 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Zip,
         Self::Zip64Entries,
         Self::PdfAttachments,
@@ -71,6 +71,7 @@ impl Extractor {
         Self::SzddContent,
         Self::OneNoteContent,
         Self::ZipContentBeforeDamage,
+        Self::LhaParts,
     ];
 
     #[must_use]
@@ -88,6 +89,7 @@ impl Extractor {
             Self::SzddContent => "szdd-content",
             Self::OneNoteContent => "onenote-content",
             Self::ZipContentBeforeDamage => "zip-content-before-damage",
+            Self::LhaParts => "lha-parts",
         }
     }
 
@@ -102,7 +104,8 @@ impl Extractor {
             | Self::HelpFileParts
             | Self::SzddContent
             | Self::OneNoteContent
-            | Self::ZipContentBeforeDamage => true,
+            | Self::ZipContentBeforeDamage
+            | Self::LhaParts => true,
             Self::Zip | Self::Rar => false,
         }
     }
@@ -163,6 +166,7 @@ pub enum Extractor {
     SzddContent,
     OneNoteContent,
     ZipContentBeforeDamage,
+    LhaParts,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
