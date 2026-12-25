@@ -952,25 +952,25 @@ jobs:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Find the stream of a PDF decoded, never in a damaged PDF or in a file that is not one
         run: |
-          mkdir -p "$RUNNER_TEMP/streams-input" "$RUNNER_TEMP/streams-extracted"
-          chmod 777 "$RUNNER_TEMP/streams-extracted"
-          fixtures/build-pdf-streams "$RUNNER_TEMP/streams-input"
-          printf 'words' > "$RUNNER_TEMP/streams-input/text"
+          mkdir -p "$RUNNER_TEMP/pdf-streams-input" "$RUNNER_TEMP/pdf-streams-extracted"
+          chmod 777 "$RUNNER_TEMP/pdf-streams-extracted"
+          fixtures/build-pdf-streams "$RUNNER_TEMP/pdf-streams-input"
+          printf 'words' > "$RUNNER_TEMP/pdf-streams-input/text"
           whole=pdf-streams-typed.pdf
-          head -c -40 "$RUNNER_TEMP/streams-input/$whole" > "$RUNNER_TEMP/streams-input/damaged.pdf"
+          head -c -40 "$RUNNER_TEMP/pdf-streams-input/$whole" > "$RUNNER_TEMP/pdf-streams-input/damaged.pdf"
           set --
           for name in "$whole" damaged.pdf text; do set -- "$@" "/input/$name" "/extracted/$name"; done
           docker run --rm --network none \
-            --volume "$RUNNER_TEMP/streams-input:/input:ro" \
-            --volume "$RUNNER_TEMP/streams-extracted:/extracted" \
+            --volume "$RUNNER_TEMP/pdf-streams-input:/input:ro" \
+            --volume "$RUNNER_TEMP/pdf-streams-extracted:/extracted" \
             --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
-          test "$(find "$RUNNER_TEMP/streams-extracted/$whole/pdf-streams" -type f | wc -l)" -eq 1
-          grep --quiet "$(sha256sum "$RUNNER_TEMP/streams-extracted/$whole/pdf-streams/1" | cut -d ' ' -f 1)" debar-expected-pdf-streams.jsonl
-          grep --quiet "damaged-structure" "$RUNNER_TEMP/streams-extracted/damaged.pdf/pdf-streams.failed"
-          test -z "$(find "$RUNNER_TEMP/streams-extracted/damaged.pdf/pdf-streams" -type f)"
-          test -f "$RUNNER_TEMP/streams-extracted/text/extraction.finished"
-          test ! -e "$RUNNER_TEMP/streams-extracted/text/pdf-streams.opened"
-          test ! -e "$RUNNER_TEMP/streams-extracted/text/pdf-streams.stopped"
+          test "$(find "$RUNNER_TEMP/pdf-streams-extracted/$whole/pdf-streams" -type f | wc -l)" -eq 1
+          grep --quiet "$(sha256sum "$RUNNER_TEMP/pdf-streams-extracted/$whole/pdf-streams/1" | cut -d ' ' -f 1)" debar-expected-pdf-streams.jsonl
+          grep --quiet "damaged-structure" "$RUNNER_TEMP/pdf-streams-extracted/damaged.pdf/pdf-streams.failed"
+          test -z "$(find "$RUNNER_TEMP/pdf-streams-extracted/damaged.pdf/pdf-streams" -type f)"
+          test -f "$RUNNER_TEMP/pdf-streams-extracted/text/extraction.finished"
+          test ! -e "$RUNNER_TEMP/pdf-streams-extracted/text/pdf-streams.opened"
+          test ! -e "$RUNNER_TEMP/pdf-streams-extracted/text/pdf-streams.stopped"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Credit only what a damaged ZIP member surely held, with the image's own Python and zlib
