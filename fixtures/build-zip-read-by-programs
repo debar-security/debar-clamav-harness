@@ -1,0 +1,106 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import gzip
+import struct
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from zip_archives import DEFLATED, STORED, Member, archive, end_record, filler
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+LOCAL_HEADER_MARK = b"PK\x03\x04"
+END_RECORD_MARK = b"PK\x05\x06"
+PACKED_SIZE_AT = 18
+COMMENT_LENGTH = 2
+
+
+def detected(seed, method=DEFLATED, flags=8):
+    return Member("tool.bin", filler(600, seed) + GENERIC + filler(200, f"what follows in {seed}"), method, flags)
+
+
+def words(seed, length=300):
+    return Member("words.txt", filler(length, f"the words beside {seed}"), flags=0)
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def two_directories(first, second, places_count_from_the_directory):
+    records = first.record() + first.listing(0)
+    second_directory_at = len(records) + len(second.record())
+    moved = second_directory_at - len(first.record()) if places_count_from_the_directory else 0
+    listing = second.listing(len(records) - moved)
+    return records + second.record() + listing + end_record(1, len(listing), len(first.record()))
+
+
+def with_no_size_in_the_second_header(content):
+    at = content.index(LOCAL_HEADER_MARK, 1) + PACKED_SIZE_AT
+    return content[:at] + bytes(4) + content[at + 4 :]
+
+
+def with_a_comment(content, comment):
+    return content[:-COMMENT_LENGTH] + struct.pack("<H", len(comment)) + comment
+
+
+write(
+    "zip-programs-places-from-the-directory.zip",
+    two_directories(words("a member counted from the directory", 2000), detected("a member counted from the directory"), True),
+)
+write(
+    "zip-programs-places-from-the-first-byte.zip",
+    two_directories(
+        words("a member counted from the first byte"), detected("a member counted from the first byte"), False
+    ),
+)
+write(
+    "zip-programs-a-stored-member.zip",
+    two_directories(words("a stored member"), detected("a stored member", STORED), False),
+)
+write(
+    "zip-programs-behind-a-member.zip",
+    words("an archive behind a member").record() + archive(detected("an archive behind a member")),
+)
+write(
+    "zip-programs-first-of-two-archives.zip",
+    archive(words("the first of two archives"), before=archive(detected("the first of two archives"))),
+)
+write(
+    "zip-programs-size-only-in-the-directory.zip",
+    with_no_size_in_the_second_header(
+        archive(words("a size only the directory gives"), detected("a size only the directory gives", flags=0))
+    ),
+)
+write(
+    "zip-programs-header-without-its-mark.bin",
+    bytes(4) + archive(detected("a header without its mark"), words("a header without its mark"))[4:],
+)
+inside = two_directories(words("an archive inside a gzip file"), detected("an archive inside a gzip file"), False)
+write("zip-programs-inside-a-gzip-file.gz", gzip.compress(inside, mtime=0))
+
+ordinary = [words("an ordinary archive"), detected("an ordinary archive")]
+write("zip-programs-none-in-an-ordinary-archive.zip", archive(*ordinary))
+write(
+    "zip-programs-none-beside-an-archive-stored-inside.zip",
+    archive(words("a stored archive"), Member("inside.zip", archive(detected("a stored archive", flags=0)), STORED, flags=0)),
+)
+write(
+    "zip-programs-none-before-other-bytes.zip",
+    archive(words("bytes behind an archive"), detected("bytes behind an archive")) + b"\r\nbytes behind the archive\r\n",
+)
+write(
+    "zip-programs-none-beside-a-mark-in-the-comment.zip",
+    with_a_comment(
+        archive(words("a mark in a comment"), detected("a mark in a comment")),
+        b"a comment that holds " + END_RECORD_MARK + b", the mark of an end record, and more words behind it",
+    ),
+)
+PYTHON
