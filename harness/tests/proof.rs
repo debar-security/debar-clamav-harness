@@ -14,8 +14,9 @@ use harness::difference::{Difference, DifferenceKind, ObjectPath};
 use harness::inputs::Inputs;
 use harness::observer::ObserverError;
 use harness::proof::{
-    AddedDetection, Confirmation, ExtractedLink, Extractor, Proof, ProofError, ProofReference,
-    ProofRequest, Proofs, ProvableIn, ReachedElsewhere, Unconfirmed, proof_requests, prove,
+    AddedDetection, Confirmation, ExtractedLink, Extractor, FoundObject, ObjectRequest, Proof,
+    ProofError, ProofReference, ProofRequest, Proofs, ProvableIn, ReachedElsewhere, Unconfirmed,
+    find_objects, proof_requests, prove,
 };
 use harness::ratchet::{Additions, KnownDifferences, judge};
 use harness::run::ComparedInput;
@@ -2412,11 +2413,31 @@ const SZDD_FILE: &[u8] = b"SZDD a file that keeps a letter of its name";
 const SZDD_CONTENT: &[u8] = b"what the file that keeps a letter holds";
 const ONENOTE_SECTION: &[u8] = b"\xe4\x52\x5c\x7b a section with a picture";
 const ONENOTE_PICTURE: &[u8] = b"the picture of the section";
-const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 4] = [
+const TWO_BZIP2_STREAMS: &[u8] = b"BZh9 a stream the reference reads, and one it leaves out";
+const EVERY_STREAM: &[u8] = b"what both streams decode to, one after another";
+const BINHEX_FILE: &[u8] = b"(This file must be converted with BinHex 4.0) two streams";
+const BINHEX_PART: &[u8] = b"the data fork of the second stream";
+const SYMBIAN_FILE: &[u8] = b"\x7a\x1a\x20\x10 a package of Symbian 9";
+const SYMBIAN_PART: &[u8] = b"a file of the package of Symbian 9";
+const INSTALL_SHIELD_FILE: &[u8] = b"ISSetupStream\0 the files of a setup";
+const INSTALL_SHIELD_PART: &[u8] = b"a file of the setup stream";
+const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 8] = [
     (Extractor::TnefContent, TNEF_FILE, TNEF_BODY),
     (Extractor::HelpFileParts, HELP_FILE, HELP_FILE_STRETCH),
     (Extractor::SzddContent, SZDD_FILE, SZDD_CONTENT),
     (Extractor::OneNoteContent, ONENOTE_SECTION, ONENOTE_PICTURE),
+    (
+        Extractor::CompressedStreams,
+        TWO_BZIP2_STREAMS,
+        EVERY_STREAM,
+    ),
+    (Extractor::BinHexContent, BINHEX_FILE, BINHEX_PART),
+    (
+        Extractor::InstallShieldContent,
+        INSTALL_SHIELD_FILE,
+        INSTALL_SHIELD_PART,
+    ),
+    (Extractor::SymbianContent, SYMBIAN_FILE, SYMBIAN_PART),
 ];
 
 #[test]
@@ -2518,6 +2539,408 @@ fn what_the_reference_reaches_elsewhere_is_never_what_it_leaves_out_of_a_file() 
     }
 }
 
+const READ_AGAIN: &[u8] = b"a file Debar reads a second time, further than the reference";
+const FOUND_READING_AGAIN: &[u8] = b"what only the second reading finds";
+
+fn the_file_read_again_and_what_it_holds(whole: Seen) -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .scanning(READ_AGAIN, whole)
+        .scanning(
+            FOUND_READING_AGAIN,
+            sees(
+                Verdict::StrongIndicator,
+                &[(FOUND_READING_AGAIN, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(Extractor::SzddContent, READ_AGAIN, &[FOUND_READING_AGAIN])
+}
+
+#[test]
+fn what_debar_finds_reading_a_file_again_is_proved_in_the_file_itself() {
+    let scratch = Scratch::new("read-again");
+    let request = scratch.request(
+        READ_AGAIN,
+        &[READ_AGAIN, READ_AGAIN, FOUND_READING_AGAIN],
+        "Html.Big",
+    );
+    let reference = the_file_read_again_and_what_it_holds(sees(
+        Verdict::NothingFound,
+        &[(READ_AGAIN, None, &[])],
+    ));
+
+    assert_eq!(
+        proof_of(&scratch, &request, &reference),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(FOUND_READING_AGAIN),
+            scanned_in: content_of(FOUND_READING_AGAIN),
+            links: vec![link(
+                Extractor::SzddContent,
+                &[READ_AGAIN, READ_AGAIN, FOUND_READING_AGAIN]
+            )],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+#[test]
+fn what_the_reference_reaches_in_a_file_debar_reads_again_is_judged_where_the_reference_reaches_it()
+{
+    for (chain, object, on_the_file, on_its_content) in [
+        (vec![READ_AGAIN], READ_AGAIN, ["Html.Big"], ["Html.Small"]),
+        (
+            vec![READ_AGAIN, FOUND_READING_AGAIN],
+            FOUND_READING_AGAIN,
+            ["Html.Small"],
+            ["Html.Big"],
+        ),
+    ] {
+        let scratch = Scratch::new("read-again-and-reached");
+        let reference = the_file_read_again_and_what_it_holds(sees(
+            Verdict::StrongIndicator,
+            &[
+                (READ_AGAIN, None, &on_the_file),
+                (FOUND_READING_AGAIN, Some(0), &on_its_content),
+            ],
+        ));
+
+        assert_eq!(
+            proof_of(
+                &scratch,
+                &scratch.request(READ_AGAIN, &chain, "Html.Big"),
+                &reference
+            ),
+            Proof::Confirmed(Confirmation::InWholeInput {
+                object: content_of(object)
+            })
+        );
+        assert!(matches!(
+            proof_of(
+                &scratch,
+                &scratch.request(READ_AGAIN, &chain, "Html.Invented"),
+                &reference
+            ),
+            Proof::NotConfirmed(Unconfirmed::NotReportedInWholeInput { .. })
+        ));
+    }
+}
+
+#[test]
+fn a_file_read_again_somewhere_else_in_itself_is_never_the_file_it_lies_in() {
+    let scratch = Scratch::new("read-again-below-another");
+    let request = scratch.request(
+        READ_AGAIN,
+        &[FOUND_READING_AGAIN, READ_AGAIN, FOUND_READING_AGAIN],
+        "Html.Big",
+    );
+    let reference = the_file_read_again_and_what_it_holds(sees(
+        Verdict::NothingFound,
+        &[(READ_AGAIN, None, &[])],
+    ));
+
+    assert!(matches!(
+        proof_of(&scratch, &request, &reference),
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
+    ));
+}
+
+const READ_AGAIN_BY_BOTH: &[u8] = b"a file the reference reads again as another type, below itself";
+const HELD_BY_IT: &[u8] = b"what the file holds";
+
+#[test]
+fn a_detection_the_reference_does_not_make_reading_the_file_again_is_refused() {
+    let scratch = Scratch::new("nested-refused");
+    let reference = ReferenceStandIn::default().scanning(
+        READ_AGAIN_BY_BOTH,
+        sees(
+            Verdict::StrongIndicator,
+            &[
+                (READ_AGAIN_BY_BOTH, None, &["Html.Big"]),
+                (READ_AGAIN_BY_BOTH, Some(0), &["Html.Small"]),
+            ],
+        ),
+    );
+    let proof = proof_of(
+        &scratch,
+        &scratch.request(READ_AGAIN_BY_BOTH, &[READ_AGAIN_BY_BOTH], "Html.Big"),
+        &reference,
+    );
+    assert!(matches!(proof, Proof::NotConfirmed(_)), "{proof:?}");
+}
+
+#[test]
+fn a_detection_the_reference_does_not_make_in_the_file_read_again_is_refused() {
+    let scratch = Scratch::new("nested-held");
+    let reference = ReferenceStandIn::default().scanning(
+        READ_AGAIN_BY_BOTH,
+        sees(
+            Verdict::StrongIndicator,
+            &[
+                (READ_AGAIN_BY_BOTH, None, &[]),
+                (READ_AGAIN_BY_BOTH, Some(0), &[]),
+                (HELD_BY_IT, Some(1), &["Html.Small"]),
+                (HELD_BY_IT, Some(0), &["Html.Big"]),
+            ],
+        ),
+    );
+    let proof = proof_of(
+        &scratch,
+        &scratch.request(
+            READ_AGAIN_BY_BOTH,
+            &[READ_AGAIN_BY_BOTH, HELD_BY_IT],
+            "Html.Big",
+        ),
+        &reference,
+    );
+    assert!(matches!(proof, Proof::NotConfirmed(_)), "{proof:?}");
+}
+
+#[test]
+fn a_detection_the_reference_makes_only_reading_the_file_again_is_proved() {
+    let scratch = Scratch::new("nested-proved");
+    let reference = ReferenceStandIn::default().scanning(
+        READ_AGAIN_BY_BOTH,
+        sees(
+            Verdict::StrongIndicator,
+            &[
+                (READ_AGAIN_BY_BOTH, None, &[]),
+                (READ_AGAIN_BY_BOTH, Some(0), &["Html.Big"]),
+            ],
+        ),
+    );
+    let proof = proof_of(
+        &scratch,
+        &scratch.request(READ_AGAIN_BY_BOTH, &[READ_AGAIN_BY_BOTH], "Html.Big"),
+        &reference,
+    );
+    assert!(matches!(proof, Proof::Confirmed(_)), "{proof:?}");
+}
+
+#[test]
+fn a_detection_the_reference_makes_only_in_the_file_read_again_is_proved() {
+    let scratch = Scratch::new("nested-held-proved");
+    let reference = ReferenceStandIn::default().scanning(
+        READ_AGAIN_BY_BOTH,
+        sees(
+            Verdict::StrongIndicator,
+            &[
+                (READ_AGAIN_BY_BOTH, None, &[]),
+                (READ_AGAIN_BY_BOTH, Some(0), &[]),
+                (HELD_BY_IT, Some(1), &["Html.Big"]),
+            ],
+        ),
+    );
+    let proof = proof_of(
+        &scratch,
+        &scratch.request(
+            READ_AGAIN_BY_BOTH,
+            &[READ_AGAIN_BY_BOTH, HELD_BY_IT],
+            "Html.Big",
+        ),
+        &reference,
+    );
+    assert!(matches!(proof, Proof::Confirmed(_)), "{proof:?}");
+}
+
+#[test]
+fn a_detection_a_scan_alone_does_not_make_reading_the_object_again_is_refused() {
+    let scratch = Scratch::new("nested-alone");
+    let path = [READ_AGAIN_BY_BOTH, READ_AGAIN_BY_BOTH];
+    for (on_the_object, reading_it_again, is_proved) in [
+        ("Html.Big", "Html.Small", false),
+        ("Html.Small", "Html.Big", true),
+    ] {
+        let reference = ReferenceStandIn::default()
+            .scanning(
+                READ_AGAIN,
+                sees(Verdict::NothingFound, &[(READ_AGAIN, None, &[])]),
+            )
+            .scanning(
+                READ_AGAIN_BY_BOTH,
+                sees(
+                    Verdict::StrongIndicator,
+                    &[
+                        (READ_AGAIN_BY_BOTH, None, &[on_the_object]),
+                        (READ_AGAIN_BY_BOTH, Some(0), &[reading_it_again]),
+                    ],
+                ),
+            )
+            .extracting_with(Extractor::SzddContent, READ_AGAIN, &[READ_AGAIN_BY_BOTH]);
+        let proof = proof_of(
+            &scratch,
+            &scratch.request(READ_AGAIN, &path, "Html.Big"),
+            &reference,
+        );
+        assert_eq!(matches!(proof, Proof::Confirmed(_)), is_proved, "{proof:?}");
+    }
+}
+
+fn parts_found_in(name: &str, message: &[u8], parts: &[&'static [u8]]) -> Vec<ObjectPath> {
+    parts_found_by(Extractor::MailParts, "CL_TYPE_MAIL", name, message, parts)
+}
+
+fn parts_found_by(
+    extractor: Extractor,
+    container_type: &str,
+    name: &str,
+    message: &[u8],
+    parts: &[&'static [u8]],
+) -> Vec<ObjectPath> {
+    let scratch = Scratch::new(name);
+    let exported = scratch.request(message, parts, "Html.Big");
+    let requests: Vec<ObjectRequest> = parts
+        .iter()
+        .map(|part| ObjectRequest {
+            input: content_of(message),
+            debar_path: ObjectPath(vec![content_of(part)]),
+            container_type: Some(container_type.to_owned()),
+            input_file: exported.input_file.clone(),
+            exported_objects: exported.exported_objects.clone(),
+        })
+        .collect();
+    let reference = ReferenceStandIn::default().extracting_with(extractor, message, parts);
+    find_objects(&requests, &scratch.0.join("found"), &reference)
+        .unwrap()
+        .into_iter()
+        .map(|object| object.debar_path)
+        .collect()
+}
+
+#[test]
+fn a_text_as_it_is_written_is_never_a_part_of_a_message_at_any_depth() {
+    const TEXT: &[u8] = b"words of a text\n";
+    let attached = "Accept: a\nContent-Type: message/rfc822\n\n";
+    for depth in 0..4 {
+        let message = [
+            attached.repeat(depth).as_bytes(),
+            b"Accept: a\nContent-Type: the type\n\n",
+            TEXT,
+        ]
+        .concat();
+        assert_eq!(
+            parts_found_in("text-as-written", &message, &[TEXT, MAIL_PART]),
+            [ObjectPath(vec![content_of(MAIL_PART)])],
+            "{depth}"
+        );
+    }
+}
+
+#[test]
+fn the_second_mail_reader_shows_text_as_it_is_written_only_in_what_is_typed_as_mail() {
+    const TEXT: &[u8] = b"words of a text\n";
+    let message = [b"From: a@b.test\n\n".as_slice(), TEXT].concat();
+    let (text, part) = (
+        ObjectPath(vec![content_of(TEXT)]),
+        ObjectPath(vec![content_of(MAIL_PART)]),
+    );
+    for (container_type, found) in [
+        ("CL_TYPE_MAIL", BTreeSet::from([&text, &part])),
+        ("CL_TYPE_TEXT_ASCII", BTreeSet::from([&part])),
+    ] {
+        assert_eq!(
+            parts_found_by(
+                Extractor::MailContent,
+                container_type,
+                "text-of-what-is-not-mail",
+                &message,
+                &[TEXT, MAIL_PART],
+            )
+            .iter()
+            .collect::<BTreeSet<_>>(),
+            found,
+            "{container_type}"
+        );
+    }
+}
+
+#[test]
+fn a_boundary_that_is_empty_or_only_dashes_shows_no_part_at_any_depth() {
+    for boundary in ["\"\"", "-", "\"--\""] {
+        for ahead in ["", "Accept: a\nContent-Type: message/rfc822\n\n"] {
+            let message = format!(
+                "{ahead}Accept: a\nContent-Type: multipart/x; boundary={boundary}\n\n--\n\nwords\n----\n\n"
+            );
+            assert_eq!(
+                parts_found_in("boundary-of-dashes", message.as_bytes(), &[MAIL_PART]),
+                [],
+                "{message}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_object_is_found_only_by_the_extractor_that_took_those_bytes_out_of_its_own_container() {
+    let scratch = Scratch::new("objects-found");
+    let exported = scratch.request(MAIL_MESSAGE, &[MAIL_PART, CARVED], "Html.Big");
+    scratch.export(MAIL_PART);
+    let request = |path: &[&[u8]]| ObjectRequest {
+        input: content_of(MAIL_MESSAGE),
+        debar_path: ObjectPath(path.iter().map(|content| content_of(content)).collect()),
+        container_type: None,
+        input_file: exported.input_file.clone(),
+        exported_objects: exported.exported_objects.clone(),
+    };
+    let reference = ReferenceStandIn::default()
+        .extracting_with(Extractor::MailParts, MAIL_MESSAGE, &[MAIL_PART])
+        .extracting_with(Extractor::Zip, MAIL_PART, &[CARVED]);
+
+    let found = find_objects(
+        &[
+            request(&[MAIL_PART]),
+            request(&[CARVED]),
+            request(&[MAIL_PART, CARVED]),
+            request(&[NESTED, MAIL_PART]),
+        ],
+        &scratch.0.join("found"),
+        &reference,
+    )
+    .unwrap();
+
+    let expected = |path: &[&[u8]], extractor| FoundObject {
+        input: content_of(MAIL_MESSAGE),
+        debar_path: request(path).debar_path,
+        extractor,
+    };
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            expected(&[MAIL_PART], Extractor::MailParts),
+            expected(&[MAIL_PART, CARVED], Extractor::Zip),
+        ])
+    );
+}
+
+#[test]
+fn an_encoded_block_is_looked_up_with_the_text_that_holds_it() {
+    let scratch = Scratch::new("block-found");
+    let exported = scratch.request(MAIL_MESSAGE, &[MAIL_PART, CARVED], "Html.Big");
+    scratch.export(MAIL_PART);
+    let block_in_the_text = ObjectRequest {
+        input: content_of(MAIL_MESSAGE),
+        debar_path: ObjectPath(vec![content_of(MAIL_PART), content_of(CARVED)]),
+        container_type: None,
+        input_file: exported.input_file.clone(),
+        exported_objects: exported.exported_objects.clone(),
+    };
+    let reference = ReferenceStandIn::default()
+        .extracting_with(Extractor::MailParts, MAIL_MESSAGE, &[MAIL_PART])
+        .extracting_with(Extractor::EncodedBlocks, MAIL_PART, &[CARVED]);
+
+    let found = find_objects(&[block_in_the_text], &scratch.0.join("found"), &reference).unwrap();
+
+    let expected = |path: &[&[u8]], extractor| FoundObject {
+        input: content_of(MAIL_MESSAGE),
+        debar_path: ObjectPath(path.iter().map(|content| content_of(content)).collect()),
+        extractor,
+    };
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            expected(&[MAIL_PART], Extractor::MailParts),
+            expected(&[MAIL_PART, CARVED], Extractor::EncodedBlocks),
+        ])
+    );
+}
 const OLE2_DOCUMENT: &[u8] = b"\xd0\xcf\x11\xe0 a document with a stream the reference leaves out";
 const OLE2_STREAM: &[u8] = b"a stream the reference leaves out";
 
@@ -2635,6 +3058,61 @@ fn what_a_damaged_zip_member_held_is_never_left_out_when_the_reference_reaches_i
     ));
 }
 
+const DISK_IMAGE: &[u8] = b"a disk image with a file the reference leaves out";
+const FILE_OF_THE_IMAGE: &[u8] = b"a file only the disk image extractor finds";
+
+fn a_reference_that_detects_the_file_of_the_image_alone(whole: Seen) -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .scanning(DISK_IMAGE, whole)
+        .scanning(
+            FILE_OF_THE_IMAGE,
+            sees(
+                Verdict::StrongIndicator,
+                &[(FILE_OF_THE_IMAGE, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(Extractor::DiskImageFiles, DISK_IMAGE, &[FILE_OF_THE_IMAGE])
+}
+
+#[test]
+fn a_file_of_a_disk_image_the_reference_leaves_out_is_proved_by_its_extractor_and_a_scan_alone() {
+    let scratch = Scratch::new("disk-image-file");
+    let request = scratch.request(DISK_IMAGE, &[FILE_OF_THE_IMAGE], "Html.Big");
+    let reference = a_reference_that_detects_the_file_of_the_image_alone(sees(
+        Verdict::NothingFound,
+        &[(DISK_IMAGE, None, &[])],
+    ));
+
+    assert_eq!(
+        proof_of(&scratch, &request, &reference),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(FILE_OF_THE_IMAGE),
+            scanned_in: content_of(FILE_OF_THE_IMAGE),
+            links: vec![link(Extractor::DiskImageFiles, &[FILE_OF_THE_IMAGE])],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+#[test]
+fn a_file_of_a_disk_image_the_reference_reaches_elsewhere_is_never_one_it_leaves_out() {
+    let scratch = Scratch::new("disk-image-file-reached-elsewhere");
+    let request = scratch.request(DISK_IMAGE, &[FILE_OF_THE_IMAGE], "Html.Big");
+    let reference = a_reference_that_detects_the_file_of_the_image_alone(sees(
+        Verdict::StrongIndicator,
+        &[
+            (DISK_IMAGE, None, &[]),
+            (NESTED, Some(0), &[]),
+            (FILE_OF_THE_IMAGE, Some(1), &["Html.Big"]),
+        ],
+    ));
+
+    assert!(matches!(
+        proof_of(&scratch, &request, &reference),
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
+    ));
+}
+
 const OLD_ARCHIVE: &[u8] = b"an old archive with a part the reference leaves out";
 const PART_OF_THE_ARCHIVE: &[u8] = b"a part only the extractor of its format finds";
 const OLD_ARCHIVE_EXTRACTORS: [Extractor; 4] = [
@@ -2704,6 +3182,104 @@ fn a_part_of_an_old_archive_the_reference_reads_somewhere_is_never_one_it_leaves
             Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
         ));
     }
+}
+
+const XML_DOCUMENT: &[u8] = b"an XML document with a drawing the reference leaves out";
+const DRAWING_OF_THE_DOCUMENT: &[u8] = b"a part only the XML and XAR extractor finds";
+
+#[test]
+fn a_part_of_a_document_the_reference_leaves_out_is_proved_by_its_extractor_and_a_scan_alone() {
+    let scratch = Scratch::new("xml-and-xar-part");
+    let request = scratch.request(XML_DOCUMENT, &[DRAWING_OF_THE_DOCUMENT], "Html.Big");
+    let reference = ReferenceStandIn::default()
+        .scanning(
+            XML_DOCUMENT,
+            sees(Verdict::NothingFound, &[(XML_DOCUMENT, None, &[])]),
+        )
+        .scanning(
+            DRAWING_OF_THE_DOCUMENT,
+            sees(
+                Verdict::StrongIndicator,
+                &[(DRAWING_OF_THE_DOCUMENT, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(
+            Extractor::XmlAndXarParts,
+            XML_DOCUMENT,
+            &[DRAWING_OF_THE_DOCUMENT],
+        );
+
+    assert_eq!(
+        proof_of(&scratch, &request, &reference),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(DRAWING_OF_THE_DOCUMENT),
+            scanned_in: content_of(DRAWING_OF_THE_DOCUMENT),
+            links: vec![link(Extractor::XmlAndXarParts, &[DRAWING_OF_THE_DOCUMENT])],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+const FILE_THAT_GOES_ON: &[u8] = b"an archive, its end, zeros and an object behind them";
+const OBJECT_BEHIND_THE_END: &[u8] = b"an object behind the end";
+
+fn a_reference_that_detects_the_object_behind_the_end_alone(whole: Seen) -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .scanning(FILE_THAT_GOES_ON, whole)
+        .scanning(
+            OBJECT_BEHIND_THE_END,
+            sees(
+                Verdict::StrongIndicator,
+                &[(OBJECT_BEHIND_THE_END, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(
+            Extractor::ObjectsBehindAnEnd,
+            FILE_THAT_GOES_ON,
+            &[OBJECT_BEHIND_THE_END],
+        )
+}
+
+#[test]
+fn an_object_behind_an_end_is_proved_by_its_extractor_and_a_scan_alone() {
+    let scratch = Scratch::new("behind-an-end");
+    let request = scratch.request(FILE_THAT_GOES_ON, &[OBJECT_BEHIND_THE_END], "Html.Big");
+    let reference = a_reference_that_detects_the_object_behind_the_end_alone(sees(
+        Verdict::NothingFound,
+        &[(FILE_THAT_GOES_ON, None, &[])],
+    ));
+
+    assert_eq!(
+        proof_of(&scratch, &request, &reference),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(OBJECT_BEHIND_THE_END),
+            scanned_in: content_of(OBJECT_BEHIND_THE_END),
+            links: vec![link(
+                Extractor::ObjectsBehindAnEnd,
+                &[OBJECT_BEHIND_THE_END]
+            )],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+#[test]
+fn an_object_behind_an_end_the_reference_reads_elsewhere_is_never_one_it_leaves_out() {
+    let scratch = Scratch::new("behind-an-end-read-elsewhere");
+    let request = scratch.request(FILE_THAT_GOES_ON, &[OBJECT_BEHIND_THE_END], "Html.Big");
+    let reference = a_reference_that_detects_the_object_behind_the_end_alone(sees(
+        Verdict::StrongIndicator,
+        &[
+            (FILE_THAT_GOES_ON, None, &[]),
+            (NESTED, Some(0), &[]),
+            (OBJECT_BEHIND_THE_END, Some(1), &["Html.Big"]),
+        ],
+    ));
+
+    assert!(matches!(
+        proof_of(&scratch, &request, &reference),
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
+    ));
 }
 
 #[test]
@@ -2955,5 +3531,40 @@ fn what_a_listed_member_holds_is_proved_in_a_part_only_debar_reads_too() {
                 reached_elsewhere_without_it: vec![],
             })
         );
+    }
+}
+
+#[test]
+fn an_object_debar_invented_in_a_file_the_reference_reads_again_is_refused() {
+    let scratch = Scratch::new("nested-invented");
+    for path in [
+        &[READ_AGAIN_BY_BOTH, READ_AGAIN_BY_BOTH, HELD_BY_IT][..],
+        &[READ_AGAIN_BY_BOTH, HELD_BY_IT][..],
+    ] {
+        let reference = ReferenceStandIn::default()
+            .scanning(
+                READ_AGAIN_BY_BOTH,
+                sees(
+                    Verdict::NothingFound,
+                    &[
+                        (READ_AGAIN_BY_BOTH, None, &[]),
+                        (READ_AGAIN_BY_BOTH, Some(0), &[]),
+                    ],
+                ),
+            )
+            .scanning(
+                HELD_BY_IT,
+                sees(
+                    Verdict::StrongIndicator,
+                    &[(HELD_BY_IT, None, &["Html.Big"])],
+                ),
+            );
+        scratch.export(HELD_BY_IT);
+        let proof = proof_of(
+            &scratch,
+            &scratch.request(READ_AGAIN_BY_BOTH, path, "Html.Big"),
+            &reference,
+        );
+        assert!(matches!(proof, Proof::NotConfirmed(_)), "{proof:?}");
     }
 }

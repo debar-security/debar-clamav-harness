@@ -1,0 +1,111 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import bz2
+import io
+import sys
+import zipfile
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from compressed_files import (
+    A_CHUNK_OF_NO_KIND,
+    XZ_MARK,
+    XZ_PIECE_THE_REFERENCE_READS_AT_ONCE,
+    stored_chunks,
+    up_to_where_the_reference_stops,
+    xz_stream,
+    xz_stream_as_long_as,
+)
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+SMALLEST_BLOCKS = 1
+LONGER_THAN_A_SMALLEST_BLOCK = 130_000
+
+
+def write(name, content):
+    with open(f"{destination}/compressed-streams-{name}", "wb") as file:
+        file.write(content)
+
+
+def filler(length, seed):
+    line = f"a line of {seed}, which nothing detects. ".encode()
+    return (line * (length // len(line) + 1))[:length]
+
+
+def numbered(length):
+    lines = b"".join(b"line %d of a long text\n" % line for line in range(length // 16))
+    return lines[:length]
+
+
+def detected(seed):
+    return filler(600, seed) + GENERIC + filler(200, f"what follows in {seed}")
+
+
+def archive(name, content):
+    written = io.BytesIO()
+    with zipfile.ZipFile(written, "w") as members:
+        members.writestr(zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0)), content)
+    return written.getvalue()
+
+
+def with_a_wrong_check(_content):
+    return bytes(4)
+
+
+FIRST = filler(700, "the first stream")
+LATER = detected("a later stream")
+LAST = filler(300, "the last stream")
+CUT_OFF = filler(300, "what is cut off")
+IN_TWO_STREAMS = archive("inside.bin", detected("a member of an archive in two streams"))
+BZIP2_FIRST = bz2.compress(FIRST)
+XZ_FIRST = up_to_where_the_reference_stops(xz_stream(FIRST))
+
+write("two.bz2", BZIP2_FIRST + bz2.compress(LATER))
+write("zeros-between.bz2", BZIP2_FIRST + bytes(9_001) + bz2.compress(LATER) + bytes(5))
+write("an-empty-one-between.bz2", BZIP2_FIRST + bz2.compress(b"") + bz2.compress(LATER))
+write("words-behind-them.bz2", BZIP2_FIRST + bz2.compress(LATER) + b"words that are no stream")
+failing_its_check = bytearray(bz2.compress(LATER))
+failing_its_check[-1] ^= 0xFF
+write("a-later-one-failing-its-check.bz2", BZIP2_FIRST + failing_its_check)
+two_blocks = bz2.compress(LATER + numbered(LONGER_THAN_A_SMALLEST_BLOCK), SMALLEST_BLOCKS)
+write("a-later-one-cut-in-its-second-block.bz2", BZIP2_FIRST + two_blocks[:-40])
+write("an-archive-in-two.bz2", bz2.compress(IN_TWO_STREAMS[:400]) + bz2.compress(IN_TWO_STREAMS[400:]))
+write("three-in-a-zip.zip", archive("inside.bz2", BZIP2_FIRST + bz2.compress(LAST) + bz2.compress(LATER)))
+
+_, ending_there = xz_stream_as_long_as(
+    XZ_PIECE_THE_REFERENCE_READS_AT_ONCE, FIRST, lambda length: filler(length, "a long first stream")
+)
+write("one-starting-where-the-reference-stops.xz", ending_there + xz_stream(LATER))
+write("zeros-up-to-where-the-reference-stops.xz", XZ_FIRST + xz_stream(LATER))
+write("zeros-past-where-the-reference-stops.xz", XZ_FIRST + bytes(400) + xz_stream(LATER) + bytes(4))
+write(
+    "two-before-and-two-behind.xz",
+    up_to_where_the_reference_stops(xz_stream(FIRST) + xz_stream(LAST)) + xz_stream() + xz_stream(LATER),
+)
+write("words-behind-them.xz", XZ_FIRST + xz_stream(LATER) + b"words that are no stream")
+write("a-later-one-failing-its-check.xz", XZ_FIRST + xz_stream(LATER, check=with_a_wrong_check) + xz_stream(LAST))
+write("a-later-one-damaged-in-its-block.xz", XZ_FIRST + xz_stream(LATER, data=stored_chunks(LATER) + A_CHUNK_OF_NO_KIND) + xz_stream(LAST))
+write("a-later-one-cut-in-its-block.xz", XZ_FIRST + xz_stream(LATER + CUT_OFF)[:-len(stored_chunks(CUT_OFF))])
+write(
+    "an-archive-in-two.xz",
+    up_to_where_the_reference_stops(xz_stream(IN_TWO_STREAMS[:400])) + xz_stream(IN_TWO_STREAMS[400:]),
+)
+
+write("none-in-one.bz2", bz2.compress(LATER) + bytes(40))
+write("none-in-an-empty-later-one.bz2", bz2.compress(LATER) + bz2.compress(b""))
+write("none-in-words.bz2", bz2.compress(LATER) + b"words that are no stream")
+write("none-in-a-look-alike.bz2", bz2.compress(LATER) + b"BZh9 is how a stream starts")
+write("none-in-an-xz-stream.bz2", bz2.compress(LATER) + xz_stream(LAST))
+write("none-behind-a-first-one-cut-short.bz2", bz2.compress(LATER)[:-30] + bz2.compress(LAST))
+write("none-where-the-reference-reads-on.xz", xz_stream(FIRST) + bytes(400) + xz_stream(LATER))
+write("none-in-an-empty-later-one.xz", up_to_where_the_reference_stops(xz_stream(LATER)) + xz_stream())
+write("none-in-words.xz", up_to_where_the_reference_stops(xz_stream(LATER)) + b"words that are no stream")
+write("none-in-a-look-alike.xz", up_to_where_the_reference_stops(xz_stream(LATER)) + XZ_MARK + b" is how a stream starts")
+write("none-behind-zeros-of-no-whole-number-of-fours.xz", up_to_where_the_reference_stops(xz_stream(LATER)) + bytes(3) + xz_stream(LAST))
+PYTHON

@@ -42,6 +42,7 @@ from onenote_files import (
     file_node,
     notes,
     object_with_values,
+    opening,
     page,
     page_with,
     paragraph,
@@ -268,6 +269,14 @@ class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
             ("another part after it", [whole, simple(0x6A, fields, SECOND)]),
             ("the end of something else", [whole, closing(0x1E)]),
         ):
+            with self.subTest(name=name):
+                self.assert_damaged_after(element(Identity("a piece"), 5, PIECE_OF_AN_ELEMENT, *parts))
+
+    def test_a_piece_that_says_it_holds_others_is_refused(self):
+        fields = Identity("the whole").packed() + b"".join(map(compact_number, (5000, 0, len(SECOND))))
+        body = fields + SECOND
+        piece = opening(0x6A, 1, len(body)) + body
+        for name, parts in (("not closed", [piece]), ("closed", [piece, closing(0x6A)])):
             with self.subTest(name=name):
                 self.assert_damaged_after(element(Identity("a piece"), 5, PIECE_OF_AN_ELEMENT, *parts))
 
