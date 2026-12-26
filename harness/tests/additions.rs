@@ -1,6 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
 
 use harness::comparison::{RunLimits, compare_first_match};
 use harness::difference::{Difference, DifferenceKind, ObjectPath};
@@ -3020,4 +3022,30 @@ fn a_line_admits_forgotten_first_parts_with_its_cause_and_nothing_else() {
             "{line}"
         );
     }
+}
+
+#[test]
+fn one_job_alone_admits_forgotten_first_parts() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let admitting: Vec<String> = fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| {
+            Path::new(name)
+                .extension()
+                .is_some_and(|kind| kind == "jsonl")
+        })
+        .filter(|name| {
+            fs::read_to_string(root.join(name))
+                .unwrap()
+                .contains(r#""verified_cause":"forgotten-first-part""#)
+        })
+        .collect();
+    let jobs = include_str!("../../debar-comparisons.jsonl")
+        .lines()
+        .filter(|line| line.contains("debar-additions-forgotten-first-parts.jsonl"))
+        .count();
+
+    assert_eq!(admitting, ["debar-additions-forgotten-first-parts.jsonl"]);
+    assert_eq!(jobs, 1);
 }
