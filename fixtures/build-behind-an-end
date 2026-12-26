@@ -1,0 +1,85 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from files_with_ends import filler, flash_file, pdf_document, rar5_archive, rtf_document, seven_zip_archive
+from old_archives import ARJ_HUFFMAN, EGG_DEFLATE, arj_archive, arj_file, egg_archive, egg_file_of
+from ole2_documents import Stream, ole2_document
+from zip_archives import Member, archive
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+COMMENT_LENGTH_AT = -2
+
+
+def write(name, content):
+    with open(f"{destination}/behind-an-end-{name}", "wb") as file:
+        file.write(content)
+
+
+def detected(seed):
+    return filler(900, seed) + GENERIC + filler(200, f"after {seed}")
+
+
+def egg_of(seed):
+    return egg_archive(egg_file_of(b"inside.bin", detected(seed), EGG_DEFLATE))
+
+
+def zip_of(seed):
+    return archive(Member("clean.txt", filler(300, seed)))
+
+
+def with_comment(zipped, comment):
+    return zipped[:COMMENT_LENGTH_AT] + len(comment).to_bytes(2, "little") + comment
+
+
+write(
+    "archives.zip",
+    zip_of("the first archive")
+    + bytes(700)
+    + seven_zip_archive(filler(300, "the second archive"))
+    + b"\r\n"
+    + rar5_archive(filler(300, "the third archive"))
+    + arj_archive(arj_file(b"inside.bin", detected("the fourth archive"), ARJ_HUFFMAN))
+    + b" \t\f\0"
+    + egg_of("the last archive"),
+)
+write(
+    "documents.pdf",
+    pdf_document()
+    + ole2_document(Stream("Contents", filler(5000, "a stream")))
+    + bytes(40)
+    + rtf_document()
+    + b"\r\n"
+    + flash_file()
+    + flash_file(compressed=True)
+    + egg_of("an archive behind documents"),
+)
+write(
+    "in-a-comment.zip",
+    with_comment(zip_of("an archive with a comment"), egg_of("an archive in a comment"))
+    + b"\r\n"
+    + egg_of("an archive behind a comment"),
+)
+write(
+    "behind-one-the-reference-opens.7z",
+    seven_zip_archive(filler(300, "an archive before two others"))
+    + arj_archive(arj_file(b"inside.bin", detected("an archive the reference opens"), ARJ_HUFFMAN))
+    + egg_of("an archive behind one the reference opens"),
+)
+write("none-behind-other-bytes.zip", zip_of("an archive before other bytes") + b"other bytes" + egg_of("an archive behind other bytes"))
+write("none-behind-an-archive-cut-short.zip", zip_of("an archive cut short")[:-40] + egg_of("an archive behind one cut short"))
+write("none-behind-an-open-group.rtf", rtf_document()[:-1] + egg_of("an archive in an open group"))
+write(
+    "none-the-reference-leaves-out.7z",
+    seven_zip_archive(filler(300, "an archive before one the reference opens"))
+    + archive(Member("inside.bin", detected("an archive the reference opens"), flags=0)),
+)
+PYTHON

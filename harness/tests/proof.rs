@@ -14,8 +14,9 @@ use harness::difference::{Difference, DifferenceKind, ObjectPath};
 use harness::inputs::Inputs;
 use harness::observer::ObserverError;
 use harness::proof::{
-    AddedDetection, Confirmation, ExtractedLink, Extractor, Proof, ProofError, ProofReference,
-    ProofRequest, Proofs, ProvableIn, ReachedElsewhere, Unconfirmed, proof_requests, prove,
+    AddedDetection, Confirmation, ExtractedLink, Extractor, FoundObject, ObjectRequest, Proof,
+    ProofError, ProofReference, ProofRequest, Proofs, ProvableIn, ReachedElsewhere, Unconfirmed,
+    find_objects, proof_requests, prove,
 };
 use harness::ratchet::{Additions, KnownDifferences, judge};
 use harness::run::ComparedInput;
@@ -2801,6 +2802,173 @@ fn a_detection_a_scan_alone_does_not_make_reading_the_object_again_is_refused() 
     }
 }
 
+fn parts_found_in(name: &str, message: &[u8], parts: &[&'static [u8]]) -> Vec<ObjectPath> {
+    parts_found_by(Extractor::MailParts, "CL_TYPE_MAIL", name, message, parts)
+}
+
+fn parts_found_by(
+    extractor: Extractor,
+    container_type: &str,
+    name: &str,
+    message: &[u8],
+    parts: &[&'static [u8]],
+) -> Vec<ObjectPath> {
+    let scratch = Scratch::new(name);
+    let exported = scratch.request(message, parts, "Html.Big");
+    let requests: Vec<ObjectRequest> = parts
+        .iter()
+        .map(|part| ObjectRequest {
+            input: content_of(message),
+            debar_path: ObjectPath(vec![content_of(part)]),
+            container_type: Some(container_type.to_owned()),
+            input_file: exported.input_file.clone(),
+            exported_objects: exported.exported_objects.clone(),
+        })
+        .collect();
+    let reference = ReferenceStandIn::default().extracting_with(extractor, message, parts);
+    find_objects(&requests, &scratch.0.join("found"), &reference)
+        .unwrap()
+        .into_iter()
+        .map(|object| object.debar_path)
+        .collect()
+}
+
+#[test]
+fn a_text_as_it_is_written_is_never_a_part_of_a_message_at_any_depth() {
+    const TEXT: &[u8] = b"words of a text\n";
+    let attached = "Accept: a\nContent-Type: message/rfc822\n\n";
+    for depth in 0..4 {
+        let message = [
+            attached.repeat(depth).as_bytes(),
+            b"Accept: a\nContent-Type: the type\n\n",
+            TEXT,
+        ]
+        .concat();
+        assert_eq!(
+            parts_found_in("text-as-written", &message, &[TEXT, MAIL_PART]),
+            [ObjectPath(vec![content_of(MAIL_PART)])],
+            "{depth}"
+        );
+    }
+}
+
+#[test]
+fn the_second_mail_reader_shows_text_as_it_is_written_only_in_what_is_typed_as_mail() {
+    const TEXT: &[u8] = b"words of a text\n";
+    let message = [b"From: a@b.test\n\n".as_slice(), TEXT].concat();
+    let (text, part) = (
+        ObjectPath(vec![content_of(TEXT)]),
+        ObjectPath(vec![content_of(MAIL_PART)]),
+    );
+    for (container_type, found) in [
+        ("CL_TYPE_MAIL", BTreeSet::from([&text, &part])),
+        ("CL_TYPE_TEXT_ASCII", BTreeSet::from([&part])),
+    ] {
+        assert_eq!(
+            parts_found_by(
+                Extractor::MailContent,
+                container_type,
+                "text-of-what-is-not-mail",
+                &message,
+                &[TEXT, MAIL_PART],
+            )
+            .iter()
+            .collect::<BTreeSet<_>>(),
+            found,
+            "{container_type}"
+        );
+    }
+}
+
+#[test]
+fn a_boundary_that_is_empty_or_only_dashes_shows_no_part_at_any_depth() {
+    for boundary in ["\"\"", "-", "\"--\""] {
+        for ahead in ["", "Accept: a\nContent-Type: message/rfc822\n\n"] {
+            let message = format!(
+                "{ahead}Accept: a\nContent-Type: multipart/x; boundary={boundary}\n\n--\n\nwords\n----\n\n"
+            );
+            assert_eq!(
+                parts_found_in("boundary-of-dashes", message.as_bytes(), &[MAIL_PART]),
+                [],
+                "{message}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_object_is_found_only_by_the_extractor_that_took_those_bytes_out_of_its_own_container() {
+    let scratch = Scratch::new("objects-found");
+    let exported = scratch.request(MAIL_MESSAGE, &[MAIL_PART, CARVED], "Html.Big");
+    scratch.export(MAIL_PART);
+    let request = |path: &[&[u8]]| ObjectRequest {
+        input: content_of(MAIL_MESSAGE),
+        debar_path: ObjectPath(path.iter().map(|content| content_of(content)).collect()),
+        container_type: None,
+        input_file: exported.input_file.clone(),
+        exported_objects: exported.exported_objects.clone(),
+    };
+    let reference = ReferenceStandIn::default()
+        .extracting_with(Extractor::MailParts, MAIL_MESSAGE, &[MAIL_PART])
+        .extracting_with(Extractor::Zip, MAIL_PART, &[CARVED]);
+
+    let found = find_objects(
+        &[
+            request(&[MAIL_PART]),
+            request(&[CARVED]),
+            request(&[MAIL_PART, CARVED]),
+            request(&[NESTED, MAIL_PART]),
+        ],
+        &scratch.0.join("found"),
+        &reference,
+    )
+    .unwrap();
+
+    let expected = |path: &[&[u8]], extractor| FoundObject {
+        input: content_of(MAIL_MESSAGE),
+        debar_path: request(path).debar_path,
+        extractor,
+    };
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            expected(&[MAIL_PART], Extractor::MailParts),
+            expected(&[MAIL_PART, CARVED], Extractor::Zip),
+        ])
+    );
+}
+
+#[test]
+fn an_encoded_block_is_looked_up_with_the_text_that_holds_it() {
+    let scratch = Scratch::new("block-found");
+    let exported = scratch.request(MAIL_MESSAGE, &[MAIL_PART, CARVED], "Html.Big");
+    scratch.export(MAIL_PART);
+    let block_in_the_text = ObjectRequest {
+        input: content_of(MAIL_MESSAGE),
+        debar_path: ObjectPath(vec![content_of(MAIL_PART), content_of(CARVED)]),
+        container_type: None,
+        input_file: exported.input_file.clone(),
+        exported_objects: exported.exported_objects.clone(),
+    };
+    let reference = ReferenceStandIn::default()
+        .extracting_with(Extractor::MailParts, MAIL_MESSAGE, &[MAIL_PART])
+        .extracting_with(Extractor::EncodedBlocks, MAIL_PART, &[CARVED]);
+
+    let found = find_objects(&[block_in_the_text], &scratch.0.join("found"), &reference).unwrap();
+
+    let expected = |path: &[&[u8]], extractor| FoundObject {
+        input: content_of(MAIL_MESSAGE),
+        debar_path: ObjectPath(path.iter().map(|content| content_of(content)).collect()),
+        extractor,
+    };
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            expected(&[MAIL_PART], Extractor::MailParts),
+            expected(&[MAIL_PART, CARVED], Extractor::EncodedBlocks),
+        ])
+    );
+}
 const OLE2_DOCUMENT: &[u8] = b"\xd0\xcf\x11\xe0 a document with a stream the reference leaves out";
 const OLE2_STREAM: &[u8] = b"a stream the reference leaves out";
 
@@ -3142,6 +3310,7 @@ const DATA_OF_THE_UNINSTALLER: &[u8] = b"the installer of its own an uninstaller
 const FILE_IN_THE_UNINSTALLER: &[u8] = b"a file of the uninstaller";
 
 fn a_reference_that_reads_the_data_of_an_uninstaller_by_itself(
+    file_found_by: Extractor,
     detected_there: &[&'static str],
 ) -> ReferenceStandIn {
     a_reference_that_detects_an_uninstaller_alone()
@@ -3184,7 +3353,7 @@ fn a_reference_that_reads_the_data_of_an_uninstaller_by_itself(
             &[DATA_OF_THE_UNINSTALLER],
         )
         .extracting_with(
-            Extractor::NsisFiles,
+            file_found_by,
             DATA_OF_THE_UNINSTALLER,
             &[FILE_IN_THE_UNINSTALLER],
         )
@@ -3209,7 +3378,10 @@ fn a_file_of_an_uninstaller_is_proved_though_the_reference_reads_the_uninstaller
         proof_of(
             &scratch,
             &request,
-            &a_reference_that_reads_the_data_of_an_uninstaller_by_itself(&["Html.Big"])
+            &a_reference_that_reads_the_data_of_an_uninstaller_by_itself(
+                Extractor::NsisFiles,
+                &["Html.Big"]
+            )
         ),
         Proof::Confirmed(Confirmation::ExtractedAndScanned { .. })
     ));
@@ -3217,10 +3389,143 @@ fn a_file_of_an_uninstaller_is_proved_though_the_reference_reads_the_uninstaller
         proof_of(
             &scratch,
             &request,
-            &a_reference_that_reads_the_data_of_an_uninstaller_by_itself(&[])
+            &a_reference_that_reads_the_data_of_an_uninstaller_by_itself(Extractor::NsisFiles, &[])
         ),
         Proof::NotConfirmed(Unconfirmed::ReachedElsewhereWithoutIt { .. })
     ));
+}
+
+const LEFT_OUT_EVEN_IN_AN_UNINSTALLER: [Extractor; 3] = [
+    Extractor::MailContent,
+    Extractor::EncodedBlocks,
+    Extractor::ObjectsBehindAnEnd,
+];
+
+#[test]
+fn what_the_reference_leaves_out_wherever_it_lies_is_never_reached_with_an_uninstallers_data() {
+    for extractor in LEFT_OUT_EVEN_IN_AN_UNINSTALLER {
+        let scratch = Scratch::new(&format!("nsis-uninstaller-{}", extractor.name()));
+        scratch.export(INSTALLER);
+        let request = scratch.request(
+            PROGRAM,
+            &[
+                INSTALLER,
+                UNINSTALLER,
+                DATA_OF_THE_UNINSTALLER,
+                FILE_IN_THE_UNINSTALLER,
+            ],
+            "Html.Big",
+        );
+        let found_by_it_alone =
+            a_reference_that_reads_the_data_of_an_uninstaller_by_itself(extractor, &["Html.Big"]);
+        let found_by_both = a_reference_that_reads_the_data_of_an_uninstaller_by_itself(
+            Extractor::NsisFiles,
+            &["Html.Big"],
+        )
+        .extracting_with(
+            extractor,
+            DATA_OF_THE_UNINSTALLER,
+            &[FILE_IN_THE_UNINSTALLER],
+        );
+
+        for reference in [found_by_it_alone, found_by_both] {
+            assert!(
+                matches!(
+                    proof_of(&scratch, &request, &reference),
+                    Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { object, .. })
+                        if object == content_of(FILE_IN_THE_UNINSTALLER)
+                ),
+                "{extractor:?}"
+            );
+        }
+    }
+}
+
+const HELD_BY_THE_FILE_IN_THE_UNINSTALLER: &[u8] = b"what the file of the uninstaller holds";
+
+#[test]
+fn nothing_below_what_the_reference_leaves_out_is_reached_with_an_uninstallers_data() {
+    for (file_found_by, is_proved) in std::iter::once((Extractor::NsisFiles, true))
+        .chain(LEFT_OUT_EVEN_IN_AN_UNINSTALLER.map(|extractor| (extractor, false)))
+    {
+        let scratch = Scratch::new(&format!("nsis-uninstaller-below-{}", file_found_by.name()));
+        scratch.export(INSTALLER);
+        let request = scratch.request(
+            PROGRAM,
+            &[
+                INSTALLER,
+                UNINSTALLER,
+                DATA_OF_THE_UNINSTALLER,
+                FILE_IN_THE_UNINSTALLER,
+                HELD_BY_THE_FILE_IN_THE_UNINSTALLER,
+            ],
+            "Html.Big",
+        );
+        let nothing_in = |content| sees(Verdict::NothingFound, &[(content, None, &[])]);
+        let reference =
+            a_reference_that_reads_the_data_of_an_uninstaller_by_itself(file_found_by, &[])
+                .scanning(
+                    PROGRAM,
+                    sees(
+                        Verdict::StrongIndicator,
+                        &[
+                            (PROGRAM, None, &[]),
+                            (INSTALLER, Some(0), &[]),
+                            (DATA_OF_THE_UNINSTALLER, Some(1), &[]),
+                            (HELD_BY_THE_FILE_IN_THE_UNINSTALLER, Some(2), &["Html.Big"]),
+                        ],
+                    ),
+                )
+                .scanning(DATA_OF_THE_UNINSTALLER, nothing_in(DATA_OF_THE_UNINSTALLER))
+                .scanning(FILE_IN_THE_UNINSTALLER, nothing_in(FILE_IN_THE_UNINSTALLER))
+                .scanning(
+                    HELD_BY_THE_FILE_IN_THE_UNINSTALLER,
+                    sees(
+                        Verdict::StrongIndicator,
+                        &[(HELD_BY_THE_FILE_IN_THE_UNINSTALLER, None, &["Html.Big"])],
+                    ),
+                )
+                .extracting(
+                    FILE_IN_THE_UNINSTALLER,
+                    &[HELD_BY_THE_FILE_IN_THE_UNINSTALLER],
+                );
+
+        let proof = proof_of(&scratch, &request, &reference);
+        let stopped_there = matches!(
+            &proof,
+            Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { object, .. })
+                if *object == content_of(HELD_BY_THE_FILE_IN_THE_UNINSTALLER)
+        );
+        assert_eq!(
+            matches!(proof, Proof::Confirmed(_)),
+            is_proved,
+            "{file_found_by:?}"
+        );
+        assert_eq!(stopped_there, !is_proved, "{file_found_by:?}");
+    }
+}
+
+#[test]
+fn an_uninstaller_is_never_found_as_an_object_of_the_program_that_only_helps_to_write_it() {
+    let scratch = Scratch::new("nsis-uninstaller-found");
+    let exported = scratch.request(PROGRAM, &[UNINSTALLER], "Html.Big");
+    let request = ObjectRequest {
+        input: content_of(PROGRAM),
+        debar_path: ObjectPath(vec![content_of(UNINSTALLER)]),
+        container_type: None,
+        input_file: exported.input_file.clone(),
+        exported_objects: exported.exported_objects.clone(),
+    };
+
+    assert_eq!(
+        find_objects(
+            &[request],
+            &scratch.0.join("found"),
+            &a_reference_that_detects_an_uninstaller_alone()
+        )
+        .unwrap(),
+        BTreeSet::new()
+    );
 }
 
 #[test]
@@ -3240,6 +3545,68 @@ fn an_uninstaller_is_not_proved_below_an_installer_that_does_not_write_it() {
             Proof::NotConfirmed(Unconfirmed::NotIndependentlyExtracted { .. })
         ));
     }
+}
+
+const FILE_THAT_GOES_ON: &[u8] = b"an archive, its end, zeros and an object behind them";
+const OBJECT_BEHIND_THE_END: &[u8] = b"an object behind the end";
+
+fn a_reference_that_detects_the_object_behind_the_end_alone(whole: Seen) -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .scanning(FILE_THAT_GOES_ON, whole)
+        .scanning(
+            OBJECT_BEHIND_THE_END,
+            sees(
+                Verdict::StrongIndicator,
+                &[(OBJECT_BEHIND_THE_END, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(
+            Extractor::ObjectsBehindAnEnd,
+            FILE_THAT_GOES_ON,
+            &[OBJECT_BEHIND_THE_END],
+        )
+}
+
+#[test]
+fn an_object_behind_an_end_is_proved_by_its_extractor_and_a_scan_alone() {
+    let scratch = Scratch::new("behind-an-end");
+    let request = scratch.request(FILE_THAT_GOES_ON, &[OBJECT_BEHIND_THE_END], "Html.Big");
+    let reference = a_reference_that_detects_the_object_behind_the_end_alone(sees(
+        Verdict::NothingFound,
+        &[(FILE_THAT_GOES_ON, None, &[])],
+    ));
+
+    assert_eq!(
+        proof_of(&scratch, &request, &reference),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(OBJECT_BEHIND_THE_END),
+            scanned_in: content_of(OBJECT_BEHIND_THE_END),
+            links: vec![link(
+                Extractor::ObjectsBehindAnEnd,
+                &[OBJECT_BEHIND_THE_END]
+            )],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+#[test]
+fn an_object_behind_an_end_the_reference_reads_elsewhere_is_never_one_it_leaves_out() {
+    let scratch = Scratch::new("behind-an-end-read-elsewhere");
+    let request = scratch.request(FILE_THAT_GOES_ON, &[OBJECT_BEHIND_THE_END], "Html.Big");
+    let reference = a_reference_that_detects_the_object_behind_the_end_alone(sees(
+        Verdict::StrongIndicator,
+        &[
+            (FILE_THAT_GOES_ON, None, &[]),
+            (NESTED, Some(0), &[]),
+            (OBJECT_BEHIND_THE_END, Some(1), &["Html.Big"]),
+        ],
+    ));
+
+    assert!(matches!(
+        proof_of(&scratch, &request, &reference),
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
+    ));
 }
 
 #[test]

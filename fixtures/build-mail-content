@@ -1,0 +1,109 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import base64
+import binascii
+import quopri
+import sys
+import zlib
+
+destination = sys.argv[1]
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+FIELDS = b"From: a@sender.test\nTo: b@reader.test\nSubject: news\nMIME-Version: 1.0\n"
+SEPARATOR = b"From a@sender.test Sat Jan  3 01:05:34 2026\n"
+WORDS = b"Content-Type: text/plain\n\nwords of a text\n"
+PROGRAM = b"Content-Type: application/octet-stream; name=a.bin\n"
+
+
+def held(name):
+    return GENERIC + (f"what {name} holds\n" * 40).encode()
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def in_parts(*parts, ahead=b"", behind=b""):
+    kind = b"Content-Type: multipart/mixed; boundary=B\n\n"
+    return FIELDS + kind + ahead + b"".join(b"--B\n" + part for part in parts) + b"--B--\n" + behind
+
+
+def uuencoded(content):
+    lines = [content[start : start + 45] for start in range(0, len(content), 45)]
+    return b"begin 644 a.bin\n" + b"".join(map(binascii.b2a_uu, lines)) + b"`\nend\n"
+
+
+def in_a_base64_block(content):
+    return b"begin-base64 644 a.bin\n" + base64.encodebytes(content) + b"====\n"
+
+
+def yencoded(content):
+    escaped = b"".join(
+        b"=" + bytes([(byte + 106) % 256]) if (byte + 42) % 256 in b"\0\r\n=." else bytes([(byte + 42) % 256])
+        for byte in content
+    )
+    lines = b"\n".join(escaped[start : start + 200] for start in range(0, len(escaped), 200))
+    return (
+        b"=ybegin line=200 size=%d name=a.bin\n" % len(content)
+        + lines
+        + b"\n=yend size=%d crc32=%08x\n" % (len(content), zlib.crc32(content))
+    )
+
+
+def in_base64(content):
+    return b"Content-Transfer-Encoding: base64\n\n" + base64.encodebytes(content)
+
+
+REPORT = b"Reporting-MTA: dns; mx.sender.test\n\nFinal-Recipient: rfc822; b@reader.test\nAction: failed\n"
+
+
+def write_required(name, make):
+    write(f"mail-content-required-{name}.eml", make(held(name)))
+
+
+write_required("delivery-status", lambda content: in_parts(
+    WORDS, b"Content-Type: message/delivery-status\n\n" + REPORT + b"Diagnostic-Code: " + content))
+write_required("disposition-notification", lambda content: in_parts(
+    WORDS, b"Content-Type: message/disposition-notification\n\n" + REPORT + b"Error: " + content))
+write_required("returned-headers", lambda content: in_parts(
+    WORDS, b"Content-Type: text/rfc822-headers\n\n" + FIELDS + b"X-Words: " + content))
+write_required("attached-message-in-an-encoding-of-no-name", lambda content: in_parts(
+    WORDS, b"Content-Type: message/rfc822\nContent-Transfer-Encoding: x-other\n\n"
+    + base64.encodebytes(FIELDS + PROGRAM + in_base64(content))))
+write_required("report-in-a-mailbox", lambda content:
+    SEPARATOR + FIELDS + b"\nwords\n\n" + SEPARATOR + in_parts(
+        WORDS, b"Content-Type: message/delivery-status\n\n" + REPORT + b"Diagnostic-Code: " + content))
+write_required("block-ahead-of-the-parts", lambda content: in_parts(WORDS, ahead=in_a_base64_block(content)))
+write_required("block-behind-the-parts", lambda content: in_parts(
+    WORDS, behind=in_a_base64_block(content)))
+write_required("block-in-a-body", lambda content: FIELDS + b"\nas follows\n" + yencoded(content))
+write_required("block-in-text-in-base64", lambda content: in_parts(
+    b"Content-Type: text/plain\n" + in_base64(b"as follows\n" + uuencoded(content))))
+write_required("block-in-quoted-printable-text", lambda content: in_parts(
+    b"Content-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\n"
+    + quopri.encodestring(b"as follows =\n" + in_a_base64_block(content))))
+write_required("base64-that-goes-on-after-its-end", lambda content: in_parts(
+    WORDS, PROGRAM + in_base64(content[:100]) + base64.encodebytes(content[100:])))
+write_required("quoted-printable-with-a-wrong-escape", lambda content: in_parts(
+    WORDS, PROGRAM + b"Content-Transfer-Encoding: quoted-printable\n\n"
+    + quopri.encodestring(content) + b"=ZZ \nend\n"))
+write_required("section-never-closed-in-another", lambda content: in_parts(
+    WORDS, b"Content-Type: multipart/report; boundary=C\n\n--C\n"
+    b"Content-Type: message/delivery-status\n\n" + REPORT + b"Diagnostic-Code: " + content))
+write_required("section-never-declared", lambda content:
+    FIELDS + b"\nwords\n\n--C\n" + PROGRAM + in_base64(content) + b"\n--C--\n")
+
+for name, content in (
+    ("uuencoded-file", b"words of a text\n" + uuencoded(held("uuencoded-file"))),
+    ("block-in-a-table", b"name;value\n" * 40 + in_a_base64_block(held("block-in-a-table"))),
+    ("part-without-a-message", b"words of a text\n\n--B\n" + PROGRAM + in_base64(held("part")) + b"--B--\n"),
+    ("report-without-a-message", REPORT + b"Diagnostic-Code: " + held("report")),
+):
+    write(f"mail-content-refused-{name}.txt", content)
+write("mail-content-refused-plain-message.eml", FIELDS + b"\nwords about begin 644 and --B in a line\n")
+PYTHON

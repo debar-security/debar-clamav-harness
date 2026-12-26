@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 
 use crate::difference::{DetectionClass, Difference, DifferenceKind, ObjectPath};
 use crate::proof::{
-    AddedDetection, Confirmation, ExtractedLink, Extractor, Proof, Proofs, Unconfirmed,
+    AddedDetection, Confirmation, ExtractedLink, Extractor, FoundObject, Proof, Proofs, Unconfirmed,
 };
 
 const INPUT_FIELD: &str = "input";
@@ -63,6 +63,7 @@ pub enum AdmittedCause {
     ArjPart,
     LhaPart,
     XmlOrXarPart,
+    ObjectBehindAnEnd,
     TnefContent,
     ZipMemberListedBehindBytes,
     EggPart,
@@ -212,9 +213,12 @@ fn judge_additions(
             _ => verdicts.push(difference),
         }
     }
-    let objects = additions.admitted_kinds.sort(inputs_compared, objects);
+    let objects = additions
+        .admitted_kinds
+        .sort(inputs_compared, objects, proofs);
     let admitted = admitted_with_what_their_parts_hold(
         &additions.admitted_kinds,
+        proofs,
         &objects.covered,
         &objects.uncovered,
     );
@@ -268,10 +272,10 @@ fn judge_additions(
         .rules
         .iter()
         .filter(|rule| {
-            !judgement
-                .passing
-                .iter()
-                .any(|passing| rule.covers(&passing.difference))
+            !judgement.passing.iter().any(|passing| {
+                rule.covers(&passing.difference)
+                    && rule.admission.admits(&passing.difference, proofs)
+            })
         })
         .cloned()
         .collect();
@@ -308,6 +312,7 @@ impl AdmittedObject {
 
 fn admitted_with_what_their_parts_hold(
     kinds: &AdmittedKinds,
+    proofs: &Proofs,
     covered: &[(Difference, Admission)],
     uncovered: &[Difference],
 ) -> Vec<AdmittedObject> {
@@ -315,7 +320,11 @@ fn admitted_with_what_their_parts_hold(
         .iter()
         .flat_map(|(difference, admission)| {
             std::iter::once(admission)
-                .chain(kinds.rules_covering(difference))
+                .chain(
+                    kinds
+                        .rules_covering(difference)
+                        .filter(|admission| admission.admits(difference, proofs)),
+                )
                 .filter_map(|admission| AdmittedObject::by(difference, admission))
         })
         .collect();
@@ -600,6 +609,14 @@ impl Additions {
     }
 
     #[must_use]
+    pub fn admit_only_what_an_extractor_finds(&self) -> bool {
+        self.admitted_kinds
+            .rules
+            .iter()
+            .any(|rule| rule.admission.verified_cause == AdmittedCause::MailPart)
+    }
+
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.admitted_kinds.is_empty() && self.decided_detections.is_empty()
     }
@@ -615,23 +632,101 @@ fn admitted_cause(
             "an admitted kind names the cause its extractor verifies on each link, as verified_cause, not an extractor",
         ));
     }
-    if !matches!(fields.get(CONTAINER_TYPE_FIELD), Some(Value::String(_))) {
-        return Err(malformed(
-            line,
-            "an admitted kind names the type of the container its objects lie in, as container_type",
-        ));
-    }
-    match fields.remove(VERIFIED_CAUSE_FIELD) {
+    let names_the_container = match fields.get(CONTAINER_TYPE_FIELD) {
+        None => false,
+        Some(Value::String(_)) => true,
+        Some(_) => {
+            return Err(malformed(
+                line,
+                "the type of the container an admitted kind's objects lie in, container_type, is text",
+            ));
+        }
+    };
+    let cause = match fields.remove(VERIFIED_CAUSE_FIELD) {
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, tnef-content, zip-member-listed-behind-bytes, compressed-streams, nsis-file, nsis-uninstaller, binhex-content, symbian-content, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, object-behind-an-end, tnef-content, zip-member-listed-behind-bytes, compressed-streams, nsis-file, nsis-uninstaller, binhex-content, symbian-content, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
             )
-        }),
-        _ => Err(malformed(
+        })?,
+        _ => {
+            return Err(malformed(
+                line,
+                "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, object-behind-an-end, tnef-content, zip-member-listed-behind-bytes, compressed-streams, nsis-file, nsis-uninstaller, binhex-content, symbian-content, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
+            ));
+        }
+    };
+    if cause == AdmittedCause::MailPart && names_the_container {
+        return Err(malformed(
             line,
-            "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, tnef-content, zip-member-listed-behind-bytes, compressed-streams, nsis-file, nsis-uninstaller, binhex-content, symbian-content, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
-        )),
+            "a mail part is admitted in a container of any type, and only when the mail reader finds it there, so its line names no container_type",
+        ));
+    }
+    if cause != AdmittedCause::MailPart && !names_the_container {
+        return Err(malformed(
+            line,
+            "an admitted kind other than mail-part names the type of the container its objects lie in, as container_type",
+        ));
+    }
+    Ok(cause)
+}
+
+fn is_found_in_mail(input: Sha256, debar_path: &ObjectPath, proofs: &Proofs) -> bool {
+    let found_by = |extractor: Extractor, path: &ObjectPath| {
+        proofs.finds(&FoundObject {
+            input,
+            debar_path: path.clone(),
+            extractor,
+        })
+    };
+    let found_by_a_mail_reader = |path: &ObjectPath| {
+        found_by(Extractor::MailParts, path) || found_by(Extractor::MailContent, path)
+    };
+    let in_a_text_of_a_message = debar_path
+        .0
+        .split_last()
+        .is_some_and(|(_, text)| found_by_a_mail_reader(&ObjectPath(text.to_vec())));
+    found_by_a_mail_reader(debar_path)
+        || (in_a_text_of_a_message && found_by(Extractor::EncodedBlocks, debar_path))
+}
+
+impl Admission {
+    fn admits(&self, difference: &Difference, proofs: &Proofs) -> bool {
+        match (self.verified_cause, &difference.kind) {
+            (AdmittedCause::MailPart, DifferenceKind::ObjectOnlyInDebar { debar_path, .. }) => {
+                is_found_in_mail(difference.input, debar_path, proofs)
+            }
+            (AdmittedCause::MailPart, _) => false,
+            (
+                AdmittedCause::Zip64Entry
+                | AdmittedCause::PdfAttachment
+                | AdmittedCause::Ole2Part
+                | AdmittedCause::UpxLzmaImage
+                | AdmittedCause::RarExtraContent
+                | AdmittedCause::RarEndingAnUnsearchedObject
+                | AdmittedCause::HelpFilePart
+                | AdmittedCause::SzddContent
+                | AdmittedCause::OneNoteContent
+                | AdmittedCause::DiskImageFile
+                | AdmittedCause::ZipContentBeforeDamage
+                | AdmittedCause::ArjPart
+                | AdmittedCause::LhaPart
+                | AdmittedCause::XmlOrXarPart
+                | AdmittedCause::TnefContent
+                | AdmittedCause::ZipMemberListedBehindBytes
+                | AdmittedCause::EggPart
+                | AdmittedCause::AlzPart
+                | AdmittedCause::CompressedStreams
+                | AdmittedCause::PdfStream
+                | AdmittedCause::InstallShieldContent
+                | AdmittedCause::BinHexContent
+                | AdmittedCause::SymbianContent
+                | AdmittedCause::ObjectBehindAnEnd
+                | AdmittedCause::NsisFile
+                | AdmittedCause::NsisUninstaller,
+                _,
+            ) => true,
+        }
     }
 }
 
@@ -642,7 +737,7 @@ fn refuse_an_unverified_cause_naming_no_content(
 ) -> Result<(), DifferenceListError> {
     let names_its_content =
         matches!(fields.get(PATH_FIELD), Some(Value::Array(hashes)) if !hashes.is_empty());
-    if verified_cause.verified_by().is_none() && !names_its_content {
+    if verified_cause.verified_by().is_empty() && !names_its_content {
         return Err(malformed(
             line,
             "an admitted kind whose cause no extractor verifies names the content it admits, as path",
@@ -652,7 +747,7 @@ fn refuse_an_unverified_cause_naming_no_content(
 }
 
 impl AdmittedCause {
-    const ALL: [Self; 26] = [
+    const ALL: [Self; 27] = [
         Self::Zip64Entry,
         Self::PdfAttachment,
         Self::RarExtraContent,
@@ -668,6 +763,7 @@ impl AdmittedCause {
         Self::ArjPart,
         Self::LhaPart,
         Self::XmlOrXarPart,
+        Self::ObjectBehindAnEnd,
         Self::TnefContent,
         Self::ZipMemberListedBehindBytes,
         Self::EggPart,
@@ -699,6 +795,7 @@ impl AdmittedCause {
             Self::ArjPart => "arj-part",
             Self::LhaPart => "lha-part",
             Self::XmlOrXarPart => "xml-or-xar-part",
+            Self::ObjectBehindAnEnd => "object-behind-an-end",
             Self::TnefContent => "tnef-content",
             Self::ZipMemberListedBehindBytes => "zip-member-listed-behind-bytes",
             Self::EggPart => "egg-part",
@@ -719,41 +816,47 @@ impl AdmittedCause {
     }
 
     #[must_use]
-    pub fn verified_by(self) -> Option<Extractor> {
+    pub const fn verified_by(self) -> &'static [Extractor] {
         match self {
-            Self::Zip64Entry => Some(Extractor::Zip64Entries),
-            Self::PdfAttachment => Some(Extractor::PdfAttachments),
-            Self::RarExtraContent => Some(Extractor::RarExtraContent),
-            Self::RarEndingAnUnsearchedObject => Some(Extractor::RarEndingAnUnsearchedObject),
-            Self::MailPart => Some(Extractor::MailParts),
-            Self::Ole2Part => Some(Extractor::Ole2Parts),
-            Self::HelpFilePart => Some(Extractor::HelpFileParts),
-            Self::SzddContent => Some(Extractor::SzddContent),
-            Self::OneNoteContent => Some(Extractor::OneNoteContent),
-            Self::DiskImageFile => Some(Extractor::DiskImageFiles),
-            Self::ZipContentBeforeDamage => Some(Extractor::ZipContentBeforeDamage),
-            Self::ArjPart => Some(Extractor::ArjParts),
-            Self::LhaPart => Some(Extractor::LhaParts),
-            Self::XmlOrXarPart => Some(Extractor::XmlAndXarParts),
-            Self::TnefContent => Some(Extractor::TnefContent),
-            Self::ZipMemberListedBehindBytes => Some(Extractor::ZipMembersListedBehindBytes),
-            Self::EggPart => Some(Extractor::EggParts),
-            Self::AlzPart => Some(Extractor::AlzParts),
-            Self::CompressedStreams => Some(Extractor::CompressedStreams),
-            Self::BinHexContent => Some(Extractor::BinHexContent),
-            Self::SymbianContent => Some(Extractor::SymbianContent),
-            Self::PdfStream => Some(Extractor::PdfStreams),
-            Self::InstallShieldContent => Some(Extractor::InstallShieldContent),
-            Self::NsisFile => Some(Extractor::NsisFiles),
-            Self::NsisUninstaller => Some(Extractor::NsisUninstallers),
-            Self::UpxLzmaImage => None,
+            Self::Zip64Entry => &[Extractor::Zip64Entries],
+            Self::PdfAttachment => &[Extractor::PdfAttachments],
+            Self::RarExtraContent => &[Extractor::RarExtraContent],
+            Self::RarEndingAnUnsearchedObject => &[Extractor::RarEndingAnUnsearchedObject],
+            Self::MailPart => &[
+                Extractor::MailParts,
+                Extractor::MailContent,
+                Extractor::EncodedBlocks,
+            ],
+            Self::Ole2Part => &[Extractor::Ole2Parts],
+            Self::HelpFilePart => &[Extractor::HelpFileParts],
+            Self::SzddContent => &[Extractor::SzddContent],
+            Self::OneNoteContent => &[Extractor::OneNoteContent],
+            Self::DiskImageFile => &[Extractor::DiskImageFiles],
+            Self::ZipContentBeforeDamage => &[Extractor::ZipContentBeforeDamage],
+            Self::ArjPart => &[Extractor::ArjParts],
+            Self::LhaPart => &[Extractor::LhaParts],
+            Self::XmlOrXarPart => &[Extractor::XmlAndXarParts],
+            Self::ObjectBehindAnEnd => &[Extractor::ObjectsBehindAnEnd],
+            Self::TnefContent => &[Extractor::TnefContent],
+            Self::ZipMemberListedBehindBytes => &[Extractor::ZipMembersListedBehindBytes],
+            Self::EggPart => &[Extractor::EggParts],
+            Self::AlzPart => &[Extractor::AlzParts],
+            Self::CompressedStreams => &[Extractor::CompressedStreams],
+            Self::BinHexContent => &[Extractor::BinHexContent],
+            Self::SymbianContent => &[Extractor::SymbianContent],
+            Self::PdfStream => &[Extractor::PdfStreams],
+            Self::InstallShieldContent => &[Extractor::InstallShieldContent],
+            Self::NsisFile => &[Extractor::NsisFiles],
+            Self::NsisUninstaller => &[Extractor::NsisUninstallers],
+            Self::UpxLzmaImage => &[],
         }
     }
 
     fn is_verified_on(self, link: &ExtractedLink, its_container: Option<&VerifiedLink>) -> bool {
         let found_by_the_extractor_of_its_cause = self
             .verified_by()
-            .is_some_and(|extractor| link.extractors.contains(&extractor));
+            .iter()
+            .any(|extractor| link.extractors.contains(extractor));
         found_by_the_extractor_of_its_cause || self.is_a_member_of_its_own_kind(link, its_container)
     }
 
@@ -787,6 +890,7 @@ impl AdmittedCause {
             | Self::ZipContentBeforeDamage
             | Self::ArjPart
             | Self::LhaPart
+            | Self::ObjectBehindAnEnd
             | Self::EggPart
             | Self::AlzPart
             | Self::CompressedStreams
@@ -820,6 +924,7 @@ impl AdmittedCause {
             | Self::ZipContentBeforeDamage
             | Self::ArjPart
             | Self::LhaPart
+            | Self::ObjectBehindAnEnd
             | Self::EggPart
             | Self::AlzPart
             | Self::CompressedStreams
@@ -1040,10 +1145,14 @@ impl AdmittedKinds {
         &self,
         inputs_compared: &BTreeSet<Sha256>,
         differences: Vec<Difference>,
+        proofs: &Proofs,
     ) -> Sorted<Admission> {
         let mut sorted = self.pinned.sort(inputs_compared, differences);
         for difference in std::mem::take(&mut sorted.uncovered) {
-            let admission = self.rules_covering(&difference).next().cloned();
+            let admission = self
+                .rules_covering(&difference)
+                .find(|admission| admission.admits(&difference, proofs))
+                .cloned();
             match admission {
                 Some(admission) => sorted.covered.push((difference, admission)),
                 None => sorted.uncovered.push(difference),

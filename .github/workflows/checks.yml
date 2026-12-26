@@ -61,6 +61,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -I observer/test-independent-mail-parts observer/independent-mail-parts
+      - run: python3 -I observer/test-independent-mail-content observer/independent-mail-content
 
   ole2-extractor:
     name: test the independent OLE2 extractor
@@ -180,6 +181,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends lhasa=0.4.0-1build1 7zip=23.01+dfsg-11
       - run: python3 -I observer/test-independent-old-archive-parts observer fixtures
+
+  behind-an-end-extractor:
+    name: test the independent extractor of objects behind an end
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned 7-Zip and qpdf
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends 7zip=23.01+dfsg-11 qpdf=11.9.0-1.1ubuntu0.1
+      - run: python3 -I observer/test-independent-objects-behind-an-end observer/independent-objects-behind-an-end fixtures
 
   tnef-extractor:
     name: test the independent extractor of TNEF files
