@@ -234,7 +234,7 @@ jobs:
           test ! -e "$RUNNER_TEMP/extracted/pdf/zip.opened"
           joined="$(printf 'AAAABBBB' | sha256sum | cut -d ' ' -f 1)"
           prefix_entry="$(printf 'AAAA' | sha256sum | cut -d ' ' -f 1)"
-          if find "$RUNNER_TEMP/extracted/joined" -type f -exec sha256sum {} + | grep --quiet -e "^$joined " -e "^$prefix_entry "; then exit 1; fi
+          if find "$RUNNER_TEMP/extracted/joined" -type f ! -path '*/zip-data-programs-extract/*' -exec sha256sum {} + | grep --quiet -e "^$joined " -e "^$prefix_entry "; then exit 1; fi
           grep --quiet "prefix-of-another-entry" "$RUNNER_TEMP/extracted/joined/zip.failed"
           grep --quiet "damaged.html" "$RUNNER_TEMP/extracted/damaged/zip.failed"
           test -z "$(find "$RUNNER_TEMP/extracted/encrypted/zip" "$RUNNER_TEMP/extracted/encrypted/zip64-entries" -type f)"
@@ -462,19 +462,24 @@ jobs:
             header-at-the-window-edge header-at-byte-1024 header-at-byte-1025 lowercase-header header-past-the-window; do
             test -f "$RUNNER_TEMP/format/$directory/extraction.finished"
           done
+          said_besides_the_reader_of_any_bytes() {
+            find "$RUNNER_TEMP/format/$1" -maxdepth 1 ! -name 'zip-packed-data.*' \
+              \( -name '*.opened' -o -name '*.stopped' -o -name '*.failed' \) -printf '%f\n' | LC_ALL=C sort | tr '\n' ' '
+          }
           for unopenable in text header-past-the-window; do
-            test -z "$(find "$RUNNER_TEMP/format/$unopenable" -name '*.opened' -o -name '*.stopped' -o -name '*.failed')"
+            test -z "$(said_besides_the_reader_of_any_bytes "$unopenable")"
           done
           for stopped in header-at-the-window-edge header-at-byte-1024 header-at-byte-1025 lowercase-header; do
-            test "$(cd "$RUNNER_TEMP/format/$stopped" && ls -- *.opened *.stopped *.failed 2> /dev/null)" = "pdf-attachments.stopped"
+            test "$(said_besides_the_reader_of_any_bytes "$stopped")" = "pdf-attachments.stopped "
           done
           for unreadable in header-only forged-message; do
-            test "$(cd "$RUNNER_TEMP/format/$unreadable" && ls -- *.opened *.stopped *.failed 2> /dev/null | tr '\n' ' ')" = "pdf-attachments.stopped pdf-streams.failed pdf-streams.opened "
+            test "$(said_besides_the_reader_of_any_bytes "$unreadable")" = "pdf-attachments.stopped pdf-streams.failed pdf-streams.opened "
             grep --quiet "damaged-structure" "$RUNNER_TEMP/format/$unreadable/pdf-streams.failed"
           done
-          test "$(cd "$RUNNER_TEMP/format/whole" && ls -- *.opened *.stopped 2> /dev/null | tr '\n' ' ')" = "zip-content-before-damage.opened zip.opened zip64-entries.opened "
+          test "$(said_besides_the_reader_of_any_bytes whole)" = "zip-content-before-damage.failed zip-content-before-damage.opened zip-data-programs-extract.failed zip-data-programs-extract.opened zip.failed zip.opened zip64-entries.opened "
+          test "$(said_besides_the_reader_of_any_bytes cut-before-its-header)" = "zip-content-before-damage.failed zip-content-before-damage.opened zip.stopped "
+          test "$(said_besides_the_reader_of_any_bytes one-volume-of-several)" = "zip-content-before-damage.failed zip-content-before-damage.opened zip-data-programs-extract.failed zip-data-programs-extract.opened zip.stopped "
           for doubtful in cut-before-its-header one-volume-of-several; do
-            test "$(cd "$RUNNER_TEMP/format/$doubtful" && ls -- *.opened *.stopped *.failed 2> /dev/null | tr '\n' ' ')" = "zip-content-before-damage.failed zip-content-before-damage.opened zip.stopped "
             grep --quiet "damaged-structure" "$RUNNER_TEMP/format/$doubtful/zip-content-before-damage.failed"
           done
         env:
@@ -1274,6 +1279,45 @@ jobs:
             test ! -e "$extracted/$not_opened/$members.opened"
             test ! -e "$extracted/$not_opened/$members.stopped"
           done
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Credit only the packed data of ZIP members the image's own programs extract whole
+        run: |
+          docker run --rm --network none \
+            --volume "$PWD/observer/test-independent-zip-data-programs-extract:/test:ro" \
+            --volume "$PWD/fixtures:/fixtures:ro" \
+            --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            -I /test /usr/local/bin/independent-zip-data-programs-extract /usr/local/bin/independent-zip-packed-data /fixtures
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Find the packed data programs extract from ZIP archives they read in different ways, and what it holds
+        run: |
+          mkdir -p "$RUNNER_TEMP/programs-input" "$RUNNER_TEMP/programs-extracted"
+          chmod 777 "$RUNNER_TEMP/programs-extracted"
+          fixtures/build-zip-read-by-programs "$RUNNER_TEMP/programs-input"
+          gunzip "$RUNNER_TEMP/programs-input/zip-programs-inside-a-gzip-file.gz"
+          extracted="$RUNNER_TEMP/programs-extracted"
+          packed=zip-data-programs-extract
+          extract() {
+            docker run --rm --network none \
+              --volume "$RUNNER_TEMP/programs-input:/input:ro" \
+              --volume "$extracted:/extracted" \
+              --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
+          }
+          set --
+          for name in $(ls "$RUNNER_TEMP/programs-input"); do set -- "$@" "/input/$name" "/extracted/$name"; done
+          extract "$@"
+          find "$extracted" -path "*/$packed/*" -type f -exec sha256sum {} + | cut -d ' ' -f 1 > "$RUNNER_TEMP/programs-found"
+          jq --raw-output 'select(.detections == ["Win.Trojan.Trivial-1"]) | .debar_path[-2:] | select(length == 2) | @tsv' \
+            debar-expected-zip-read-by-programs.jsonl > "$RUNNER_TEMP/programs-expected"
+          test "$(wc -l < "$RUNNER_TEMP/programs-expected")" -eq 8
+          while read -r data content; do
+            grep --quiet "^$data$" "$RUNNER_TEMP/programs-found"
+            find "$extracted" -path "*/$packed/*" -type f -exec sha256sum {} + | awk -v data="$data" '$1 == data { print $2; exit }' \
+              | xargs -I {} cp {} "$RUNNER_TEMP/programs-input/$data"
+            extract "/input/$data" "/extracted/$data"
+            test "$(sha256sum "$extracted/$data/zip-packed-data/1" | cut -d ' ' -f 1)" = "$content"
+          done < "$RUNNER_TEMP/programs-expected"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Credit only what the extractor of OneNote sections is sure of, with the image's own Python
