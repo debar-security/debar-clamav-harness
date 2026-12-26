@@ -1,0 +1,37 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import sys
+
+destination = sys.argv[1]
+
+for name, content in {
+    "part-of-two-lengths-near-by-its-later-end": b"aaaa~~~~~~ab",
+    "part-of-two-lengths-near-by-its-earlier-start": b"..00aa...ab..",
+    "part-of-two-lengths-at-the-longest-distance": b"..aaa......ab..",
+    "part-of-two-lengths-past-the-longest-distance": b"aaaa~~~~~~~ab",
+    "part-of-two-lengths-short-of-the-shortest-distance": b"..aaa..ab..",
+    "first-part-over-a-range-near-by-its-second-place": b"XYZZ.......XYZZ....cd..",
+    "first-part-over-a-range-near-by-its-first-place": b"XYZZ....cd.XYZZ........",
+    "first-part-at-the-last-place-of-its-range": b"XYZZ" + b"." * 16 + b"XYZZ....cd..",
+    "first-part-behind-its-range": b"XYZZ" + b"." * 17 + b"XYZZ....cd..",
+    "first-part-over-a-range-near-nowhere": b"XYZZ.......XYZZ.......cd..",
+    "lone-byte-before-a-part": b"....QRST...(.) = ......",
+    "lone-byte-before-a-part-at-the-longest-distance": b"....QRST....(.) = ......",
+    "lone-byte-before-a-part-at-the-shortest-distance": b"....QRST.(.) = ......",
+    "lone-byte-before-a-part-past-the-longest-distance": b"....QRST.....(.) = ......",
+    "lone-byte-before-a-part-short-of-the-shortest-distance": b"....QRST(.) = ......",
+    "lone-byte-behind-a-part": b"..EFGH.3.KL....",
+    "lone-byte-behind-a-part-at-the-longest-distance": b"..EFGH.3....KL....",
+    "lone-byte-behind-a-part-past-the-longest-distance": b"..EFGH.3.....KL....",
+    "lone-byte-behind-a-part-short-of-the-shortest-distance": b"..EFGH.3KL....",
+    "lone-byte-before-an-offset": b"aaaa[.] : ....",
+    "lone-byte-at-an-offset": b"aaaaaa[.] : ....",
+}.items():
+    with open(f"{destination}/body-{name}.bin", "wb") as file:
+        file.write(content)
+PYTHON
