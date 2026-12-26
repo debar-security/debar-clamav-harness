@@ -617,6 +617,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/carrier-input" "$RUNNER_TEMP/carrier-extracted" "$RUNNER_TEMP/carrier-archives" "$RUNNER_TEMP/carrier-archives-extracted"
           chmod 777 "$RUNNER_TEMP/carrier-input" "$RUNNER_TEMP/carrier-extracted" "$RUNNER_TEMP/carrier-archives" "$RUNNER_TEMP/carrier-archives-extracted"
           fixtures/build-rar-carriers "$RUNNER_TEMP/carrier-input"
+          fixtures/build-rar-carriers-behind-a-whole-zip "$RUNNER_TEMP/carrier-input"
           set --
           for input in "$RUNNER_TEMP"/carrier-input/*; do
             name="$(basename "$input")"

@@ -464,7 +464,19 @@ fn the_carrier_expectations_hold_every_fixture_with_no_known_difference() {
     );
     assert!(required.refused_inputs().is_empty());
     assert!(refused.required_inputs().is_empty());
-    assert_eq!(refused.refused_inputs().len(), 16);
+    assert_eq!(refused.refused_inputs().len(), 9);
+
+    let behind_a_whole_zip = Expectations::read(
+        include_str!("../../debar-refused-rar-carriers-behind-a-whole-zip.jsonl").as_bytes(),
+    )
+    .unwrap();
+    assert!(behind_a_whole_zip.required_inputs().is_empty());
+    assert_eq!(behind_a_whole_zip.refused_inputs().len(), 7);
+    assert!(
+        behind_a_whole_zip
+            .refused_inputs()
+            .is_disjoint(&refused.refused_inputs())
+    );
 }
 
 #[test]
