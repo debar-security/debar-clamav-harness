@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="johab"?>
+<ioc id="own">
+  <short_description note="Ù<">Ðe‹iÙ<</short_description>
+  <definition>
+    <Indicator operator="OR" id="a">
+      <IndicatorItem condition="is">
+        <Content type="md5">8b88129e40dfc6e33abc6330975e0157</Content>
+      </IndicatorItem>
+    </Indicator>
+  </definition>
+</ioc>

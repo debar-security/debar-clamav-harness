@@ -21,6 +21,7 @@
 {"name": "databases that switch parts of a scan off", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "switches", "databases": "fixtures/switches-off-databases", "additions": ""}
 {"name": "databases that switch how a scan matches", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "switches", "databases": "fixtures/switches-changed-databases", "additions": ""}
 {"name": "basic, .sdb and archive entry signatures", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "basic-and-archive-entry-signatures", "databases": "fixtures/basic-and-archive-entry-databases"}
+{"name": "the hashes in .ioc documents", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "indicators", "databases": "fixtures/indicator-databases"}
 {"name": "the links in mail", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "mail-links", "databases": "fixtures/mail-links-databases"}
 {"name": "the CPIO fixtures", "known-differences": "debar-known-differences-cpio.jsonl", "fixture-sets": "cpio"}
 {"name": "the CPIO fixtures, without every match", "known-differences": "debar-known-differences-cpio.jsonl", "fixture-sets": "cpio", "matching": "first"}

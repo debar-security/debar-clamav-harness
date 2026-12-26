@@ -99,8 +99,9 @@ on:
           before, beside and after the marks of an operator's own file types, to scan with the
           databases fixtures/own-types-databases), basic-and-archive-entry-signatures (files,
           a page and archives for each condition of a .db, .sdb, .zmd or .rmd line, to scan with
-          the databases fixtures/basic-and-archive-entry-databases), mail-links (messages with links for each
-          kind of line in the lists of monitored and allowed addresses, and others no line
+          the databases fixtures/basic-and-archive-entry-databases), indicators (files whose
+          hashes the .ioc documents of fixtures/indicator-databases state, to scan with those),
+          mail-links (messages with links for each kind of line in the lists of monitored and allowed addresses, and others no line
             reports, to scan with the databases fixtures/mail-links-databases), disk-images (ISO 9660 and
             UDF disk images with files the reference leaves out, and those it reads whole), zip-damage (ZIP and
           Office Open XML archives with a member whose compressed data is damaged part way, and
