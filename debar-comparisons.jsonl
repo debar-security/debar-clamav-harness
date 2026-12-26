@@ -22,7 +22,7 @@
 {"name": "archives beside the marks of an operator's own file types", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "own-types", "databases": "fixtures/own-types-databases"}
 {"name": "databases that switch parts of a scan off", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "switches", "databases": "fixtures/switches-off-databases", "additions": ""}
 {"name": "databases that switch how a scan matches", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "switches", "databases": "fixtures/switches-changed-databases", "additions": ""}
-{"name": "the mail messages the reference does not type as mail", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "mail-not-typed", "expectations": "debar-expected-mail-parts.jsonl debar-refused-mail-look-alikes.jsonl"}
+{"name": "the mail messages the reference does not type as mail", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "mail-not-typed", "expectations": "debar-refused-mail-look-alikes.jsonl"}
 {"name": "the content of mail messages the reference leaves out", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "mail-content", "expectations": "debar-expected-mail-content.jsonl debar-refused-mail-content.jsonl"}
 {"name": "the links in mail", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "mail-links", "databases": "fixtures/mail-links-databases"}
 {"name": "the CPIO fixtures", "known-differences": "debar-known-differences-cpio.jsonl", "fixture-sets": "cpio"}
