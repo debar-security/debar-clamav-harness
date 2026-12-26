@@ -40,29 +40,6 @@ jobs:
         run: docker build --tag "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" observer
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
-      - name: Say what unar and lsar print under each bound of the ZIP extractor
-        run: |
-          docker run --rm --network none --entrypoint /bin/sh "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" -c '
-            cd /tmp && mkdir empty && python3 -c "import zipfile; zipfile.ZipFile(\"/tmp/a.zip\", \"w\").writestr(\"name\", \"content\")"
-            ln -s /tmp/a.zip archive; id; unar --version; command -v unar lsar; file "$(command -v unar)"
-            try() { echo "== $*"; "$@" > out 2> err; echo "status $?"; head -c 1500 out; echo; head -c 1500 err; echo; }
-            alone="env -i PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C.UTF-8 TZ=UTC HOME=/tmp/empty TMPDIR=/tmp/empty"
-            cat /etc/GNUstep/GNUstep.conf; ls -la /etc/GNUstep /usr/share/GNUstep 2>&1 | head -30; command -v dpkg-architecture gcc cc
-            grep -l -r DEB_HOST_MULTIARCH /usr/lib/*/libgnustep-base* /etc/GNUstep /usr/share/GNUstep 2>/dev/null
-            multiarch="$(python3 -c "import sysconfig; print(sysconfig.get_config_var(\"MULTIARCH\"))")"; echo "multiarch $multiarch"
-            bounded="$alone prlimit --fsize=0 --as=2147483648"
-            piped() { echo "== $*"; "$@" 2>&1 | head -c 400; echo; }
-            piped $bounded lsar -json archive
-            piped $alone DEB_HOST_MULTIARCH=$multiarch prlimit --fsize=0 --as=2147483648 lsar -json archive
-            piped $alone DEB_HOST_MULTIARCH=$multiarch prlimit --fsize=0 --as=2147483648 unar -quiet -no-recursion -indexes -output-directory - archive 0
-            piped $alone prlimit --fsize=1 lsar -json archive
-            piped $alone prlimit --fsize=4096 lsar -json archive
-            piped $alone GNUSTEP_CONFIG_FILE=/dev/null prlimit --fsize=0 lsar -json archive
-            find /tmp/empty | head -20'
-        env:
-          ARCHITECTURE: ${{ matrix.architecture }}
-      - name: End here, with what they printed
-        run: exit 1
       - name: Observe the EICAR test file
         run: |
           mkdir -p "$RUNNER_TEMP/input" "$RUNNER_TEMP/reports"
