@@ -11,6 +11,7 @@ use sha2::{Digest as _, Sha256 as Sha256Hasher};
 use crate::difference::{Difference, DifferenceKind, ObjectPath, short_hash};
 use crate::forgotten_first_part::{ForgottenFirstPart, TwoLiteralParts};
 use crate::inputs::{Inputs, InputsError};
+use crate::message_body::{is_text_as_written, states_a_boundary_that_delimits_nothing};
 use crate::observer::ObserverError;
 use crate::run::ComparedInput;
 
@@ -61,7 +62,7 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 29] = [
         Self::Zip,
         Self::Zip64Entries,
         Self::PdfAttachments,
@@ -69,6 +70,8 @@ impl Extractor {
         Self::RarExtraContent,
         Self::RarEndingAnUnsearchedObject,
         Self::MailParts,
+        Self::MailContent,
+        Self::EncodedBlocks,
         Self::Ole2Parts,
         Self::HelpFileParts,
         Self::SzddContent,
@@ -78,6 +81,7 @@ impl Extractor {
         Self::ArjParts,
         Self::LhaParts,
         Self::XmlAndXarParts,
+        Self::ObjectsBehindAnEnd,
         Self::TnefContent,
         Self::ZipMembersListedBehindBytes,
         Self::ZipMemberRecord,
@@ -100,6 +104,8 @@ impl Extractor {
             Self::RarExtraContent => "rar-extra-content",
             Self::RarEndingAnUnsearchedObject => "rar-ending-an-unsearched-object",
             Self::MailParts => "mail-parts",
+            Self::MailContent => "mail-content",
+            Self::EncodedBlocks => "encoded-blocks",
             Self::Ole2Parts => "ole2-parts",
             Self::HelpFileParts => "help-file-parts",
             Self::SzddContent => "szdd-content",
@@ -109,6 +115,7 @@ impl Extractor {
             Self::ArjParts => "arj-parts",
             Self::LhaParts => "lha-parts",
             Self::XmlAndXarParts => "xml-and-xar-parts",
+            Self::ObjectsBehindAnEnd => "objects-behind-an-end",
             Self::TnefContent => "tnef-content",
             Self::ZipMembersListedBehindBytes => "zip-members-listed-behind-bytes",
             Self::ZipMemberRecord => "zip-member-record",
@@ -129,6 +136,8 @@ impl Extractor {
             | Self::RarExtraContent
             | Self::RarEndingAnUnsearchedObject
             | Self::MailParts
+            | Self::MailContent
+            | Self::EncodedBlocks
             | Self::Ole2Parts
             | Self::HelpFileParts
             | Self::SzddContent
@@ -137,6 +146,7 @@ impl Extractor {
             | Self::ZipContentBeforeDamage
             | Self::ArjParts
             | Self::LhaParts
+            | Self::ObjectsBehindAnEnd
             | Self::EggParts
             | Self::AlzParts
             | Self::CompressedStreams
@@ -162,6 +172,8 @@ impl Extractor {
             | Self::RarExtraContent
             | Self::RarEndingAnUnsearchedObject
             | Self::MailParts
+            | Self::MailContent
+            | Self::EncodedBlocks
             | Self::Ole2Parts
             | Self::HelpFileParts
             | Self::SzddContent
@@ -170,6 +182,7 @@ impl Extractor {
             | Self::ZipContentBeforeDamage
             | Self::ArjParts
             | Self::LhaParts
+            | Self::ObjectsBehindAnEnd
             | Self::EggParts
             | Self::AlzParts
             | Self::CompressedStreams
@@ -190,6 +203,7 @@ const LIMIT_REACHED_PREFIX: &str = "Heuristics.Limits.Exceeded.";
 const OPENED_SUFFIX: &str = ".opened";
 const REFUSED_MEMBERS_SUFFIX: &str = ".failed";
 const STOPPED_SUFFIX: &str = ".stopped";
+const MAIL_TYPE: &str = "CL_TYPE_MAIL";
 const EXTRACTION_FINISHED: &str = "extraction.finished";
 
 pub const TRUST_PROBE_SIGNATURE: &str = "Harness.Trust-Probe";
@@ -241,6 +255,8 @@ pub enum Extractor {
     RarExtraContent,
     RarEndingAnUnsearchedObject,
     MailParts,
+    MailContent,
+    EncodedBlocks,
     Ole2Parts,
     HelpFileParts,
     SzddContent,
@@ -250,6 +266,7 @@ pub enum Extractor {
     ArjParts,
     LhaParts,
     XmlAndXarParts,
+    ObjectsBehindAnEnd,
     TnefContent,
     ZipMembersListedBehindBytes,
     ZipMemberRecord,
@@ -335,7 +352,26 @@ pub enum Unconfirmed {
 }
 
 #[derive(Debug, Default)]
-pub struct Proofs(BTreeMap<AddedDetection, Proof>);
+pub struct Proofs {
+    detections: BTreeMap<AddedDetection, Proof>,
+    objects_found: BTreeSet<FoundObject>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FoundObject {
+    pub input: Sha256,
+    pub debar_path: ObjectPath,
+    pub extractor: Extractor,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectRequest {
+    pub input: Sha256,
+    pub debar_path: ObjectPath,
+    pub container_type: Option<String>,
+    pub input_file: PathBuf,
+    pub exported_objects: PathBuf,
+}
 
 #[derive(Debug)]
 pub enum ProofError {
@@ -455,6 +491,128 @@ impl ProvableIn {
 }
 
 #[must_use]
+pub fn object_requests(
+    compared: &ComparedInput,
+    input_file: &Path,
+    exported_objects: &Path,
+) -> Vec<ObjectRequest> {
+    compared
+        .differences
+        .iter()
+        .filter_map(|difference| match &difference.kind {
+            DifferenceKind::ObjectOnlyInDebar {
+                debar_path,
+                container_type,
+                ..
+            } => Some(ObjectRequest {
+                input: difference.input,
+                debar_path: debar_path.clone(),
+                container_type: container_type.clone(),
+                input_file: input_file.to_owned(),
+                exported_objects: exported_objects.to_owned(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+impl ObjectRequest {
+    fn the_object_and_its_container(&self) -> [ObjectPath; 2] {
+        let container = self
+            .debar_path
+            .0
+            .split_last()
+            .map_or_else(Vec::new, |(_, container)| container.to_vec());
+        [self.debar_path.clone(), ObjectPath(container)]
+    }
+
+    fn container_is_typed_as_mail(&self) -> bool {
+        self.container_type.as_deref() == Some(MAIL_TYPE)
+    }
+
+    fn container_of(&self, path: &ObjectPath) -> Result<Option<(Sha256, PathBuf)>, ProofError> {
+        let Some((_, container_path)) = path.0.split_last() else {
+            return Ok(None);
+        };
+        let Some(container) = container_path.last() else {
+            return Ok(Some((self.input, self.input_file.clone())));
+        };
+        Ok(match exported_object(&self.exported_objects, *container)? {
+            Export::Matches(file) => Some((*container, file)),
+            Export::Missing | Export::Differs(_) => None,
+        })
+    }
+}
+
+pub fn find_objects(
+    requests: &[ObjectRequest],
+    work: &Path,
+    reference: &impl ProofReference,
+) -> Result<BTreeSet<FoundObject>, ProofError> {
+    let mut containers = BTreeMap::new();
+    let mut held_in = Vec::new();
+    let mut not_typed_as_mail = BTreeSet::new();
+    for request in requests {
+        if !request.container_is_typed_as_mail()
+            && let Some((container, _)) = request.container_of(&request.debar_path)?
+        {
+            not_typed_as_mail.insert(container);
+        }
+        for path in request.the_object_and_its_container() {
+            if let Some((container, file)) = request.container_of(&path)? {
+                containers.insert(container, file);
+                held_in.push((request.input, path, container));
+            }
+        }
+    }
+    if containers.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let work = ProofWork::prepare(work)?;
+    let extracted = work.extract(0, &containers, |objects, extracted| {
+        reference.extract_independently(objects, extracted)
+    })?;
+    let mut members = BTreeSet::new();
+    for (container, directory) in extracted {
+        if !extraction_finished(&directory)? {
+            return Err(ProofError::ExtractionUnfinished { directory });
+        }
+        for extractor in Extractor::ALL {
+            let mut found = members_found(&containers, container, &directory, extractor)?;
+            if extractor == Extractor::MailContent
+                && not_typed_as_mail.contains(&container)
+                && let Some(file) = containers.get(&container)
+            {
+                found = without_text_as_written(file, found)?;
+            }
+            members.extend(
+                found
+                    .into_keys()
+                    .map(|object| (container, extractor, object)),
+            );
+        }
+    }
+    Ok(held_in
+        .into_iter()
+        .flat_map(|(input, path, container)| {
+            Extractor::ALL
+                .into_iter()
+                .filter(|extractor| {
+                    path.0
+                        .last()
+                        .is_some_and(|object| members.contains(&(container, *extractor, *object)))
+                })
+                .map(|extractor| FoundObject {
+                    input,
+                    debar_path: path.clone(),
+                    extractor,
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect())
+}
+
+#[must_use]
 pub fn unprovable(requests: &[ProofRequest], reason: &Unconfirmed) -> Proofs {
     requests
         .iter()
@@ -519,7 +677,7 @@ pub fn prove(
     for unreached in &unreached {
         proofs.insert(unreached.request.detection.clone(), lone.proof(unreached));
     }
-    Ok(Proofs(proofs))
+    Ok(proofs.into_iter().collect())
 }
 
 fn forgotten_first_parts<'request>(
@@ -905,7 +1063,7 @@ impl LoneProofs {
                     if stopped_by_a_limit(&directory, extractor)? {
                         self.stopped.insert(container);
                     }
-                    let members = contents_under(&directory.join(extractor.name()))?;
+                    let members = members_found(&containers, container, &directory, extractor)?;
                     by_extractor.insert(extractor, members.keys().copied().collect());
                     for (member, file) in members {
                         self.shown_in_input.entry(member).or_insert(file);
@@ -1298,6 +1456,50 @@ fn marker_present(marker: &Path) -> Result<bool, ProofError> {
     })
 }
 
+fn members_found(
+    containers: &BTreeMap<Sha256, PathBuf>,
+    container: Sha256,
+    extracted: &Path,
+    extractor: Extractor,
+) -> Result<BTreeMap<Sha256, PathBuf>, ProofError> {
+    let members = contents_under(&extracted.join(extractor.name()))?;
+    match containers.get(&container) {
+        Some(message) if extractor == Extractor::MailParts => {
+            without_text_as_written(message, members)
+        }
+        _ => Ok(members),
+    }
+}
+
+fn without_text_as_written(
+    message: &Path,
+    mut members: BTreeMap<Sha256, PathBuf>,
+) -> Result<BTreeMap<Sha256, PathBuf>, ProofError> {
+    if members.is_empty() {
+        return Ok(members);
+    }
+    let content = fs::read(message).map_err(|error| ProofError::Gathering {
+        path: message.to_owned(),
+        error,
+    })?;
+    if states_a_boundary_that_delimits_nothing(&content) {
+        return Ok(BTreeMap::new());
+    }
+    let mut as_written = Vec::new();
+    for (member, path) in &members {
+        if is_text_as_written(&content, path).map_err(|error| ProofError::Gathering {
+            path: path.clone(),
+            error,
+        })? {
+            as_written.push(*member);
+        }
+    }
+    for member in as_written {
+        members.remove(&member);
+    }
+    Ok(members)
+}
+
 fn contents_under(directory: &Path) -> Result<BTreeMap<Sha256, PathBuf>, ProofError> {
     let mut contents = BTreeMap::new();
     let unreadable = |error| ProofError::Gathering {
@@ -1473,32 +1675,46 @@ fn read_report(path: &Path) -> Result<Report, ProofError> {
 impl Proofs {
     #[must_use]
     pub fn of(&self, detection: &AddedDetection) -> Proof {
-        self.0
+        self.detections
             .get(detection)
             .cloned()
             .unwrap_or(Proof::NotConfirmed(Unconfirmed::NoProofScan))
     }
 
     #[must_use]
+    pub fn with_objects_found(mut self, found: BTreeSet<FoundObject>) -> Self {
+        self.objects_found = found;
+        self
+    }
+
+    #[must_use]
+    pub fn finds(&self, object: &FoundObject) -> bool {
+        self.objects_found.contains(object)
+    }
+
+    #[must_use]
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.detections.len()
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.detections.is_empty()
     }
 }
 
 impl FromIterator<(AddedDetection, Proof)> for Proofs {
     fn from_iter<Pairs: IntoIterator<Item = (AddedDetection, Proof)>>(pairs: Pairs) -> Self {
-        Self(pairs.into_iter().collect())
+        Self {
+            detections: pairs.into_iter().collect(),
+            objects_found: BTreeSet::new(),
+        }
     }
 }
 
 impl Extend<(AddedDetection, Proof)> for Proofs {
     fn extend<Pairs: IntoIterator<Item = (AddedDetection, Proof)>>(&mut self, pairs: Pairs) {
-        self.0.extend(pairs);
+        self.detections.extend(pairs);
     }
 }
 

@@ -9,6 +9,7 @@ pub mod expectations;
 pub mod forgotten_first_part;
 pub mod inputs;
 pub mod matching;
+mod message_body;
 pub mod moment;
 pub mod no_follow;
 pub mod observer;

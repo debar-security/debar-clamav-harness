@@ -94,6 +94,9 @@ on:
           names, comments, encryption, compression, damage and a lone first volume),
           rar-carriers (a RAR 1.5-4 or RAR 5 archive ending a ZIP, gzip, tar, old CPIO, Office Open
           XML, Hangul or TNEF object, and the look-alikes that no archive ends),
+          rar-carriers-behind-a-whole-zip (such look-alikes directly behind the end of a ZIP),
+          encrypted-pdfs (PDFs under every revision of the standard security handler, as they are
+          and saved for fast web view, and one that needs a password),
           packed-executables (32-bit Windows executables packed by UPX, and the reference's own
           samples of each packer it unpacks, decoded from its pinned source), own-types (archives
           before, beside and after the marks of an operator's own file types, to scan with the
@@ -120,10 +123,13 @@ on:
           LHA, EGG and ALZ archives, whole, damaged and with parts the reference leaves out), xml-and-xar (Word and
           Excel 2003 XML, HWPML and XDP documents and XAR archives with content the reference
           leaves out, and those it reads whole, to scan with the databases
-          fixtures/xml-and-xar-databases) and
-          switches (a file for each thing a line of a .cfg database turns off or changes, to scan
-          with the databases fixtures/switches-off-databases or
-          fixtures/switches-changed-databases).
+          fixtures/xml-and-xar-databases),
+          behind-an-end (archives and documents with an object directly behind their end, and the
+          look-alikes that hold none), switches (a file for each thing a line of a .cfg database
+          turns off or changes, to scan with the databases fixtures/switches-off-databases or
+          fixtures/switches-changed-databases), mail-not-typed (mail messages the reference does
+          not type as mail, and look-alikes that are none) and mail-content (mail messages with
+          content the reference leaves out, and files that hold the same bytes and are no message).
         required: false
         type: string
         default: basic

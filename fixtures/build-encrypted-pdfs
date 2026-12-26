@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from encrypted_pdfs import encrypted_pdf, linearized_encrypted_pdf
+
+EICAR = rb"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+for revision in (2, 3, 4, 5, 6):
+    write(f"encrypted-r{revision}-eicar.pdf", encrypted_pdf(revision, EICAR))
+    write(f"encrypted-r{revision}-linearized-eicar.pdf", linearized_encrypted_pdf(revision, EICAR))
+write("encrypted-r4-linearized-trailer-without-id-eicar.pdf",
+      linearized_encrypted_pdf(4, EICAR, last_trailer_names_the_encryption=True))
+write("encrypted-r4-with-a-password-eicar.pdf", encrypted_pdf(4, EICAR, user_password=b"secret"))
+PYTHON
