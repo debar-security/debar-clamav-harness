@@ -1,6 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
 
 use harness::comparison::{RunLimits, compare_first_match};
 use harness::difference::{Difference, DifferenceKind, ObjectPath};
@@ -3234,4 +3236,139 @@ fn an_object_only_debar_reached_behind_an_end_fails_every_other_job() {
             "{outer}"
         );
     }
+}
+
+const FORGOTTEN_FIRST_PARTS: &str =
+    include_str!("../../debar-additions-forgotten-first-parts.jsonl");
+
+fn proved_once_blanked(input: u8, signature: &str) -> (Confirmation, Proofs) {
+    let confirmation = Confirmation::OnceLaterFirstPartsAreBlanked {
+        object: sha(input),
+        blanked: sha(99),
+        first_part_ends_at: 4,
+        second_part_starts_at: 44,
+        later_occurrences: 8,
+    };
+    let proofs = [(
+        detection(input, signature),
+        Proof::Confirmed(confirmation.clone()),
+    )]
+    .into_iter()
+    .collect();
+    (confirmation, proofs)
+}
+
+#[test]
+fn a_detection_whose_first_part_the_reference_forgets_passes_only_where_that_cause_is_admitted() {
+    let added = || added_detection(1, "Body.Repeated");
+    let (confirmation, proofs) = proved_once_blanked(1, "Body.Repeated");
+    let judged_by = |lines: &str| {
+        judge(
+            &KnownDifferences::default(),
+            &additions(lines),
+            &proofs,
+            &inputs(&[1]),
+            vec![added()],
+        )
+    };
+
+    let admitted = judged_by(FORGOTTEN_FIRST_PARTS);
+    assert!(!admitted.fails());
+    assert_eq!(
+        admitted.additions.passing,
+        [PassingAddition {
+            difference: added(),
+            ground: PassingGround::ConfirmedByReference(confirmation.clone()),
+        }]
+    );
+    assert_eq!(admitted.additions.rules_not_used.len(), 0);
+
+    for lines in [
+        include_str!("../../debar-additions.jsonl").to_owned(),
+        decided_line(&added()),
+    ] {
+        assert_eq!(
+            judged_by(&lines).additions.failing,
+            [failing(
+                added(),
+                AdditionFailure::ForgottenFirstPartNotAdmitted(confirmation.clone())
+            )]
+        );
+    }
+}
+
+#[test]
+fn admitting_forgotten_first_parts_passes_no_detection_without_its_proof() {
+    let not_reported = Unconfirmed::NotReportedInWholeInput {
+        object: sha(1),
+        reported: BTreeSet::new(),
+    };
+    let proofs = [(
+        detection(1, "Body.Repeated"),
+        Proof::NotConfirmed(not_reported.clone()),
+    )]
+    .into_iter()
+    .collect();
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &additions(FORGOTTEN_FIRST_PARTS),
+        &proofs,
+        &inputs(&[1]),
+        vec![added_detection(1, "Body.Repeated")],
+    );
+
+    assert_eq!(
+        judgement.additions.failing,
+        [failing(
+            added_detection(1, "Body.Repeated"),
+            AdditionFailure::NotConfirmed(not_reported)
+        )]
+    );
+    assert_eq!(judgement.additions.rules_not_used.len(), 1);
+}
+
+#[test]
+fn a_line_admits_forgotten_first_parts_with_its_cause_and_nothing_else() {
+    for line in [
+        r#"{"kind":"detection_only_in_debar","verified_cause":"forgotten-first-part"}"#,
+        r#"{"kind":"detection_only_in_debar","cause":" ","verified_cause":"forgotten-first-part"}"#,
+        r#"{"kind":"detection_only_in_debar","cause":"A defect","verified_cause":"mail-part"}"#,
+        r#"{"kind":"detection_only_in_debar","signature":"Body.Repeated","cause":"A defect","verified_cause":"forgotten-first-part"}"#,
+        r#"{"kind":"detection_of_another_class","cause":"A defect","verified_cause":"forgotten-first-part"}"#,
+        r#"{"kind":"object_only_in_debar","container_type":"CL_TYPE_ZIP","cause":"A defect","verified_cause":"forgotten-first-part"}"#,
+    ] {
+        assert!(
+            matches!(
+                Additions::read(line.as_bytes()),
+                Err(DifferenceListError::Malformed { line: 1, .. })
+            ),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn one_job_alone_admits_forgotten_first_parts() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let admitting: Vec<String> = fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| {
+            Path::new(name)
+                .extension()
+                .is_some_and(|kind| kind == "jsonl")
+        })
+        .filter(|name| {
+            fs::read_to_string(root.join(name))
+                .unwrap()
+                .contains(r#""verified_cause":"forgotten-first-part""#)
+        })
+        .collect();
+    let jobs = include_str!("../../debar-comparisons.jsonl")
+        .lines()
+        .filter(|line| line.contains("debar-additions-forgotten-first-parts.jsonl"))
+        .count();
+
+    assert_eq!(admitting, ["debar-additions-forgotten-first-parts.jsonl"]);
+    assert_eq!(jobs, 1);
 }

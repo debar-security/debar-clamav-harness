@@ -104,6 +104,7 @@ struct ReferenceStandIn {
     trusted: BTreeSet<Sha256>,
     probes_reaching_a_limit: BTreeSet<Sha256>,
     context_bound: BTreeSet<String>,
+    extended_signatures: Vec<String>,
     scanned: RefCell<Vec<Sha256>>,
     probed: RefCell<Vec<Sha256>>,
     extracted_from: RefCell<Vec<Sha256>>,
@@ -123,6 +124,7 @@ impl Default for ReferenceStandIn {
             trusted: BTreeSet::new(),
             probes_reaching_a_limit: BTreeSet::new(),
             context_bound: BTreeSet::from(["Unrelated.InArchive-1".to_owned()]),
+            extended_signatures: Vec::new(),
             scanned: RefCell::default(),
             probed: RefCell::default(),
             extracted_from: RefCell::default(),
@@ -211,6 +213,12 @@ impl ReferenceStandIn {
 
     fn bound_to_context(mut self, signature: &str) -> Self {
         self.context_bound.insert(signature.to_owned());
+        self
+    }
+
+    fn loading_extended_signatures(mut self, lines: &[&str]) -> Self {
+        self.extended_signatures
+            .extend(lines.iter().map(|line| (*line).to_owned()));
         self
     }
 
@@ -362,6 +370,10 @@ impl ProofReference for ReferenceStandIn {
 
     fn context_bound_signatures(&self) -> Result<BTreeSet<String>, ObserverError> {
         Ok(self.context_bound.clone())
+    }
+
+    fn extended_signatures(&self) -> Result<Vec<String>, ObserverError> {
+        Ok(self.extended_signatures.clone())
     }
 
     fn extract_independently(
@@ -3567,4 +3579,220 @@ fn an_object_debar_invented_in_a_file_the_reference_reads_again_is_refused() {
         );
         assert!(matches!(proof, Proof::NotConfirmed(_)), "{proof:?}");
     }
+}
+
+const REPEATED: &str = "Body.FirstPartRepeated.UNOFFICIAL";
+const REPEATED_BODY: &str = "Body.FirstPartRepeated:0:*:41424344{36-40}5a5a";
+const FORGOTTEN: &[u8] = b"ABCD........ABCDABCDABCDABCDABCDABCDABCDABCDZZ";
+const FORGOTTEN_BLANKED: &[u8] = b"ABCD........................................ZZ";
+const DETECTED_ONCE_BLANKED: &[(&[u8], Option<u64>, &[&str])] =
+    &[(FORGOTTEN_BLANKED, None, &[REPEATED])];
+
+fn a_reference_that_forgets_the_first_part(once_blanked: Seen) -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .loading_extended_signatures(&[REPEATED_BODY])
+        .scanning(
+            FORGOTTEN,
+            sees(Verdict::NothingFound, &[(FORGOTTEN, None, &[])]),
+        )
+        .scanning(FORGOTTEN_BLANKED, once_blanked)
+}
+
+fn missed_on_the_input(input: &[u8]) -> Proof {
+    Proof::NotConfirmed(Unconfirmed::NotReportedInWholeInput {
+        object: content_of(input),
+        reported: BTreeSet::new(),
+    })
+}
+
+#[test]
+fn a_first_part_the_reference_forgets_is_proved_in_the_bytes_and_by_the_reference_once_the_later_ones_are_blanked()
+ {
+    let scratch = Scratch::new("forgotten-first-part");
+    let reference = a_reference_that_forgets_the_first_part(sees(
+        Verdict::StrongIndicator,
+        DETECTED_ONCE_BLANKED,
+    ));
+
+    assert_eq!(
+        proof_of(
+            &scratch,
+            &scratch.request(FORGOTTEN, &[], REPEATED),
+            &reference
+        ),
+        Proof::Confirmed(Confirmation::OnceLaterFirstPartsAreBlanked {
+            object: content_of(FORGOTTEN),
+            blanked: content_of(FORGOTTEN_BLANKED),
+            first_part_ends_at: 4,
+            second_part_starts_at: 44,
+            later_occurrences: 8,
+        })
+    );
+}
+
+#[test]
+fn a_forgotten_first_part_is_not_proved_when_the_reference_misses_it_trusts_it_or_reaches_a_limit_once_blanked()
+ {
+    for (name, once_blanked) in [
+        (
+            "missed",
+            sees(Verdict::NothingFound, &[(FORGOTTEN_BLANKED, None, &[])]),
+        ),
+        (
+            "another",
+            sees(
+                Verdict::StrongIndicator,
+                &[(FORGOTTEN_BLANKED, None, &["Body.Another.UNOFFICIAL"])],
+            ),
+        ),
+        ("trusted", sees(Verdict::Trusted, DETECTED_ONCE_BLANKED)),
+        (
+            "limit",
+            sees(
+                Verdict::StrongIndicator,
+                &[(
+                    FORGOTTEN_BLANKED,
+                    None,
+                    &[REPEATED, "Heuristics.Limits.Exceeded.MaxFiles"],
+                )],
+            ),
+        ),
+    ] {
+        let scratch = Scratch::new(&format!("forgotten-first-part-{name}"));
+
+        assert_eq!(
+            proof_of(
+                &scratch,
+                &scratch.request(FORGOTTEN, &[], REPEATED),
+                &a_reference_that_forgets_the_first_part(once_blanked)
+            ),
+            missed_on_the_input(FORGOTTEN),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_detection_debar_invents_is_never_a_forgotten_first_part() {
+    let inputs_that_do_not_hold_it: [(&str, &[u8]); 5] = [
+        ("no first part", b"....................................ZZ"),
+        (
+            "no second part",
+            b"ABCD........ABCDABCDABCDABCDABCDABCDABCDABCD..",
+        ),
+        (
+            "no first part at the distance",
+            b"............ABCDABCDABCDABCDABCDABCDABCDABCD..ZZ",
+        ),
+        (
+            "the first part past the longest distance",
+            b"ABCD.........ABCDABCDABCDABCDABCDABCDABCDABCDZZ",
+        ),
+        (
+            "too few later first parts for the reference to forget it",
+            b"ABCD............ABCDABCDABCDABCDABCDABCDABCDZZ",
+        ),
+    ];
+    for (name, input) in inputs_that_do_not_hold_it {
+        let scratch = Scratch::new(&format!("invented-{}", name.replace(' ', "-")));
+        let reference = ReferenceStandIn::default().loading_extended_signatures(&[REPEATED_BODY]);
+
+        assert_eq!(
+            proof_of(&scratch, &scratch.request(input, &[], REPEATED), &reference),
+            missed_on_the_input(input),
+            "{name}"
+        );
+        assert_eq!(
+            reference.scanned(),
+            BTreeSet::from([content_of(input)]),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_forgotten_first_part_is_read_only_from_one_signature_of_two_literal_parts_anywhere_in_any_file()
+ {
+    let signatures_that_do_not_show_it: [&[&str]; 11] = [
+        &[],
+        &[REPEATED_BODY, REPEATED_BODY],
+        &["Body.Another:0:*:41424344{36-40}5a5a"],
+        &["Body.FirstPartRepeated:1:*:41424344{36-40}5a5a"],
+        &["Body.FirstPartRepeated:0:0:41424344{36-40}5a5a"],
+        &["Body.FirstPartRepeated:0:*:41424344{36-40}5a5a:200"],
+        &["Body.FirstPartRepeated:0:*:4142434?{36-40}5a5a"],
+        &["Body.FirstPartRepeated:0:*:41424344{-40}5a5a"],
+        &["Body.FirstPartRepeated:0:*:41424344{40-36}5a5a"],
+        &["Body.FirstPartRepeated:0:*:41424344{36-40}5a5a{1-2}2e"],
+        &["Body.FirstPartRepeated:0:*:41424344*5a5a"],
+    ];
+    for (case, lines) in signatures_that_do_not_show_it.iter().enumerate() {
+        let scratch = Scratch::new(&format!("another-signature-{case}"));
+        let reference = ReferenceStandIn::default()
+            .loading_extended_signatures(lines)
+            .scanning(
+                FORGOTTEN_BLANKED,
+                sees(Verdict::StrongIndicator, DETECTED_ONCE_BLANKED),
+            );
+
+        assert_eq!(
+            proof_of(
+                &scratch,
+                &scratch.request(FORGOTTEN, &[], REPEATED),
+                &reference
+            ),
+            missed_on_the_input(FORGOTTEN),
+            "{lines:?}"
+        );
+    }
+}
+
+#[test]
+fn a_name_no_unsigned_database_gives_is_never_proved_by_a_forgotten_first_part() {
+    let scratch = Scratch::new("forgotten-first-part-of-a-signed-database");
+    let name = "Body.FirstPartRepeated";
+    let reference = a_reference_that_forgets_the_first_part(sees(
+        Verdict::StrongIndicator,
+        &[(FORGOTTEN_BLANKED, None, &[name])],
+    ));
+
+    assert_eq!(
+        proof_of(&scratch, &scratch.request(FORGOTTEN, &[], name), &reference),
+        missed_on_the_input(FORGOTTEN)
+    );
+}
+
+#[test]
+fn a_forgotten_first_part_is_never_the_proof_of_another_name_or_of_a_detection_inside_the_input() {
+    let scratch = Scratch::new("forgotten-first-part-elsewhere");
+    let once_blanked = || {
+        a_reference_that_forgets_the_first_part(sees(
+            Verdict::StrongIndicator,
+            DETECTED_ONCE_BLANKED,
+        ))
+    };
+    let holding_it = once_blanked().scanning(
+        ARCHIVE,
+        sees(
+            Verdict::NothingFound,
+            &[(ARCHIVE, None, &[]), (FORGOTTEN, Some(0), &[])],
+        ),
+    );
+
+    assert_eq!(
+        proof_of(
+            &scratch,
+            &scratch.first_match_request(FORGOTTEN, &[], REPEATED),
+            &once_blanked()
+        ),
+        missed_on_the_input(FORGOTTEN)
+    );
+    assert_eq!(
+        proof_of(
+            &scratch,
+            &scratch.request(ARCHIVE, &[FORGOTTEN], REPEATED),
+            &holding_it
+        ),
+        missed_on_the_input(FORGOTTEN)
+    );
 }
