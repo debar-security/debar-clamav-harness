@@ -5,14 +5,14 @@ destination="$1"
 mkdir -p "$destination"
 
 python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
-import gzip
 import struct
 import sys
+import zlib
 
 destination, fixtures = sys.argv[1:]
 sys.dont_write_bytecode = True
 sys.path.insert(0, fixtures)
-from zip_archives import DEFLATED, STORED, Member, archive, end_record, filler
+from zip_archives import DEFLATED, STORED, Member, archive, deflated, end_record, filler
 
 GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
 LOCAL_HEADER_MARK = b"PK\x03\x04"
@@ -32,6 +32,11 @@ def words(seed, length=300):
 def write(name, content):
     with open(f"{destination}/{name}", "wb") as file:
         file.write(content)
+
+
+def gzip_file_every_machine_packs_alike(content):
+    header = b"\x1f\x8b\x08" + bytes(6) + b"\xff"
+    return header + deflated(content) + struct.pack("<II", zlib.crc32(content), len(content))
 
 
 def two_directories(first, second, places_count_from_the_directory):
@@ -84,7 +89,7 @@ write(
     bytes(4) + archive(detected("a header without its mark"), words("a header without its mark"))[4:],
 )
 inside = two_directories(words("an archive inside a gzip file"), detected("an archive inside a gzip file"), False)
-write("zip-programs-inside-a-gzip-file.gz", gzip.compress(inside, mtime=0))
+write("zip-programs-inside-a-gzip-file.gz", gzip_file_every_machine_packs_alike(inside))
 
 ordinary = [words("an ordinary archive"), detected("an ordinary archive")]
 write("zip-programs-none-in-an-ordinary-archive.zip", archive(*ordinary))
