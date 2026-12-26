@@ -4,17 +4,78 @@ set -eu
 destination="$1"
 mkdir -p "$destination"
 
-python3 -I - "$destination" <<'PYTHON'
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
 import bz2
 import io
+import struct
 import sys
 import tarfile
 import zipfile
 
-destination = sys.argv[1]
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from ole2_documents import Storage, Stream, ole2_document
+
 MARK = "innertext"
 PAGE = f"<html><body>some {MARK} here</body></html>"
 HEADER = "From: a@sender.test\r\nTo: b@reader.test\r\nSubject: news\r\nMIME-Version: 1.0\r\n"
+
+MACRO_MODULE = b"Module1"
+CHUNK_OF_TOKENS = 0xB000
+
+
+def in_literal_tokens(contents):
+    tokens = b"".join(b"\0" + contents[at : at + 8] for at in range(0, len(contents), 8))
+    return b"\x01" + struct.pack("<H", CHUNK_OF_TOKENS | len(tokens) - 1) + tokens
+
+
+def project_record(kind, contents=b""):
+    return struct.pack("<HI", kind, len(contents)) + contents
+
+
+def project_name(kind, unicode_kind, name):
+    return project_record(kind, name) + project_record(
+        unicode_kind, name.decode().encode("utf-16-le")
+    )
+
+
+def macro_project(source):
+    word, double_word = struct.Struct("<H").pack, struct.Struct("<I").pack
+    records = [
+        project_record(0x01, double_word(1)),
+        project_record(0x02, double_word(0x409)),
+        project_record(0x14, double_word(0x409)),
+        project_record(0x03, word(1252)),
+        project_record(0x04, b"VBAProject"),
+        project_name(0x05, 0x40, b""),
+        project_name(0x06, 0x3D, b""),
+        project_record(0x07, double_word(0)),
+        project_record(0x08, double_word(0)),
+        struct.pack("<HIIH", 0x09, 4, 1, 1),
+        project_name(0x0C, 0x3C, b""),
+        project_record(0x0F, word(1)),
+        project_record(0x13, word(0xFFFF)),
+        project_name(0x19, 0x47, MACRO_MODULE),
+        project_name(0x1A, 0x32, MACRO_MODULE),
+        project_name(0x1C, 0x48, b""),
+        project_record(0x31, double_word(0)),
+        project_record(0x1E, double_word(0)),
+        project_record(0x2C, word(0xFFFF)),
+        project_record(0x21),
+        project_record(0x2B),
+        project_record(0x10),
+    ]
+    return Storage(
+        "Macros",
+        Storage(
+            "VBA",
+            Stream("_VBA_PROJECT", bytes.fromhex("cc61ffff000000")),
+            Stream("dir", in_literal_tokens(b"".join(records))),
+            Stream(MACRO_MODULE.decode(), in_literal_tokens(source)),
+        ),
+    )
+
 
 HELD = {
     "binary": bytes(range(256)) + MARK.encode() + bytes(40),
@@ -22,6 +83,10 @@ HELD = {
     "page": PAGE.encode(),
     "page-with-a-script": f'<html><script>var a = "{MARK}";</script></html>'.encode(),
     "message": f"{HEADER}Content-Type: text/html\r\n\r\n{PAGE}".encode(),
+    "document-with-a-macro": ole2_document(
+        Stream("WordDocument", bytes(4096)),
+        macro_project(f'Sub AutoOpen()\r\nMsgBox "{MARK}"\r\nEnd Sub\r\n'.encode()),
+    ),
 }
 
 
