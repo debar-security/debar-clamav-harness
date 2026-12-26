@@ -26,6 +26,10 @@
 {"name": "the content of mail messages the reference leaves out", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "mail-content", "expectations": "debar-expected-mail-content.jsonl debar-refused-mail-content.jsonl"}
 {"name": "basic, .sdb and archive entry signatures", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "basic-and-archive-entry-signatures", "databases": "fixtures/basic-and-archive-entry-databases"}
 {"name": "the links in mail", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "mail-links", "databases": "fixtures/mail-links-databases"}
+{"name": "signatures naming the kinds that hold what they match", "known-differences": "debar-known-differences-nested-kinds.jsonl", "fixture-sets": "nested-kinds", "databases": "fixtures/nested-kinds-databases"}
+{"name": "web pages in unusual spellings", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "odd-pages", "databases": "fixtures/odd-pages-databases"}
+{"name": "web pages in unusual spellings, without every match", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "odd-pages", "databases": "fixtures/odd-pages-databases", "matching": "first"}
+{"name": "several programs that take long in one archive", "known-differences": "debar-known-differences-several-programs.jsonl", "fixture-sets": "several-programs"}
 {"name": "the CPIO fixtures", "known-differences": "debar-known-differences-cpio.jsonl", "fixture-sets": "cpio"}
 {"name": "the CPIO fixtures, without every match", "known-differences": "debar-known-differences-cpio.jsonl", "fixture-sets": "cpio", "matching": "first"}
 {"name": "the compiled AutoIt scripts", "known-differences": "debar-known-differences-autoit.jsonl", "fixture-sets": "autoit"}
