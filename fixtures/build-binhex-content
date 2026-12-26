@@ -1,0 +1,50 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from binhex_files import NOTICE, archive, binhex_file, forks, stream, text_of
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+NO_CHARACTER_OF_BINHEX = b"~"
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def detected(about, before=900, after=300):
+    return text_of(before, about) + GENERIC + text_of(after, f"what follows {about}")
+
+
+def with_a_wrong_character(text, back):
+    return text[:-back] + NO_CHARACTER_OF_BINHEX + text[1 - back :]
+
+
+clean = text_of(1200, "a file with nothing in it")
+first = stream(forks(clean, clean[:400]))
+
+write("binhex-content-second-stream.hqx", binhex_file(first, stream(forks(detected("the second file"), detected("its resources")))))
+write("binhex-content-second-stream-behind-a-second-notice.hqx", binhex_file(first) + binhex_file(stream(forks(detected("a file with its own notice")))))
+write("binhex-content-second-stream-in-a-row.hqx", NOTICE + b"\n\n" + first + stream(forks(detected("a file right behind another"))))
+write("binhex-content-stream-behind-a-line-of-text.hqx", binhex_file(b"Here is the file you asked for", stream(forks(detected("a file behind a line of text")))))
+write("binhex-content-behind-the-forks.hqx", binhex_file(stream(forks(clean, behind=detected("what lies behind the forks")))))
+write("binhex-content-second-stream-of-a-damaged-header.hqx", binhex_file(first, stream(forks(detected("a file of a damaged header"), header_damage=1))))
+write("binhex-content-second-stream-beside-a-detection.hqx", binhex_file(stream(forks(detected("the first file"))), stream(forks(detected("the file beside it")))))
+write("binhex-content-before-a-wrong-character.hqx", binhex_file(with_a_wrong_character(stream(forks(detected("the data before the damage"), detected("the resources before the damage", 900, 2000))), 900)))
+write("binhex-content-followed-by-blank-lines.hqx", binhex_file(stream(forks(detected("a file before blank lines")))) + b"\n  \n\t\n")
+write("binhex-content-text-beside-a-stream.hqx", binhex_file(first, detected("the text beside a stream")))
+write("binhex-content-second-stream-holds-a-zip.hqx", binhex_file(first, stream(forks(archive("member.bin", detected("a member of the second file"))))))
+write("binhex-content-in-a-zip.zip", archive("two.hqx", binhex_file(first, stream(forks(detected("the second file of a member"))))))
+write("binhex-content-no-first-colon-nothing-detected.hqx", binhex_file(b"." + stream(forks(clean))[1:]))
+write("binhex-content-none-in-one-stream.hqx", binhex_file(stream(forks(detected("the only data"), detected("the only resources")))))
+write("binhex-content-none-in-half-the-notice.txt", NOTICE[:30] + b"\n\n" + first + b"\n\n" + stream(forks(detected("a file of no notice"))))
+PYTHON

@@ -1,0 +1,64 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from install_shield_setups import (
+    CABINET_MARK,
+    NEWER,
+    PACKAGE_MARK,
+    CabinetFile,
+    CabinetSet,
+    archive,
+    package,
+    packed_file,
+    program,
+    record,
+    text_of,
+)
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def detected(about, before=900, after=300):
+    return text_of(before, about) + GENERIC + text_of(after, f"what follows {about}")
+
+
+clean = text_of(1200, "a file with nothing in it")
+one = package(packed_file(b"setup.ini", detected("the only file")))
+several = package(packed_file(b"setup.exe", detected("the first file")), packed_file(b"a", clean), packed_file(b"data.bin", detected("the last file")))
+one_set = CabinetSet(CabinetFile(b"first.txt", detected("the first file of a set")), CabinetFile(b"second.txt", clean), version=NEWER)
+several_cabinets = CabinetSet(CabinetFile(b"first.txt", detected("a file of the first cabinet")), CabinetFile(b"last.txt", detected("a file of the last cabinet")), version=NEWER)
+several_cabinets.bytes_a_volume = len(several_cabinets.listed[0][0].data)
+
+write("install-shield-package.bin", one)
+write("install-shield-package-several-files.bin", several)
+write("install-shield-package-long-file.bin", package(packed_file(b"long.bin", detected("a long file", 70000, 9000))))
+write("install-shield-package-holds-a-zip.bin", package(packed_file(b"member.zip", archive("member.bin", detected("a member")))))
+write("install-shield-package-in-a-package.bin", package(packed_file(b"setup.isn", one)))
+write("install-shield-package-nothing-detected.bin", package(packed_file(b"readme.txt", clean)))
+write("install-shield-package-in-a-zip.zip", archive("setup.bin", one))
+write("install-shield-package-behind-a-program.exe", program(several))
+write("install-shield-records.exe", program(record(b"first.txt", detected("the first record")) + record(b"second.txt", detected("the second record")) + b"\x00"))
+write("install-shield-records-hold-a-zip.exe", program(record(b"member.zip", archive("member.bin", detected("a member of a record"))) + b"\x00"))
+write("install-shield-records-nothing-detected.exe", program(record(b"readme.txt", clean) + b"\x00"))
+write("install-shield-records-in-a-zip.zip", archive("setup.exe", program(record(b"setup.ini", detected("a record of a member")) + b"\x00")))
+write("install-shield-set.exe", program(one_set.records() + b"\x00"))
+write("install-shield-set-long-file.exe", program(CabinetSet(CabinetFile(b"long.txt", detected("a long file of a set", 25000, 9000)), version=NEWER).records() + b"\x00"))
+write("install-shield-set-several-cabinets.exe", program(several_cabinets.records() + b"\x00"))
+write("install-shield-set-beside-a-record.exe", program(record(b"setup.ini", detected("a record beside a set")) + one_set.records() + b"\x00"))
+write("install-shield-program-alone.exe", program())
+write("install-shield-names-the-marks.txt", text_of(400, "a text on setups") + PACKAGE_MARK + CABINET_MARK + text_of(400, "what follows the marks") + GENERIC)
+PYTHON

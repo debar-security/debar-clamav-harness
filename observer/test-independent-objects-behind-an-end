@@ -1,0 +1,186 @@
+#!/usr/bin/python3 -I
+import pathlib
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+
+EXTRACTOR, FIXTURES = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, FIXTURES)
+from files_with_ends import flash_file, pdf_document, rar4_archive, rar5_archive, rtf_document, seven_zip_archive
+from old_archives import arj_archive, arj_file, egg_archive, egg_file_of, lha_archive, lha_file
+from ole2_documents import Stream, ole2_document
+from zip_archives import DEFLATED, STORED, Member, archive, end_record
+
+LARGEST = 1 << 20
+OPENED, NOTHING_BEHIND_A_PROVED_END, STOPPED_BY_A_LIMIT = 0, 3, 4
+CONTENT = b"what the outer file holds " * 20
+OBJECT = egg_archive(egg_file_of(b"inside.bin", b"what the object behind the end holds"))
+COMMENT_LENGTH_AT = -2
+ZIP = archive(Member("file.bin", CONTENT))
+OUTER_FILES = {
+    "zip": ZIP,
+    "7z": seven_zip_archive(CONTENT),
+    "rar4": rar4_archive(CONTENT),
+    "rar5": rar5_archive(CONTENT),
+    "arj": arj_archive(arj_file(b"file.bin", CONTENT)),
+    "ole2": ole2_document(Stream("Contents", CONTENT * 10)),
+    "pdf": pdf_document().rstrip(),
+    "rtf": rtf_document(),
+    "flash": flash_file(),
+    "compressed flash": flash_file(compressed=True),
+}
+DAMAGED_AT = {"zip": 60, "7z": -9, "rar4": 80, "rar5": 40, "arj": 120, "ole2": 30, "pdf": -25, "flash": 13, "compressed flash": -1}
+
+
+def with_comment(zipped, comment):
+    return zipped[:COMMENT_LENGTH_AT] + struct.pack("<H", len(comment)) + comment
+
+
+def with_a_byte_changed(content, at):
+    changed = bytearray(content)
+    changed[at] ^= 0x15
+    return bytes(changed)
+
+
+class Extraction:
+    def __init__(self, content):
+        with tempfile.TemporaryDirectory() as scratch:
+            source, objects = pathlib.Path(scratch, "file"), pathlib.Path(scratch, "objects")
+            source.write_bytes(content)
+            objects.mkdir()
+            run = subprocess.run([EXTRACTOR, source, objects, str(LARGEST)], stderr=subprocess.PIPE, timeout=60)
+            self.status, self.errors = run.returncode, run.stderr.decode()
+            self.credited = {found.read_bytes() for found in objects.iterdir()}
+            failed = pathlib.Path(scratch, "objects.failed")
+            self.not_sure = failed.read_text() if failed.exists() else None
+
+
+class ObjectsBehindAnEnd(unittest.TestCase):
+    def assert_credited(self, content, *objects):
+        extraction = Extraction(content)
+        self.assertEqual((extraction.errors, extraction.status), ("", OPENED))
+        self.assertEqual((extraction.credited, extraction.not_sure), (set(objects), ""))
+
+    def assert_not_opened(self, content, status=NOTHING_BEHIND_A_PROVED_END):
+        extraction = Extraction(content)
+        self.assertEqual((extraction.errors, extraction.status), ("", status))
+        self.assertEqual((extraction.credited, extraction.not_sure), (set(), None))
+
+    def test_an_object_directly_behind_an_end_is_credited_to_the_end_of_the_file(self):
+        for name, outer in OUTER_FILES.items():
+            with self.subTest(outer=name):
+                self.assert_credited(outer + OBJECT, OBJECT)
+                self.assert_credited(outer + OBJECT + b"tail", OBJECT + b"tail")
+
+    def test_zeros_and_blanks_before_the_object_are_passed_over(self):
+        for name, outer in OUTER_FILES.items():
+            with self.subTest(outer=name):
+                self.assert_credited(outer + bytes(700) + OBJECT, OBJECT)
+                self.assert_credited(outer + b" \t\r\n\f" + OBJECT, b" \t\r\n\f" + OBJECT, OBJECT)
+                self.assert_credited(outer + bytes(3) + b"\r\n\0" + OBJECT, b"\r\n\0" + OBJECT, OBJECT)
+
+    def test_an_object_behind_other_bytes_is_never_credited_by_itself(self):
+        for name, outer in OUTER_FILES.items():
+            for between in (b"x", b"\x0b", b"\xff", bytes(9) + b"other bytes" + bytes(9)):
+                with self.subTest(outer=name, between=between):
+                    self.assertNotIn(OBJECT, Extraction(outer + between + OBJECT).credited)
+
+    def test_a_file_with_nothing_but_zeros_and_blanks_behind_its_end_holds_no_object(self):
+        for name, outer in OUTER_FILES.items():
+            with self.subTest(outer=name):
+                self.assert_not_opened(outer)
+                self.assert_not_opened(outer + bytes(50) + b"\r\n")
+
+    def test_nothing_is_credited_behind_a_damaged_file(self):
+        for name, at in DAMAGED_AT.items():
+            with self.subTest(outer=name):
+                self.assert_not_opened(with_a_byte_changed(OUTER_FILES[name], at) + OBJECT)
+
+    def test_nothing_is_credited_behind_a_file_cut_short(self):
+        for name, outer in OUTER_FILES.items():
+            with self.subTest(outer=name):
+                self.assert_not_opened(outer[: len(outer) * 3 // 4] + OBJECT)
+
+    def test_nothing_is_credited_behind_a_rar_archive_with_no_end_block(self):
+        for archived in (rar4_archive, rar5_archive):
+            self.assert_not_opened(archived(CONTENT, ended=False) + OBJECT)
+
+    def test_nothing_is_credited_behind_an_archive_whose_comment_its_listing_shows(self):
+        self.assert_not_opened(arj_archive(arj_file(b"file.bin", CONTENT), comment=b"Physical Size = 9") + OBJECT)
+
+    def test_an_object_in_the_comment_of_a_zip_archive_or_behind_it_is_credited(self):
+        self.assert_credited(with_comment(ZIP, OBJECT), OBJECT)
+        self.assert_credited(with_comment(ZIP, ZIP), ZIP)
+        behind = with_comment(ZIP, b"A comment.")
+        self.assert_credited(behind + OBJECT, b"A comment." + OBJECT, OBJECT)
+
+    def test_an_object_in_a_comment_and_one_behind_it_are_both_credited(self):
+        self.assert_credited(with_comment(ZIP, OBJECT) + b"\r\n" + ZIP, OBJECT + b"\r\n" + ZIP, b"\r\n" + ZIP, ZIP)
+
+    def test_each_file_of_a_row_is_credited_while_the_end_of_the_one_before_it_is_proved(self):
+        archived, last = OUTER_FILES["7z"], b"\0" + OBJECT
+        self.assert_credited(ZIP + archived + last, archived + last, OBJECT)
+        self.assert_credited(ZIP + with_a_byte_changed(archived, -9) + last, with_a_byte_changed(archived, -9) + last)
+        self.assert_credited(ZIP + archived + b"other" + OBJECT, archived + b"other" + OBJECT, b"other" + OBJECT)
+
+    def test_a_row_of_files_whose_objects_pass_the_bound_together_stops_the_extraction(self):
+        large = seven_zip_archive(bytes(LARGEST * 3 // 4))
+        self.assert_not_opened(ZIP * 4 + large, STOPPED_BY_A_LIMIT)
+
+    def test_a_zip_archive_behind_a_zip_archive_is_credited(self):
+        self.assert_credited(ZIP + bytes(9) + ZIP, ZIP)
+
+    def test_an_end_record_inside_a_member_ends_no_archive(self):
+        holding = archive(Member("inside.zip", ZIP, STORED), Member("file.bin", CONTENT, DEFLATED))
+        self.assert_credited(holding + OBJECT, OBJECT)
+
+    def test_nothing_is_credited_behind_a_zip_archive_whose_end_two_records_tell(self):
+        directory = ZIP[ZIP.index(b"PK\x01\x02") : -22]
+        self.assert_not_opened(ZIP + directory + end_record(1, len(directory), len(ZIP)) + OBJECT)
+
+    def test_nothing_is_credited_behind_a_zip_archive_whose_first_member_is_not_listed(self):
+        self.assert_not_opened(archive(Member("file.bin", CONTENT), before=Member("first.bin", CONTENT).record()) + OBJECT)
+
+    def test_nothing_is_credited_behind_one_volume_of_a_zip_archive(self):
+        self.assert_not_opened(ZIP[:-18] + b"\1\0\1\0" + ZIP[-14:] + OBJECT)
+
+    def test_nothing_is_credited_behind_a_zip_archive_whose_records_count_otherwise(self):
+        self.assert_not_opened(ZIP[:-14] + b"\2\0\2\0" + ZIP[-10:] + OBJECT)
+
+    def test_a_brace_in_text_or_in_binary_data_ends_no_rtf_document(self):
+        self.assert_credited(b"{\\rtf1 \\{ \\} \\\\}" + OBJECT, OBJECT)
+        self.assert_credited(b"{\\rtf1 {\\bin5 }}}}}}}" + OBJECT, OBJECT)
+        self.assert_not_opened(b"{\\rtf1 \\bin-9 }" + OBJECT)
+        self.assert_not_opened(b"{\\rtf1 \\bin99999 }" + OBJECT)
+
+    def test_nothing_is_credited_behind_a_flash_file_that_states_another_length(self):
+        for compressed in (False, True):
+            flash = flash_file(compressed)
+            for length in (0, 8, len(flash_file()) - 1, len(flash_file()) + 1):
+                with self.subTest(compressed=compressed, length=length):
+                    self.assert_not_opened(flash[:4] + struct.pack("<I", length) + flash[8:] + OBJECT)
+
+    def test_a_compressed_flash_file_without_the_end_of_its_stream_is_not_whole(self):
+        self.assert_not_opened(flash_file(compressed=True)[:-4])
+
+    def test_nothing_is_credited_where_the_last_lines_of_a_pdf_document_lead_to_no_table(self):
+        self.assert_not_opened(pdf_document() + b"\n%%EOF\n" + OBJECT)
+        self.assert_not_opened(pdf_document().replace(b"startxref\n", b"startxref\n1") + OBJECT)
+
+    def test_a_file_of_a_format_with_no_reader_of_its_end_is_not_opened(self):
+        for outer in (lha_archive(lha_file(b"file.bin", CONTENT)), OBJECT, b"words", b"MZ" + CONTENT, b""):
+            self.assert_not_opened(outer + OBJECT)
+        self.assert_not_opened(b"words" + ZIP + OBJECT)
+
+    def test_a_file_larger_than_the_bound_stops_the_extraction(self):
+        self.assert_not_opened(ZIP + bytes(LARGEST) + OBJECT, STOPPED_BY_A_LIMIT)
+        huge = flash_file(compressed=True)
+        self.assert_not_opened(huge[:4] + b"\xff\xff\xff\xff" + huge[8:] + OBJECT, STOPPED_BY_A_LIMIT)
+
+
+if __name__ == "__main__":
+    unittest.main(argv=sys.argv[:1])

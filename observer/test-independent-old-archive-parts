@@ -306,6 +306,18 @@ class EggParts(ReadsArchives, unittest.TestCase):
         ):
             self.assert_credited(egg_archive(*records, solid=True), refused=["fails-its-check"])
 
+    def test_no_file_is_credited_where_the_header_that_tells_a_solid_archive_cannot_be_read(self):
+        files = egg_file(b"first", 3), egg_file(b"second", 3)
+        for records in ((*files, egg_block(b"BBB")), (egg_file_of(b"first", FIRST),)):
+            for solid in (True, False):
+                archive = egg_archive(*records, solid=solid)
+                head = 14 + 7 * solid
+                damaged = archive[:head] + b"\1\2\3\4" + archive[head:]
+                with self.subTest(records=len(records), solid=solid):
+                    extraction = Extraction(self.extractor, damaged)
+                    self.assertEqual((extraction.status, extraction.credited), (OPENED, []))
+                    self.assertIn("damaged-structure", str(extraction.refused))
+
     def test_the_comments_of_an_archive_and_of_a_file_are_credited(self):
         archive = egg_archive(egg_file_of(b"file", FIRST, comment=COMMENT), egg_field(EGG_COMMENT, b"archive: " + COMMENT))
         self.assert_credited(archive, FIRST, COMMENT, b"archive: " + COMMENT)
@@ -378,6 +390,13 @@ class AlzParts(ReadsArchives, unittest.TestCase):
     def test_an_alz_block_whose_checksum_no_last_byte_gives_is_refused(self):
         archive = alz_archive(alz_file(b"file", SECOND, ALZ_BZIP2, crc=zlib.crc32(FIRST)))
         self.assert_credited(archive, refused=["fails-its-check"])
+
+    def test_an_alz_block_whose_last_byte_is_not_the_one_its_checksum_asks_for_is_refused(self):
+        for length in range(300, 316):
+            content = filler(length, "a block")
+            crc = zlib.crc32(with_a_byte_changed(content, length - 1))
+            with self.subTest(length=length):
+                self.assert_credited(alz_archive(alz_file(b"file", content, ALZ_BZIP2, crc=crc)), refused=["fails-its-check"])
 
     def test_a_file_behind_a_damaged_header_is_credited(self):
         damaged = with_a_byte_changed(alz_file(b"file", FIRST), ALZ_SIZE_WIDTH_AT)

@@ -13,7 +13,8 @@ ARCHIVE, FILE = b"ALZ\x01", b"BLZ\x01"
 DIRECTORY, ENCRYPTED, CHECK_FOLLOWS = 0x10, 0x01, 0x08
 STORED, BZIP2, DEFLATE = 0, 1, 2
 BLOCK_START, LAST_BLOCK_END = b"DLZ\x01", int.from_bytes(b"DLZ\x02", "big")
-BZIP2_BLOCK_HEAD = b"BZh9\x31\x41\x59\x26\x53\x59" + bytes(4)
+BZIP2_BLOCK_HEAD, BZIP2_END = b"BZh9\x31\x41\x59\x26\x53\x59", 0x177245385090
+BITS_REVERSED = bytes(int(f"{byte:08b}"[::-1], 2) for byte in range(256))
 
 
 class DamagedHeader(Exception):
@@ -45,17 +46,34 @@ def without_a_leading_bit(content):
     return shifted.to_bytes(len(content) + 1, "big")
 
 
-def ends_the_last_block(packed):
+def bits_after_the_last_block(packed):
     end = int.from_bytes(packed[-5:], "big")
-    return any(end >> shift & 0xFFFFFFFF == LAST_BLOCK_END for shift in range(8))
+    shift = next((shift for shift in range(8) if end >> shift & 0xFFFFFFFF == LAST_BLOCK_END), None)
+    if shift is None:
+        raise NotSureOfThePart("damaged-data")
+    return shift + 32
+
+
+def bzip2_checksum(content):
+    return int(f"{zlib.crc32(content.translate(BITS_REVERSED)):032b}"[::-1], 2)
+
+
+def as_a_whole_bzip2_stream(block, bits_after, checksum):
+    bits = 8 * len(block) + 1 - bits_after
+    stream = int.from_bytes(BZIP2_BLOCK_HEAD, "big") << 32 | checksum
+    stream = stream << bits | int.from_bytes(block, "big") >> bits_after
+    stream = (stream << 48 | BZIP2_END) << 32 | checksum
+    past_a_byte = -(bits + 48) % 8
+    return (stream << past_a_byte).to_bytes(len(BZIP2_BLOCK_HEAD) + 8 + (bits + 48 + past_a_byte) // 8, "big")
 
 
 def content_of_an_alz_block(packed, size, crc):
-    if size == 0 or not ends_the_last_block(packed):
+    if size == 0:
         raise NotSureOfThePart("damaged-data")
+    block, bits_after = packed[len(BLOCK_START) :], bits_after_the_last_block(packed)
     decoder = bz2.BZ2Decompressor()
     try:
-        content = decoder.decompress(BZIP2_BLOCK_HEAD + without_a_leading_bit(packed[len(BLOCK_START) :]), size - 1)
+        content = decoder.decompress(BZIP2_BLOCK_HEAD + bytes(4) + without_a_leading_bit(block), size - 1)
     except (OSError, EOFError) as error:
         raise NotSureOfThePart("damaged-data") from error
     if len(content) != size - 1:
@@ -70,7 +88,15 @@ def content_of_an_alz_block(packed, size, crc):
     last = next((bytes([byte]) for byte in range(256) if zlib.crc32(bytes([byte]), before_the_last) == crc), None)
     if last is None:
         raise NotSureOfThePart("fails-its-check")
-    return content + last
+    whole = content + last
+    stream = as_a_whole_bzip2_stream(block, bits_after, bzip2_checksum(whole))
+    try:
+        is_what_the_block_holds = bz2.decompress(stream) == whole
+    except (OSError, ValueError):
+        is_what_the_block_holds = False
+    if not is_what_the_block_holds:
+        raise NotSureOfThePart("fails-its-check")
+    return whole
 
 
 def content_of(header, packed, parts):
