@@ -78,12 +78,14 @@ fn content_of(bytes: &[u8]) -> Sha256 {
 }
 
 struct Seen {
+    file_type: Option<&'static str>,
     verdict: Verdict,
     objects: Vec<(&'static [u8], Option<u64>, Vec<&'static str>)>,
 }
 
 fn sees(verdict: Verdict, objects: &[(&'static [u8], Option<u64>, &[&'static str])]) -> Seen {
     Seen {
+        file_type: None,
         verdict,
         objects: objects
             .iter()
@@ -244,7 +246,7 @@ fn report_text(content: Sha256, size: usize, seen: Option<&Seen>) -> String {
             content,
             size,
             &[],
-            Some(Verdict::NothingFound),
+            Some((Verdict::NothingFound, None)),
         )],
         Some(seen) => seen
             .objects
@@ -258,7 +260,7 @@ fn report_text(content: Sha256, size: usize, seen: Option<&Seen>) -> String {
                     if id == 0 { content } else { content_of(bytes) },
                     bytes.len(),
                     names,
-                    (id == 0).then_some(seen.verdict),
+                    (id == 0).then_some((seen.verdict, seen.file_type)),
                 )
             })
             .collect(),
@@ -282,19 +284,19 @@ fn report_line(
     content: Sha256,
     size: usize,
     names: &[&str],
-    verdict: Option<Verdict>,
+    top_level: Option<(Verdict, Option<&str>)>,
 ) -> String {
     let mut line = serde_json::json!({
         "schema": 1,
         "id": id,
         "parent": parent,
         "depth": depth,
-        "type": null,
+        "type": top_level.and_then(|(_, file_type)| file_type),
         "size": size,
         "sha256": content.to_string(),
         "detections": names,
     });
-    if let Some(verdict) = verdict {
+    if let Some((verdict, _)) = top_level {
         let fields = line.as_object_mut().unwrap();
         fields.insert("verdict".to_owned(), serde_json::to_value(verdict).unwrap());
         fields.insert(
@@ -364,7 +366,15 @@ impl ProofReference for ReferenceStandIn {
                 let report = reports.join(format!("{index}.jsonl"));
                 fs::write(
                     &report,
-                    report_line(0, None, 0, content, bytes.len(), names, Some(verdict)),
+                    report_line(
+                        0,
+                        None,
+                        0,
+                        content,
+                        bytes.len(),
+                        names,
+                        Some((verdict, None)),
+                    ),
                 )
                 .unwrap();
                 report
@@ -3587,9 +3597,9 @@ fn an_object_debar_invented_in_a_file_the_reference_reads_again_is_refused() {
 
 const REPEATED: &str = "Body.FirstPartRepeated.UNOFFICIAL";
 const REPEATED_BODY: &str = "Body.FirstPartRepeated:0:*:41424344{36-40}5a5a";
-const FORGOTTEN: &[u8] = b"ABCD........ABCDABCDABCDABCDABCDABCDABCDABCDZZ";
-const WITHOUT_THE_LAST: &[u8] = b"ABCD........ABCDABCDABCDABCDABCDABCDABCD....ZZ";
-const WITHOUT_THE_FIRST_LATER_ONE: &[u8] = b"ABCD............ABCDABCDABCDABCDABCDABCDABCDZZ";
+const FORGOTTEN: &[u8] = b"ABCDABCD........ABCDABCDABCDABCDABCDABCDABCDABCDZZ";
+const WITHOUT_THE_LAST: &[u8] = b"ABCDABCD........ABCDABCDABCDABCDABCDABCDABCD....ZZ";
+const WITHOUT_THE_FIRST_LATER_ONE: &[u8] = b"ABCDABCD............ABCDABCDABCDABCDABCDABCDABCDZZ";
 const DETECTED_WITHOUT_THE_LAST: &[(&[u8], Option<u64>, &[&str])] =
     &[(WITHOUT_THE_LAST, None, &[REPEATED])];
 const DETECTED_WITHOUT_THE_FIRST_LATER_ONE: &[(&[u8], Option<u64>, &[&str])] =
@@ -3640,8 +3650,8 @@ fn a_first_part_the_reference_forgets_is_proved_in_the_bytes_and_by_the_referenc
                 content_of(WITHOUT_THE_LAST),
                 content_of(WITHOUT_THE_FIRST_LATER_ONE),
             ],
-            first_part_ends_at: 4,
-            second_part_starts_at: 44,
+            first_part_ends_at: 8,
+            second_part_starts_at: 48,
             later_occurrences: 8,
         })
     );
@@ -3675,6 +3685,13 @@ fn a_forgotten_first_part_is_not_proved_when_the_reference_misses_it_trusts_it_o
             ),
         ),
         (
+            "another type",
+            Seen {
+                file_type: Some("CL_TYPE_HTML"),
+                ..sees(Verdict::StrongIndicator, DETECTED_WITHOUT_THE_LAST)
+            },
+        ),
+        (
             "inside",
             sees(
                 Verdict::StrongIndicator,
@@ -3698,23 +3715,30 @@ fn a_forgotten_first_part_is_not_proved_when_the_reference_misses_it_trusts_it_o
 
 #[test]
 fn a_detection_debar_invents_is_never_a_forgotten_first_part() {
-    let inputs_that_do_not_hold_it: [(&str, &[u8]); 5] = [
-        ("no first part", b"....................................ZZ"),
+    let inputs_that_do_not_hold_it: [(&str, &[u8]); 6] = [
+        (
+            "the first part the reference always keeps",
+            b"....ABCD........ABCDABCDABCDABCDABCDABCDABCDABCDZZ",
+        ),
+        (
+            "no first part",
+            b"ABCD....................................ZZ",
+        ),
         (
             "no second part",
-            b"ABCD........ABCDABCDABCDABCDABCDABCDABCDABCD..",
+            b"ABCDABCD........ABCDABCDABCDABCDABCDABCDABCDABCD..",
         ),
         (
             "no first part at the distance",
-            b"............ABCDABCDABCDABCDABCDABCDABCDABCD..ZZ",
+            b"ABCD............ABCDABCDABCDABCDABCDABCDABCDABCD..ZZ",
         ),
         (
             "the first part past the longest distance",
-            b"ABCD.........ABCDABCDABCDABCDABCDABCDABCDABCDZZ",
+            b"ABCDABCD.........ABCDABCDABCDABCDABCDABCDABCDABCDZZ",
         ),
         (
             "too few later first parts for the reference to forget it",
-            b"ABCD............ABCDABCDABCDABCDABCDABCDABCDZZ",
+            b"ABCDABCD............ABCDABCDABCDABCDABCDABCDABCDZZ",
         ),
     ];
     for (name, input) in inputs_that_do_not_hold_it {

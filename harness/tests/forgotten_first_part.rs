@@ -69,6 +69,7 @@ impl Body {
                     .filter(|end| *end >= near + self.first.len() && *end <= second)
                     .collect();
                 ((FORGOTTEN_BEHIND..=MOST_PROVED).contains(&later.len())
+                    && ends[0] < near
                     && later.iter().all(|end| end + self.shortest > second))
                 .then_some((near, second, later))
             })
@@ -150,14 +151,14 @@ fn bytes_are_blanked_with_one_neither_part_holds_and_a_body_of_every_byte_is_nev
         shortest: 16,
         longest: 20,
     };
-    let holding = |second: &[u8]| [b"AB".repeat(9), second.to_vec()].concat();
+    let holding = |second: &[u8]| [b"AB".repeat(10), second.to_vec()].concat();
 
     let all_from_the_dot: Vec<u8> = (b'.'..=u8::MAX).collect();
     let copies = body(all_from_the_dot.clone())
         .searched_in(&holding(&all_from_the_dot))
         .unwrap()
         .copies_with_seven_left;
-    assert_eq!(copies[0][16..18], [0, 0]);
+    assert_eq!(copies[0][18..20], [0, 0]);
 
     let every_byte: Vec<u8> = (0..=u8::MAX).collect();
     assert_eq!(

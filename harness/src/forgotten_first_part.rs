@@ -75,7 +75,10 @@ impl TwoLiteralParts {
             end.saturating_add(self.shortest_distance) <= second_part_starts_at
         });
         let (up_to_the_near_one, too_close) = first_part_ends.split_at_checked(far_enough)?;
-        let first_part_ends_at = *up_to_the_near_one.last()?;
+        let [_, .., first_part_ends_at] = up_to_the_near_one else {
+            return None;
+        };
+        let first_part_ends_at = *first_part_ends_at;
         if second_part_starts_at.checked_sub(first_part_ends_at)? > self.longest_distance {
             return None;
         }

@@ -1467,9 +1467,11 @@ fn signatures_are_read_only_from_databases_that_hold_extended_signatures_and_not
             .unwrap()
     };
 
+    let mut both = read().unwrap();
+    both.sort();
     assert_eq!(
-        read(),
-        Some(vec!["One:0:*:4142".to_owned(), "Two:0:*:4344".to_owned()])
+        both,
+        vec!["One:0:*:4142".to_owned(), "Two:0:*:4344".to_owned()]
     );
     for other in ["own.sfp", "own.ftm", "own.ign2", "own.cvd", "own"] {
         let other = directory.join(other);
@@ -1477,5 +1479,10 @@ fn signatures_are_read_only_from_databases_that_hold_extended_signatures_and_not
         assert_eq!(read(), None, "{}", other.display());
         fs::remove_file(&other).unwrap();
     }
+    std::os::unix::fs::symlink("a.ndb", directory.join("own.sfp")).unwrap();
+    assert_eq!(read(), None);
+    fs::remove_file(directory.join("own.sfp")).unwrap();
+    fs::create_dir(directory.join("more.ndb")).unwrap();
+    assert_eq!(read(), None);
     fs::remove_dir_all(&directory).unwrap();
 }

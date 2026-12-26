@@ -145,15 +145,24 @@ impl Databases {
     }
 
     pub fn signatures_if_all_are_extended(&self) -> Result<Option<Vec<String>>, InputsError> {
-        let files = Inputs::find(&self.directory)?;
+        let unreadable = |path: &Path, error| InputsError::Unreadable {
+            path: path.to_owned(),
+            error,
+        };
         let mut lines = Vec::new();
-        for relative in files.relative_paths() {
-            if relative.extension() != Some(EXTENDED_SIGNATURES_EXTENSION.as_ref()) {
+        for entry in
+            fs::read_dir(&self.directory).map_err(|error| unreadable(&self.directory, error))?
+        {
+            let entry = entry.map_err(|error| unreadable(&self.directory, error))?;
+            let path = entry.path();
+            let is_a_file = entry
+                .file_type()
+                .map_err(|error| unreadable(&path, error))?
+                .is_file();
+            if !is_a_file || path.extension() != Some(EXTENDED_SIGNATURES_EXTENSION.as_ref()) {
                 return Ok(None);
             }
-            let path = files.root().join(relative);
-            let content =
-                fs::read(&path).map_err(|error| InputsError::Unreadable { path, error })?;
+            let content = fs::read(&path).map_err(|error| unreadable(&path, error))?;
             lines.extend(
                 String::from_utf8_lossy(&content)
                     .lines()

@@ -672,7 +672,12 @@ pub fn prove(
         }
     }
     let forgotten = forgotten_first_parts(requests, &proofs, reference)?;
-    proofs.extend(prove_forgotten_first_parts(&work, &forgotten, reference)?);
+    proofs.extend(prove_forgotten_first_parts(
+        &work,
+        &forgotten,
+        &whole_inputs,
+        reference,
+    )?);
     let lone = LoneProofs::gather(&work, &unreached, reference)?;
     for unreached in &unreached {
         proofs.insert(unreached.request.detection.clone(), lone.proof(unreached));
@@ -728,6 +733,7 @@ fn forgotten_first_parts<'request>(
 fn prove_forgotten_first_parts(
     work: &ProofWork,
     forgotten: &[(&AddedDetection, ForgottenFirstPart)],
+    whole_inputs: &BTreeMap<Sha256, Report>,
     reference: &impl ProofReference,
 ) -> Result<BTreeMap<AddedDetection, Proof>, ProofError> {
     let mut copies = BTreeMap::new();
@@ -751,7 +757,11 @@ fn prove_forgotten_first_parts(
     )?;
     let made_in = |detection: &AddedDetection, copy: &Sha256| {
         scans.get(copy).is_some_and(|scan| {
-            scan.verdict() != Verdict::Trusted
+            let read_as_the_input = whole_inputs
+                .get(&detection.input)
+                .is_some_and(|input| input.top_level().file_type == scan.top_level().file_type);
+            read_as_the_input
+                && scan.verdict() != Verdict::Trusted
                 && limits_reached(scan).is_none()
                 && scan.top_level().detections.contains(&detection.signature)
         })
