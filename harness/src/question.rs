@@ -144,12 +144,12 @@ impl Databases {
         &self.directory
     }
 
-    pub fn extended_signatures(&self) -> Result<Vec<String>, InputsError> {
+    pub fn signatures_if_all_are_extended(&self) -> Result<Option<Vec<String>>, InputsError> {
         let files = Inputs::find(&self.directory)?;
         let mut lines = Vec::new();
         for relative in files.relative_paths() {
             if relative.extension() != Some(EXTENDED_SIGNATURES_EXTENSION.as_ref()) {
-                continue;
+                return Ok(None);
             }
             let path = files.root().join(relative);
             let content =
@@ -160,7 +160,7 @@ impl Databases {
                     .map(ToOwned::to_owned),
             );
         }
-        Ok(lines)
+        Ok(Some(lines))
     }
 
     #[must_use]

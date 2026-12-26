@@ -437,9 +437,9 @@ impl ProofReference for ReferenceWithLimitsRaised<'_> {
         self.observer.context_bound_signatures(self.databases)
     }
 
-    fn extended_signatures(&self) -> Result<Vec<String>, ObserverError> {
+    fn signatures_if_all_are_extended(&self) -> Result<Option<Vec<String>>, ObserverError> {
         self.databases
-            .extended_signatures()
+            .signatures_if_all_are_extended()
             .map_err(ObserverError::Unreadable)
     }
 

@@ -293,7 +293,9 @@ impl PassingAddition {
     fn is_a_forgotten_first_part(&self) -> bool {
         matches!(
             self.ground,
-            PassingGround::ConfirmedByReference(Confirmation::OnceLaterFirstPartsAreBlanked { .. })
+            PassingGround::ConfirmedByReference(
+                Confirmation::InEveryCopyWithSevenLaterFirstPartsLeft { .. }
+            )
         )
     }
 }
@@ -437,7 +439,7 @@ fn confirmation_failure(
 ) -> Option<AdditionFailure> {
     match confirmation {
         Confirmation::InWholeInput { .. } => None,
-        Confirmation::OnceLaterFirstPartsAreBlanked { .. } => additions
+        Confirmation::InEveryCopyWithSevenLaterFirstPartsLeft { .. } => additions
             .forgotten_first_parts
             .is_none()
             .then(|| AdditionFailure::ForgottenFirstPartNotAdmitted(confirmation.clone())),

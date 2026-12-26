@@ -104,7 +104,7 @@ struct ReferenceStandIn {
     trusted: BTreeSet<Sha256>,
     probes_reaching_a_limit: BTreeSet<Sha256>,
     context_bound: BTreeSet<String>,
-    extended_signatures: Vec<String>,
+    extended_signatures: Option<Vec<String>>,
     scanned: RefCell<Vec<Sha256>>,
     probed: RefCell<Vec<Sha256>>,
     extracted_from: RefCell<Vec<Sha256>>,
@@ -124,7 +124,7 @@ impl Default for ReferenceStandIn {
             trusted: BTreeSet::new(),
             probes_reaching_a_limit: BTreeSet::new(),
             context_bound: BTreeSet::from(["Unrelated.InArchive-1".to_owned()]),
-            extended_signatures: Vec::new(),
+            extended_signatures: Some(Vec::new()),
             scanned: RefCell::default(),
             probed: RefCell::default(),
             extracted_from: RefCell::default(),
@@ -217,8 +217,12 @@ impl ReferenceStandIn {
     }
 
     fn loading_extended_signatures(mut self, lines: &[&str]) -> Self {
-        self.extended_signatures
-            .extend(lines.iter().map(|line| (*line).to_owned()));
+        self.extended_signatures = Some(lines.iter().map(|line| (*line).to_owned()).collect());
+        self
+    }
+
+    fn loading_other_databases_as_well(mut self) -> Self {
+        self.extended_signatures = None;
         self
     }
 
@@ -372,7 +376,7 @@ impl ProofReference for ReferenceStandIn {
         Ok(self.context_bound.clone())
     }
 
-    fn extended_signatures(&self) -> Result<Vec<String>, ObserverError> {
+    fn signatures_if_all_are_extended(&self) -> Result<Option<Vec<String>>, ObserverError> {
         Ok(self.extended_signatures.clone())
     }
 
@@ -3584,18 +3588,28 @@ fn an_object_debar_invented_in_a_file_the_reference_reads_again_is_refused() {
 const REPEATED: &str = "Body.FirstPartRepeated.UNOFFICIAL";
 const REPEATED_BODY: &str = "Body.FirstPartRepeated:0:*:41424344{36-40}5a5a";
 const FORGOTTEN: &[u8] = b"ABCD........ABCDABCDABCDABCDABCDABCDABCDABCDZZ";
-const FORGOTTEN_BLANKED: &[u8] = b"ABCD........................................ZZ";
-const DETECTED_ONCE_BLANKED: &[(&[u8], Option<u64>, &[&str])] =
-    &[(FORGOTTEN_BLANKED, None, &[REPEATED])];
+const WITHOUT_THE_LAST: &[u8] = b"ABCD........ABCDABCDABCDABCDABCDABCDABCD....ZZ";
+const WITHOUT_THE_FIRST_LATER_ONE: &[u8] = b"ABCD............ABCDABCDABCDABCDABCDABCDABCDZZ";
+const DETECTED_WITHOUT_THE_LAST: &[(&[u8], Option<u64>, &[&str])] =
+    &[(WITHOUT_THE_LAST, None, &[REPEATED])];
+const DETECTED_WITHOUT_THE_FIRST_LATER_ONE: &[(&[u8], Option<u64>, &[&str])] =
+    &[(WITHOUT_THE_FIRST_LATER_ONE, None, &[REPEATED])];
 
-fn a_reference_that_forgets_the_first_part(once_blanked: Seen) -> ReferenceStandIn {
+fn a_reference_that_forgets_the_first_part(without_the_last: Seen) -> ReferenceStandIn {
     ReferenceStandIn::default()
         .loading_extended_signatures(&[REPEATED_BODY])
         .scanning(
             FORGOTTEN,
             sees(Verdict::NothingFound, &[(FORGOTTEN, None, &[])]),
         )
-        .scanning(FORGOTTEN_BLANKED, once_blanked)
+        .scanning(WITHOUT_THE_LAST, without_the_last)
+        .scanning(
+            WITHOUT_THE_FIRST_LATER_ONE,
+            sees(
+                Verdict::StrongIndicator,
+                DETECTED_WITHOUT_THE_FIRST_LATER_ONE,
+            ),
+        )
 }
 
 fn missed_on_the_input(input: &[u8]) -> Proof {
@@ -3606,12 +3620,12 @@ fn missed_on_the_input(input: &[u8]) -> Proof {
 }
 
 #[test]
-fn a_first_part_the_reference_forgets_is_proved_in_the_bytes_and_by_the_reference_once_the_later_ones_are_blanked()
+fn a_first_part_the_reference_forgets_is_proved_in_the_bytes_and_by_the_reference_in_every_copy_with_seven_left()
  {
     let scratch = Scratch::new("forgotten-first-part");
     let reference = a_reference_that_forgets_the_first_part(sees(
         Verdict::StrongIndicator,
-        DETECTED_ONCE_BLANKED,
+        DETECTED_WITHOUT_THE_LAST,
     ));
 
     assert_eq!(
@@ -3620,9 +3634,12 @@ fn a_first_part_the_reference_forgets_is_proved_in_the_bytes_and_by_the_referenc
             &scratch.request(FORGOTTEN, &[], REPEATED),
             &reference
         ),
-        Proof::Confirmed(Confirmation::OnceLaterFirstPartsAreBlanked {
+        Proof::Confirmed(Confirmation::InEveryCopyWithSevenLaterFirstPartsLeft {
             object: content_of(FORGOTTEN),
-            blanked: content_of(FORGOTTEN_BLANKED),
+            copies: vec![
+                content_of(WITHOUT_THE_LAST),
+                content_of(WITHOUT_THE_FIRST_LATER_ONE),
+            ],
             first_part_ends_at: 4,
             second_part_starts_at: 44,
             later_occurrences: 8,
@@ -3631,30 +3648,37 @@ fn a_first_part_the_reference_forgets_is_proved_in_the_bytes_and_by_the_referenc
 }
 
 #[test]
-fn a_forgotten_first_part_is_not_proved_when_the_reference_misses_it_trusts_it_or_reaches_a_limit_once_blanked()
+fn a_forgotten_first_part_is_not_proved_when_the_reference_misses_it_trusts_it_or_reaches_a_limit_in_one_copy()
  {
     for (name, once_blanked) in [
         (
             "missed",
-            sees(Verdict::NothingFound, &[(FORGOTTEN_BLANKED, None, &[])]),
+            sees(Verdict::NothingFound, &[(WITHOUT_THE_LAST, None, &[])]),
         ),
         (
             "another",
             sees(
                 Verdict::StrongIndicator,
-                &[(FORGOTTEN_BLANKED, None, &["Body.Another.UNOFFICIAL"])],
+                &[(WITHOUT_THE_LAST, None, &["Body.Another.UNOFFICIAL"])],
             ),
         ),
-        ("trusted", sees(Verdict::Trusted, DETECTED_ONCE_BLANKED)),
+        ("trusted", sees(Verdict::Trusted, DETECTED_WITHOUT_THE_LAST)),
         (
             "limit",
             sees(
                 Verdict::StrongIndicator,
                 &[(
-                    FORGOTTEN_BLANKED,
+                    WITHOUT_THE_LAST,
                     None,
                     &[REPEATED, "Heuristics.Limits.Exceeded.MaxFiles"],
                 )],
+            ),
+        ),
+        (
+            "inside",
+            sees(
+                Verdict::StrongIndicator,
+                &[(WITHOUT_THE_LAST, None, &[]), (ENTRY, Some(0), &[REPEATED])],
             ),
         ),
     ] {
@@ -3728,12 +3752,11 @@ fn a_forgotten_first_part_is_read_only_from_one_signature_of_two_literal_parts_a
     ];
     for (case, lines) in signatures_that_do_not_show_it.iter().enumerate() {
         let scratch = Scratch::new(&format!("another-signature-{case}"));
-        let reference = ReferenceStandIn::default()
-            .loading_extended_signatures(lines)
-            .scanning(
-                FORGOTTEN_BLANKED,
-                sees(Verdict::StrongIndicator, DETECTED_ONCE_BLANKED),
-            );
+        let reference = a_reference_that_forgets_the_first_part(sees(
+            Verdict::StrongIndicator,
+            DETECTED_WITHOUT_THE_LAST,
+        ))
+        .loading_extended_signatures(lines);
 
         assert_eq!(
             proof_of(
@@ -3753,7 +3776,7 @@ fn a_name_no_unsigned_database_gives_is_never_proved_by_a_forgotten_first_part()
     let name = "Body.FirstPartRepeated";
     let reference = a_reference_that_forgets_the_first_part(sees(
         Verdict::StrongIndicator,
-        &[(FORGOTTEN_BLANKED, None, &[name])],
+        &[(WITHOUT_THE_LAST, None, &[name])],
     ));
 
     assert_eq!(
@@ -3768,7 +3791,7 @@ fn a_forgotten_first_part_is_never_the_proof_of_another_name_or_of_a_detection_i
     let once_blanked = || {
         a_reference_that_forgets_the_first_part(sees(
             Verdict::StrongIndicator,
-            DETECTED_ONCE_BLANKED,
+            DETECTED_WITHOUT_THE_LAST,
         ))
     };
     let holding_it = once_blanked().scanning(
@@ -3794,5 +3817,84 @@ fn a_forgotten_first_part_is_never_the_proof_of_another_name_or_of_a_detection_i
             &holding_it
         ),
         missed_on_the_input(FORGOTTEN)
+    );
+}
+
+#[test]
+fn a_forgotten_first_part_is_not_proved_where_a_database_of_another_kind_could_explain_the_miss() {
+    let scratch = Scratch::new("forgotten-first-part-other-databases");
+    let reference = a_reference_that_forgets_the_first_part(sees(
+        Verdict::StrongIndicator,
+        DETECTED_WITHOUT_THE_LAST,
+    ))
+    .loading_other_databases_as_well();
+
+    assert_eq!(
+        proof_of(
+            &scratch,
+            &scratch.request(FORGOTTEN, &[], REPEATED),
+            &reference
+        ),
+        missed_on_the_input(FORGOTTEN)
+    );
+}
+
+#[test]
+fn a_forgotten_first_part_is_not_proved_where_the_reference_trusts_the_input_or_reaches_a_limit_on_it()
+ {
+    let cases = [
+        ("trusted", sees(Verdict::Trusted, &[(FORGOTTEN, None, &[])])),
+        (
+            "limit",
+            sees(
+                Verdict::StrongIndicator,
+                &[(FORGOTTEN, None, &["Heuristics.Limits.Exceeded.MaxFiles"])],
+            ),
+        ),
+    ];
+    for (name, on_the_input) in cases {
+        let scratch = Scratch::new(&format!("forgotten-first-part-input-{name}"));
+        let reference = a_reference_that_forgets_the_first_part(sees(
+            Verdict::StrongIndicator,
+            DETECTED_WITHOUT_THE_LAST,
+        ))
+        .scanning(FORGOTTEN, on_the_input);
+
+        assert!(
+            matches!(
+                proof_of(
+                    &scratch,
+                    &scratch.request(FORGOTTEN, &[], REPEATED),
+                    &reference
+                ),
+                Proof::NotConfirmed(_)
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_input_that_holds_the_parts_never_proves_the_detection_on_an_object_inside_it() {
+    let scratch = Scratch::new("forgotten-first-part-inside");
+    let reference = a_reference_that_forgets_the_first_part(sees(
+        Verdict::StrongIndicator,
+        DETECTED_WITHOUT_THE_LAST,
+    ))
+    .scanning(
+        FORGOTTEN,
+        sees(
+            Verdict::NothingFound,
+            &[(FORGOTTEN, None, &[]), (ENTRY, Some(0), &[])],
+        ),
+    );
+
+    assert_eq!(
+        proof_of(
+            &scratch,
+            &scratch.request(FORGOTTEN, &[ENTRY], REPEATED),
+            &reference
+        ),
+        missed_on_the_input(ENTRY)
     );
 }

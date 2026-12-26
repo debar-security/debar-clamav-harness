@@ -52,7 +52,7 @@ pub trait ProofReference {
 
     fn context_bound_signatures(&self) -> Result<BTreeSet<String>, ObserverError>;
 
-    fn extended_signatures(&self) -> Result<Vec<String>, ObserverError>;
+    fn signatures_if_all_are_extended(&self) -> Result<Option<Vec<String>>, ObserverError>;
 
     fn extract_independently(
         &self,
@@ -225,9 +225,9 @@ pub enum Confirmation {
         links: Vec<ExtractedLink>,
         reached_elsewhere_without_it: Vec<ReachedElsewhere>,
     },
-    OnceLaterFirstPartsAreBlanked {
+    InEveryCopyWithSevenLaterFirstPartsLeft {
         object: Sha256,
-        blanked: Sha256,
+        copies: Vec<Sha256>,
         first_part_ends_at: usize,
         second_part_starts_at: usize,
         later_occurrences: usize,
@@ -701,9 +701,12 @@ fn forgotten_first_parts<'request>(
     if missed_on_the_input_itself.is_empty() {
         return Ok(Vec::new());
     }
-    let signatures = reference
-        .extended_signatures()
-        .map_err(ProofError::Observer)?;
+    let Some(signatures) = reference
+        .signatures_if_all_are_extended()
+        .map_err(ProofError::Observer)?
+    else {
+        return Ok(Vec::new());
+    };
     let mut forgotten = Vec::new();
     for request in missed_on_the_input_itself {
         let Some(parts) =
@@ -727,36 +730,42 @@ fn prove_forgotten_first_parts(
     forgotten: &[(&AddedDetection, ForgottenFirstPart)],
     reference: &impl ProofReference,
 ) -> Result<BTreeMap<AddedDetection, Proof>, ProofError> {
-    let mut blanked_files = BTreeMap::new();
+    let mut copies = BTreeMap::new();
     for (_, first_part) in forgotten {
-        let blanked = first_part.blanked();
-        let file = work.write_blanked(blanked, &first_part.content_with_them_blanked)?;
-        blanked_files.insert(blanked, file);
+        for (content, copy) in first_part
+            .copies()
+            .into_iter()
+            .zip(&first_part.copies_with_seven_left)
+        {
+            copies.insert(content, work.write_copy(content, copy)?);
+        }
     }
-    let borrowed: BTreeMap<Sha256, &Path> = blanked_files
+    let borrowed: BTreeMap<Sha256, &Path> = copies
         .iter()
-        .map(|(blanked, file)| (*blanked, file.as_path()))
+        .map(|(content, file)| (*content, file.as_path()))
         .collect();
     let scans = work.scan(
-        "later-first-parts-blanked",
+        "seven-later-first-parts-left",
         &borrowed,
         |objects, reports| reference.scan_with_limits_raised(objects, reports),
     )?;
+    let made_in = |detection: &AddedDetection, copy: &Sha256| {
+        scans.get(copy).is_some_and(|scan| {
+            scan.verdict() != Verdict::Trusted
+                && limits_reached(scan).is_none()
+                && scan.top_level().detections.contains(&detection.signature)
+        })
+    };
     Ok(forgotten
         .iter()
-        .filter(|(detection, first_part)| {
-            scans.get(&first_part.blanked()).is_some_and(|scan| {
-                scan.verdict() != Verdict::Trusted
-                    && limits_reached(scan).is_none()
-                    && scan.top_level().detections.contains(&detection.signature)
-            })
-        })
-        .map(|(detection, first_part)| {
+        .map(|(detection, first_part)| (*detection, first_part, first_part.copies()))
+        .filter(|(detection, _, copies)| copies.iter().all(|copy| made_in(detection, copy)))
+        .map(|(detection, first_part, copies)| {
             (
-                (*detection).clone(),
-                Proof::Confirmed(Confirmation::OnceLaterFirstPartsAreBlanked {
+                detection.clone(),
+                Proof::Confirmed(Confirmation::InEveryCopyWithSevenLaterFirstPartsLeft {
                     object: detection.object(),
-                    blanked: first_part.blanked(),
+                    copies,
                     first_part_ends_at: first_part.first_part_ends_at,
                     second_part_starts_at: first_part.second_part_starts_at,
                     later_occurrences: first_part.later_occurrences,
@@ -1570,9 +1579,9 @@ impl ProofWork {
         Ok(gathered)
     }
 
-    fn write_blanked(&self, blanked: Sha256, content: &[u8]) -> Result<PathBuf, ProofError> {
-        let directory = self.root.join("blanked");
-        let file = directory.join(blanked.to_string());
+    fn write_copy(&self, copy: Sha256, content: &[u8]) -> Result<PathBuf, ProofError> {
+        let directory = self.root.join("copies");
+        let file = directory.join(copy.to_string());
         fs::create_dir_all(&directory)
             .and_then(|()| fs::write(&file, content))
             .map_err(|error| ProofError::Gathering {
@@ -1793,17 +1802,18 @@ impl fmt::Display for Confirmation {
                 }
                 Ok(())
             }
-            Self::OnceLaterFirstPartsAreBlanked {
+            Self::InEveryCopyWithSevenLaterFirstPartsLeft {
                 object,
-                blanked,
+                copies,
                 first_part_ends_at,
                 second_part_starts_at,
                 later_occurrences,
             } => write!(
                 formatter,
-                "the signature's two parts lie in the object {} at a distance it allows, the first ending at byte {first_part_ends_at} and the second starting at byte {second_part_starts_at}, and the reference, which misses them behind {later_occurrences} later occurrences of the first part too close to the second, makes the same detection once those are blanked ({})",
+                "the signature's two parts lie in the object {} at a distance it allows, the first ending at byte {first_part_ends_at} and the second starting at byte {second_part_starts_at}, and the reference, which misses them behind {later_occurrences} later occurrences of the first part too close to the second, makes the same detection in each of {} copies that leave seven of those in a row and blank the rest ({})",
                 short_hash(object),
-                short_hash(blanked)
+                copies.len(),
+                copies.iter().map(short_hash).collect::<Vec<_>>().join(", ")
             ),
         }
     }

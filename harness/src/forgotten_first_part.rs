@@ -2,6 +2,8 @@ use harness_report::Sha256;
 use sha2::{Digest as _, Sha256 as Sha256Hasher};
 
 const LATEST_OCCURRENCES_THE_REFERENCE_KEEPS: usize = 8;
+const LATER_OCCURRENCES_LEFT_IN_A_COPY: usize = LATEST_OCCURRENCES_THE_REFERENCE_KEEPS - 1;
+const MOST_LATER_OCCURRENCES_PROVED: usize = 22;
 const NAME_SUFFIX_OF_UNSIGNED_DATABASES: &str = ".UNOFFICIAL";
 const ANY_TARGET: &str = "0";
 const ANYWHERE: &str = "*";
@@ -19,7 +21,7 @@ pub struct ForgottenFirstPart {
     pub first_part_ends_at: usize,
     pub second_part_starts_at: usize,
     pub later_occurrences: usize,
-    pub content_with_them_blanked: Vec<u8>,
+    pub copies_with_seven_left: Vec<Vec<u8>>,
 }
 
 impl TwoLiteralParts {
@@ -46,13 +48,12 @@ impl TwoLiteralParts {
         let (first, rest) = body.split_once('{')?;
         let (distance, second) = rest.split_once('}')?;
         let (shortest, longest) = distance.split_once('-')?;
-        let parts = Self {
+        Some(Self {
             first: literal_bytes(first)?,
             shortest_distance: shortest.parse().ok()?,
             longest_distance: longest.parse().ok()?,
             second: literal_bytes(second)?,
-        };
-        (parts.shortest_distance <= parts.longest_distance).then_some(parts)
+        })
     }
 
     #[must_use]
@@ -86,16 +87,18 @@ impl TwoLiteralParts {
         if between.len() < LATEST_OCCURRENCES_THE_REFERENCE_KEEPS {
             return None;
         }
-        let blank = self.byte_of_neither_part()?;
-        let mut content_with_them_blanked = content.to_vec();
-        for (start, end) in &between {
-            content_with_them_blanked.get_mut(*start..*end)?.fill(blank);
+        if between.len() > MOST_LATER_OCCURRENCES_PROVED {
+            return None;
         }
+        let blank = self.byte_of_neither_part()?;
         Some(ForgottenFirstPart {
             first_part_ends_at,
             second_part_starts_at,
             later_occurrences: between.len(),
-            content_with_them_blanked,
+            copies_with_seven_left: between
+                .windows(LATER_OCCURRENCES_LEFT_IN_A_COPY)
+                .map(|left| copy_with_only(left, &between, content, blank))
+                .collect::<Option<Vec<Vec<u8>>>>()?,
         })
     }
 
@@ -108,9 +111,33 @@ impl TwoLiteralParts {
 
 impl ForgottenFirstPart {
     #[must_use]
-    pub fn blanked(&self) -> Sha256 {
-        Sha256::from_digest(Sha256Hasher::digest(&self.content_with_them_blanked).into())
+    pub fn copies(&self) -> Vec<Sha256> {
+        self.copies_with_seven_left
+            .iter()
+            .map(|copy| content_of_bytes(copy))
+            .collect()
     }
+}
+
+fn content_of_bytes(content: &[u8]) -> Sha256 {
+    Sha256::from_digest(Sha256Hasher::digest(content).into())
+}
+
+fn copy_with_only(
+    left: &[(usize, usize)],
+    occurrences: &[(usize, usize)],
+    content: &[u8],
+    blank: u8,
+) -> Option<Vec<u8>> {
+    let mut copy = content.to_vec();
+    for (start, end) in occurrences {
+        copy.get_mut(*start..*end)?.fill(blank);
+    }
+    for (start, end) in left {
+        copy.get_mut(*start..*end)?
+            .copy_from_slice(content.get(*start..*end)?);
+    }
+    Some(copy)
 }
 
 fn starts_of<'content>(

@@ -3241,10 +3241,10 @@ fn an_object_only_debar_reached_behind_an_end_fails_every_other_job() {
 const FORGOTTEN_FIRST_PARTS: &str =
     include_str!("../../debar-additions-forgotten-first-parts.jsonl");
 
-fn proved_once_blanked(input: u8, signature: &str) -> (Confirmation, Proofs) {
-    let confirmation = Confirmation::OnceLaterFirstPartsAreBlanked {
+fn proved_in_every_copy(input: u8, signature: &str) -> (Confirmation, Proofs) {
+    let confirmation = Confirmation::InEveryCopyWithSevenLaterFirstPartsLeft {
         object: sha(input),
-        blanked: sha(99),
+        copies: vec![sha(98), sha(99)],
         first_part_ends_at: 4,
         second_part_starts_at: 44,
         later_occurrences: 8,
@@ -3261,7 +3261,7 @@ fn proved_once_blanked(input: u8, signature: &str) -> (Confirmation, Proofs) {
 #[test]
 fn a_detection_whose_first_part_the_reference_forgets_passes_only_where_that_cause_is_admitted() {
     let added = || added_detection(1, "Body.Repeated");
-    let (confirmation, proofs) = proved_once_blanked(1, "Body.Repeated");
+    let (confirmation, proofs) = proved_in_every_copy(1, "Body.Repeated");
     let judged_by = |lines: &str| {
         judge(
             &KnownDifferences::default(),
@@ -3361,7 +3361,9 @@ fn one_job_alone_admits_forgotten_first_parts() {
         .filter(|name| {
             fs::read_to_string(root.join(name))
                 .unwrap()
-                .contains(r#""verified_cause":"forgotten-first-part""#)
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .any(|line| line["verified_cause"] == "forgotten-first-part")
         })
         .collect();
     let jobs = include_str!("../../debar-comparisons.jsonl")
