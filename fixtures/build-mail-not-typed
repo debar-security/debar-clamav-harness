@@ -1,0 +1,112 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import base64
+import quopri
+import sys
+
+destination = sys.argv[1]
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+OTHER_FIELDS = "".join(f"X-Field-{number}: some words of a mail program\n" for number in range(60))
+USUAL_FIELDS = "From: a@sender.test\nTo: b@reader.test\nSubject: news\n"
+WORDS = "words of a text\n"
+
+
+def held(name, begins=GENERIC):
+    return begins + (f"what the part of {name} holds\n" * 40).encode()
+
+
+def write(name, content):
+    if isinstance(content, str):
+        content = content.encode()
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def in_base64(content):
+    return "Content-Transfer-Encoding: base64\n\n" + base64.encodebytes(content).decode()
+
+
+def in_quoted_printable(content):
+    return "Content-Transfer-Encoding: quoted-printable\n\n" + quopri.encodestring(content).decode()
+
+
+def in_parts(part, ahead=""):
+    return f"Content-Type: multipart/mixed; boundary=B\n\n{ahead}--B\n{part}--B--\n"
+
+
+for name, begins in (
+    ("signature-field", "DKIM-Signature: v=1\n" + OTHER_FIELDS + USUAL_FIELDS),
+    ("mail-programs-field", "X-Mailer: a program\n"),
+    ("field-in-another-alphabet", "X-Mailer: ein Programm f\u00fcr Gr\u00fc\u00dfe\n"),
+    ("words-in-another-case", "x-mailer: a program\nFROM: a@sender.test\n"),
+):
+    write(f"mail-part-required-{name}.eml", begins + in_parts(in_base64(held(name))))
+write("mail-part-required-no-multipart.eml",
+      "X-Mailer: a program\nMIME-Version: 1.0\n" + in_base64(held("no-multipart")))
+write("mail-part-required-quoted-printable.eml",
+      "X-Mailer: a program\nMIME-Version: 1.0\n" + in_quoted_printable(held("=quoted=printable")))
+write("mail-part-required-carriage-returns.eml",
+      ("X-Mailer: a program\n" + in_parts(in_base64(held("carriage-returns")))).replace("\n", "\r"))
+write("mail-part-required-with-a-page-ahead.eml",
+      "X-Mailer: a program\n" + in_parts(in_base64(held("with-a-page-ahead", begins=b"")),
+                                         "<html><body>a page</body></html>\n"))
+
+RECORDS = "".join(f"Train: {number}\nFrom: Sydney\nTo: Perth\n\n" for number in range(40))
+ATTACHING = "Name: a call\nContent-Type: message/rfc822\n\n"
+RULED = "--\n\nSTARTMARK of a text\n----\n\n" + "-" * 40 + "\n" + WORDS
+QUOTED = USUAL_FIELDS + in_parts(in_base64(held("quoted")))
+WORDS_LIKE_ESCAPES = "STARTMARK of a text, width=80 and height=60\n" + WORDS
+NAMES_OF_ENCODINGS_THAT_ARE_NOT_USED = (
+    ("uuencode", "uuencode"),
+    ("quoted-uuencode", '"x-uuencode"'),
+    ("quoted-base64", '"base64"'),
+    ("quoted-8bit", '"8bit"'),
+    ("quoted-binary", '"binary"'),
+)
+for name, content in (
+    ("records-with-a-sender", RECORDS),
+    ("table-under-a-sender", "Report: sales\nFrom: June\nTo: July\n\nSTARTMARK of a table\n" + WORDS * 4000),
+    ("settings-with-a-page", "name: x\nfrom: a\nto: b\n\n<html><a href=\"http://a.test/\">b.test</a></html>\n"),
+    ("source-code", '"""From: x\nContent-Type: multipart/x\n"""\nprint(1)\n'),
+    ("a-type-that-is-words", "Accept: the kinds asked for\nContent-Type: the type of the message\n\nSTARTMARK of a text\n" + WORDS),
+    ("a-long-text-under-such-a-type", "Accept: a\nContent-Type: the type of the message\n\n" + WORDS * 200000),
+    ("a-form-without-parts", "Host: a.test\nContent-Type: multipart/form-data\n\nSTARTMARK of a text\n" + WORDS),
+    ("calls-stating-a-form", "".join(f"Name: call {number}\nContent-Type: multipart/form-data\nReturns: words\n\n" for number in range(20))),
+    ("requests-stating-a-boundary", "".join(f"Host: {number}.test\nContent-Type: multipart/form-data; boundary=x\n\n" for number in range(20))),
+    ("server-answer", "HTTP/1.1 200 OK\n" + in_parts(in_base64(held("server-answer")))),
+    ("chunked-answers", "Name: a\nContent-Transfer-Encoding: chunked\n\n" * 16),
+    ("log-of-fields", "INFO: started: 10 workers\n" * 400),
+    ("records-attaching-messages", ATTACHING * 40),
+    ("records-attaching-in-words", "".join(f"Name: {number}\nContent-Type: message/rfc822\n\nwords of record {number}\n\n" for number in range(40))),
+    ("encoding-of-words", "Name: a\nContent-Transfer-Encoding: base64 or none\n\nSTARTMARK of a text\n" + WORDS),
+    ("encoding-that-is-no-name", "Report: words\nFrom: a\nTo: b\nContent-Transfer-Encoding: truck\n\nSTARTMARK of a text\n" + WORDS),
+    ("base64-of-words", "Name: a\nContent-Transfer-Encoding: base64\n\nSTARTMARK of a text\n" + WORDS),
+    ("quoted-printable-without-escapes", "Name: a\nContent-Transfer-Encoding: quoted-printable\n\nSTARTMARK of a text\n" + WORDS),
+    ("empty-boundary", "Name: a\nContent-Type: multipart/form-data; boundary=\"\"\n\n" + RULED),
+    ("boundary-of-a-dash", "Name: a\nContent-Type: multipart/form-data; boundary=-\n\n" + RULED),
+    *((f"{name}-{depth}-deep", ATTACHING * depth + text)
+      for depth in (1, 2, 3)
+      for name, text in (
+          ("request-attached", "Host: a.test\nContent-Type: application/json\n\nSTARTMARK of a text\n" + WORDS),
+          ("glossary-attached", "Content-Type: the type of the message\nAccept: a\n\nSTARTMARK of a text\n" + WORDS),
+          ("encoding-of-words-attached", "Name: a\nContent-Transfer-Encoding: base64 or none\n\nSTARTMARK of a text\n" + WORDS),
+          ("boundary-of-a-dash-attached", "Name: a\nContent-Type: multipart/x; boundary=-\n\n" + RULED),
+          ("empty-boundary-attached", "Name: a\nContent-Type: multipart/x; boundary=\"\"\n\n" + RULED),
+      )),
+    *((f"{name}-over-words-like-escapes{place}", begins + f"Content-Transfer-Encoding: {encoding}\n\n" + WORDS_LIKE_ESCAPES)
+      for name, encoding in NAMES_OF_ENCODINGS_THAT_ARE_NOT_USED
+      for place, begins in (
+          ("", "Accept: a\n"),
+          ("-under-a-sender", "Report: words\nFrom: June\nTo: July\n"),
+          ("-attached", ATTACHING + "Name: a\n"),
+          ("-further-down", "Report: words\nFrom: June\nTo: July\n\nsome words\n"),
+      )),
+    ("text-quoting-mail", WORDS * 400 + "\n" + QUOTED),
+):
+    write(f"mail-part-refused-{name}.txt", content)
+PYTHON
