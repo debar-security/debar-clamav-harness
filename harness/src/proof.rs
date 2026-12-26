@@ -9,6 +9,7 @@ use harness_report::{Object, ObjectId, Report, ReportError, Sha256, Verdict};
 use sha2::{Digest as _, Sha256 as Sha256Hasher};
 
 use crate::difference::{Difference, DifferenceKind, ObjectPath, short_hash};
+use crate::forgotten_first_part::{ForgottenFirstPart, TwoLiteralParts};
 use crate::inputs::{Inputs, InputsError};
 use crate::observer::ObserverError;
 use crate::run::ComparedInput;
@@ -49,6 +50,8 @@ pub trait ProofReference {
     ) -> Result<Vec<PathBuf>, ObserverError>;
 
     fn context_bound_signatures(&self) -> Result<BTreeSet<String>, ObserverError>;
+
+    fn extended_signatures(&self) -> Result<Vec<String>, ObserverError>;
 
     fn extract_independently(
         &self,
@@ -207,6 +210,13 @@ pub enum Confirmation {
         scanned_in: Sha256,
         links: Vec<ExtractedLink>,
         reached_elsewhere_without_it: Vec<ReachedElsewhere>,
+    },
+    OnceLaterFirstPartsAreBlanked {
+        object: Sha256,
+        blanked: Sha256,
+        first_part_ends_at: usize,
+        second_part_starts_at: usize,
+        later_occurrences: usize,
     },
 }
 
@@ -503,11 +513,99 @@ pub fn prove(
             }),
         }
     }
+    let forgotten = forgotten_first_parts(requests, &proofs, reference)?;
+    proofs.extend(prove_forgotten_first_parts(&work, &forgotten, reference)?);
     let lone = LoneProofs::gather(&work, &unreached, reference)?;
     for unreached in &unreached {
         proofs.insert(unreached.request.detection.clone(), lone.proof(unreached));
     }
     Ok(Proofs(proofs))
+}
+
+fn forgotten_first_parts<'request>(
+    requests: &'request [ProofRequest],
+    proofs: &BTreeMap<AddedDetection, Proof>,
+    reference: &impl ProofReference,
+) -> Result<Vec<(&'request AddedDetection, ForgottenFirstPart)>, ProofError> {
+    let missed_on_the_input_itself: Vec<&ProofRequest> = requests
+        .iter()
+        .filter(|request| {
+            request.provable_in == ProvableIn::WholeInputOrAlone
+                && request.detection.debar_path.0.is_empty()
+                && matches!(
+                    proofs.get(&request.detection),
+                    Some(Proof::NotConfirmed(
+                        Unconfirmed::NotReportedInWholeInput { .. }
+                    ))
+                )
+        })
+        .collect();
+    if missed_on_the_input_itself.is_empty() {
+        return Ok(Vec::new());
+    }
+    let signatures = reference
+        .extended_signatures()
+        .map_err(ProofError::Observer)?;
+    let mut forgotten = Vec::new();
+    for request in missed_on_the_input_itself {
+        let Some(parts) =
+            TwoLiteralParts::of_the_one_signature_named(&request.detection.signature, &signatures)
+        else {
+            continue;
+        };
+        let content = fs::read(&request.input_file).map_err(|error| ProofError::Gathering {
+            path: request.input_file.clone(),
+            error,
+        })?;
+        if let Some(first_part) = parts.forgotten_in(&content) {
+            forgotten.push((&request.detection, first_part));
+        }
+    }
+    Ok(forgotten)
+}
+
+fn prove_forgotten_first_parts(
+    work: &ProofWork,
+    forgotten: &[(&AddedDetection, ForgottenFirstPart)],
+    reference: &impl ProofReference,
+) -> Result<BTreeMap<AddedDetection, Proof>, ProofError> {
+    let mut blanked_files = BTreeMap::new();
+    for (_, first_part) in forgotten {
+        let blanked = first_part.blanked();
+        let file = work.write_blanked(blanked, &first_part.content_with_them_blanked)?;
+        blanked_files.insert(blanked, file);
+    }
+    let borrowed: BTreeMap<Sha256, &Path> = blanked_files
+        .iter()
+        .map(|(blanked, file)| (*blanked, file.as_path()))
+        .collect();
+    let scans = work.scan(
+        "later-first-parts-blanked",
+        &borrowed,
+        |objects, reports| reference.scan_with_limits_raised(objects, reports),
+    )?;
+    Ok(forgotten
+        .iter()
+        .filter(|(detection, first_part)| {
+            scans.get(&first_part.blanked()).is_some_and(|scan| {
+                scan.verdict() != Verdict::Trusted
+                    && limits_reached(scan).is_none()
+                    && scan.top_level().detections.contains(&detection.signature)
+            })
+        })
+        .map(|(detection, first_part)| {
+            (
+                (*detection).clone(),
+                Proof::Confirmed(Confirmation::OnceLaterFirstPartsAreBlanked {
+                    object: detection.object(),
+                    blanked: first_part.blanked(),
+                    first_part_ends_at: first_part.first_part_ends_at,
+                    second_part_starts_at: first_part.second_part_starts_at,
+                    later_occurrences: first_part.later_occurrences,
+                }),
+            )
+        })
+        .collect())
 }
 
 enum WholeInputRun {
@@ -1270,6 +1368,18 @@ impl ProofWork {
         Ok(gathered)
     }
 
+    fn write_blanked(&self, blanked: Sha256, content: &[u8]) -> Result<PathBuf, ProofError> {
+        let directory = self.root.join("blanked");
+        let file = directory.join(blanked.to_string());
+        fs::create_dir_all(&directory)
+            .and_then(|()| fs::write(&file, content))
+            .map_err(|error| ProofError::Gathering {
+                path: file.clone(),
+                error,
+            })?;
+        Ok(file)
+    }
+
     fn scan(
         &self,
         name: &str,
@@ -1467,6 +1577,18 @@ impl fmt::Display for Confirmation {
                 }
                 Ok(())
             }
+            Self::OnceLaterFirstPartsAreBlanked {
+                object,
+                blanked,
+                first_part_ends_at,
+                second_part_starts_at,
+                later_occurrences,
+            } => write!(
+                formatter,
+                "the signature's two parts lie in the object {} at a distance it allows, the first ending at byte {first_part_ends_at} and the second starting at byte {second_part_starts_at}, and the reference, which misses them behind {later_occurrences} later occurrences of the first part too close to the second, makes the same detection once those are blanked ({})",
+                short_hash(object),
+                short_hash(blanked)
+            ),
         }
     }
 }

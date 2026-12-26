@@ -549,3 +549,38 @@ fn every_compressed_stream_fixture_is_held_to_what_debar_must_report_and_must_no
             .is_disjoint(&required.required_inputs())
     );
 }
+
+#[test]
+fn a_detection_required_on_the_input_itself_is_met_only_by_one_only_debar_makes_there() {
+    let expected = expectations(&[detection_required(1, &[], "Body.Repeated")]);
+    let made_at = |path: &[u8], signature: &str| Difference {
+        input: sha(1),
+        kind: DifferenceKind::DetectionOnlyInDebar {
+            path: ObjectPath(path.iter().map(|object| sha(*object)).collect()),
+            debar_path: ObjectPath(path.iter().map(|object| sha(*object)).collect()),
+            signature: signature.to_owned(),
+        },
+    };
+
+    assert_eq!(
+        expected.check(
+            &inputs(&[1]),
+            &[made_at(&[], "Body.Another"), made_at(&[], "Body.Repeated")]
+        ),
+        vec![]
+    );
+    for reported in [
+        vec![],
+        vec![made_at(&[], "Body.Another")],
+        vec![made_at(&[7], "Body.Repeated")],
+    ] {
+        assert_eq!(
+            expected.check(&inputs(&[1]), &reported),
+            vec![Unmet::DetectionNotReported {
+                input: sha(1),
+                debar_path: ObjectPath::default(),
+                signature: "Body.Repeated".to_owned(),
+            }]
+        );
+    }
+}

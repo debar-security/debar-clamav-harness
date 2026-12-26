@@ -174,7 +174,7 @@ fn print_failing_additions(
     if !additions.failing.is_empty() {
         writeln!(
             output,
-            "Additions that fail: detections only Debar makes that are not proved, objects only Debar reached whose kind is not admitted, and stronger verdicts no passing detection explains. Each fails the run: fix Debar. A detection passes when the reference makes it on the same content in its own run over the whole input with its limits raised; or, under an admitted kind of object only Debar reached, when an independent extractor finds the object in the input and the reference makes it on that object with no ancestor trusted; or, under an admitted kind, by a person's decision on that one detection, recorded with its evidence."
+            "Additions that fail: detections only Debar makes that are not proved, objects only Debar reached whose kind is not admitted, and stronger verdicts no passing detection explains. Each fails the run: fix Debar. A detection passes when the reference makes it on the same content in its own run over the whole input with its limits raised; or, under an admitted kind of object only Debar reached, when an independent extractor finds the object in the input and the reference makes it on that object with no ancestor trusted; or, where the additions admit forgotten first parts, when both parts of its body lie in the input at a distance it allows and the reference makes it once the later first parts are blanked; or, under an admitted kind, by a person's decision on that one detection, recorded with its evidence."
         )?;
         for addition in &additions.failing {
             print_difference(output, names, &addition.difference)?;
@@ -192,6 +192,9 @@ fn failure_text(failure: &AdditionFailure) -> String {
         }
         AdditionFailure::NotUnderAnAdmittedKind => {
             "proved only alone, on an object the reference never reaches, and no admitted kind of object only Debar reached covers it".to_owned()
+        }
+        AdditionFailure::ForgottenFirstPartNotAdmitted(confirmation) => {
+            format!("no line of the additions admits a detection whose first part the reference forgets, though {confirmation}")
         }
         AdditionFailure::NotListed => {
             "no line of the additions admits this kind of object with its cause".to_owned()

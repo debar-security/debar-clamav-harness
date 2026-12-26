@@ -6,6 +6,7 @@ pub mod coverage;
 pub mod debar_command;
 pub mod difference;
 pub mod expectations;
+pub mod forgotten_first_part;
 pub mod inputs;
 pub mod matching;
 pub mod moment;

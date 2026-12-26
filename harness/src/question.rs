@@ -1,5 +1,5 @@
 use std::env::consts::ARCH;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256 as Sha256Hasher};
 use crate::inputs::{Inputs, InputsError};
 
 const NAMED_BY_DIGEST: &str = "@sha256:";
+const EXTENDED_SIGNATURES_EXTENSION: &str = "ndb";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
@@ -141,6 +142,25 @@ impl Databases {
     #[must_use]
     pub fn directory(&self) -> &Path {
         &self.directory
+    }
+
+    pub fn extended_signatures(&self) -> Result<Vec<String>, InputsError> {
+        let files = Inputs::find(&self.directory)?;
+        let mut lines = Vec::new();
+        for relative in files.relative_paths() {
+            if relative.extension() != Some(EXTENDED_SIGNATURES_EXTENSION.as_ref()) {
+                continue;
+            }
+            let path = files.root().join(relative);
+            let content =
+                fs::read(&path).map_err(|error| InputsError::Unreadable { path, error })?;
+            lines.extend(
+                String::from_utf8_lossy(&content)
+                    .lines()
+                    .map(ToOwned::to_owned),
+            );
+        }
+        Ok(lines)
     }
 
     #[must_use]
