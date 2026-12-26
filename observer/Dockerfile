@@ -33,12 +33,11 @@ ARG PYTHON_VERSION=3.13.5-1
 ARG OLEFILE_VERSION=0.47-1
 ARG LHASA_VERSION=0.4.0-1+b2
 ARG UNZIP_VERSION=6.0-29+deb13u1
-ARG LIBARCHIVE_VERSION=3.7.4-4
-ARG UNAR_VERSION=1.10.8+ds1-7
+ARG LIBARCHIVE_VERSION=3.7.4-4+deb13u1
+ARG UNAR_VERSION=1.10.8+ds1-9
 ARG PERL_ARCHIVE_ZIP_VERSION=1.68-1
 ARG LIBZIP_VERSION=1.11.3-2
 RUN apt-get update \
-    && apt-cache policy 7zip qpdf python3 python3-olefile lhasa unzip libarchive-tools unar libarchive-zip-perl ziptool \
     && apt-get install --yes --no-install-recommends "7zip=${SEVEN_ZIP_VERSION}" "qpdf=${QPDF_VERSION}" "python3=${PYTHON_VERSION}" "python3-olefile=${OLEFILE_VERSION}" "lhasa=${LHASA_VERSION}" "unzip=${UNZIP_VERSION}" "libarchive-tools=${LIBARCHIVE_VERSION}" "unar=${UNAR_VERSION}" "libarchive-zip-perl=${PERL_ARCHIVE_ZIP_VERSION}" "ziptool=${LIBZIP_VERSION}" \
     && rm -rf /var/lib/apt/lists/*
 LABEL org.opencontainers.image.source="https://github.com/debar-security/debar-clamav-harness" \
