@@ -2158,7 +2158,8 @@ const SYMBIAN_TYPE: &str = "CL_TYPE_SIS";
 const INSTALL_SHIELD_TYPE: &str = "CL_TYPE_ISHIELD_MSI";
 const BZIP2_TYPE: &str = "CL_TYPE_BZ";
 const XZ_TYPE: &str = "CL_TYPE_XZ";
-const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor, &str); 9] = [
+const NSIS_TYPE: &str = "CL_TYPE_NULSFT";
+const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor, &str); 11] = [
     (
         TNEF_TYPE,
         "tnef-content",
@@ -2212,6 +2213,18 @@ const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor, &str); 9] = [
         "install-shield-content",
         Extractor::InstallShieldContent,
         include_str!("../../debar-additions-install-shield.jsonl"),
+    ),
+    (
+        NSIS_TYPE,
+        "nsis-file",
+        Extractor::NsisFiles,
+        include_str!("../../debar-additions-nsis.jsonl"),
+    ),
+    (
+        NSIS_TYPE,
+        "nsis-uninstaller",
+        Extractor::NsisUninstallers,
+        include_str!("../../debar-additions-nsis.jsonl"),
     ),
 ];
 const ADDITIONS_OF_ONE_JOB: [(&str, &str); 3] = [
@@ -2800,6 +2813,41 @@ fn an_object_only_debar_reached_in_a_pdf_fails_every_job_but_the_one_over_its_st
             vec![invented.clone()],
         ),
         [failing(invented, AdditionFailure::NotListed)]
+    );
+}
+
+#[test]
+fn an_object_only_debar_reached_in_an_nsis_installer_fails_every_job_but_the_one_over_them() {
+    let invented = only_in_debar_at(&[7], "CL_TYPE_BINARY_DATA", NSIS_TYPE);
+
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions.jsonl")],
+            &[(&[7], Extractor::NsisFiles)],
+            vec![invented.clone()],
+        ),
+        [failing(invented, AdditionFailure::NotListed)]
+    );
+}
+
+#[test]
+fn a_detection_in_an_nsis_installer_fails_while_a_program_was_only_found_to_hold_an_installer() {
+    assert_eq!(
+        judged(
+            &[include_str!("../../debar-additions-nsis.jsonl")],
+            &[(&[7], Extractor::NsisInstallers)],
+            vec![
+                only_in_debar_at(&[7], "CL_TYPE_NULSFT", NSIS_TYPE),
+                detected_at(&[7]),
+            ],
+        ),
+        [failing(
+            detected_at(&[7]),
+            AdditionFailure::AdmittedCauseNotVerified {
+                debar_path: ObjectPath(vec![sha(7)]),
+                extractors: BTreeSet::from([Extractor::NsisInstallers]),
+            }
+        )]
     );
 }
 

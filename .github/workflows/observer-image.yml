@@ -1357,6 +1357,15 @@ jobs:
           test ! -e "$text/compressed-streams.stopped"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Read NSIS installers with the image's own Python, zlib, libbz2 and liblzma, and hostile ones within bounds
+        run: |
+          docker run --rm --network none \
+            --volume "$PWD/observer/test-independent-nsis-files:/test-independent-nsis-files:ro" \
+            --volume "$PWD/fixtures:/fixtures:ro" \
+            --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            -I /test-independent-nsis-files /usr/local/bin /fixtures
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
       - name: Log in to the GitHub container registry
         run: echo "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
         env:

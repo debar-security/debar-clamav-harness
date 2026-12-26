@@ -1,0 +1,230 @@
+#!/usr/bin/python3 -I
+import hashlib
+import pathlib
+import random
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+EXTRACTORS, FIXTURES = map(pathlib.Path, sys.argv[1:])
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(FIXTURES))
+from nsis_installers import (
+    HAS_NO_CHECKSUM,
+    IS_COMPRESSED,
+    LONGEST_BZIP2_BLOCK,
+    MARK,
+    MEBIBYTE,
+    WRITTEN_AS_AN_UNINSTALLER,
+    File,
+    Uninstaller,
+    block,
+    bzip2,
+    changes,
+    deflate,
+    deflate_storing,
+    filler,
+    installer,
+    lzma_of,
+    noise,
+    program,
+)
+
+LARGEST = 8 * MEBIBYTE
+OPENED, NOT_SUCH_A_FILE, STOPPED_BY_A_LIMIT = 0, 3, 4
+SECONDS_FOR_A_HOSTILE_FILE = 60
+NOISE = noise(5000, "content already packed")
+ONE, TWO, THREE = filler(3000, "one"), filler(300, "two") + NOISE + filler(200, "two ends"), filler(70_000, "three")
+FILES = [File(ONE), File(TWO), File(THREE)]
+STORED_BY_NSIS_2, STORED_BY_NSIS_3 = deflate_storing(NOISE, False), deflate_storing(NOISE, True)
+WAYS_TO_PACK = {
+    "deflate": deflate,
+    "deflate stored by NSIS 2": STORED_BY_NSIS_2,
+    "deflate stored by NSIS 3": STORED_BY_NSIS_3,
+    "bzip2": bzip2,
+    "lzma": lzma_of(),
+    "lzma with a small dictionary": lzma_of(MEBIBYTE),
+    "lzma behind a filter byte that says none": lzma_of(filter_byte=0),
+    "lzma behind the x86 filter": lzma_of(filter_byte=1),
+}
+FIRST_HEADER_LENGTH, HEADER_LENGTH_AT, STATED_LENGTH_AT = 28, 20, 24
+
+
+def header_length(content):
+    return struct.unpack_from("<I", content, HEADER_LENGTH_AT)[0]
+
+
+class Extraction:
+    def __init__(self, content, name="nsis-files", largest=LARGEST, seconds=60):
+        with tempfile.TemporaryDirectory() as scratch:
+            source, parts = pathlib.Path(scratch, "installer"), pathlib.Path(scratch, "parts")
+            source.write_bytes(content)
+            parts.mkdir()
+            command = [sys.executable, "-I", EXTRACTORS / f"independent-{name}", source, parts, str(largest)]
+            run = subprocess.run(command, stderr=subprocess.PIPE, timeout=seconds)
+            self.status, self.errors = run.returncode, run.stderr.decode()
+            found = sorted((path for path in parts.rglob("*") if path.is_file()), key=lambda path: int(path.name))
+            self.found = [path.read_bytes() for path in found]
+            self.places = [path.parent.name for path in found]
+            failed = pathlib.Path(scratch, "parts.failed")
+            self.refused = [line.split("\t")[1] for line in failed.read_text().splitlines()] if failed.exists() else []
+
+
+class FilesOfAnInstaller(unittest.TestCase):
+    def extracted(self, content, status=OPENED, **options):
+        extraction = Extraction(content, **options)
+        self.assertEqual(extraction.errors, "")
+        self.assertEqual(extraction.status, status)
+        return extraction
+
+    def files(self, content, **options):
+        extraction = self.extracted(content, **options)
+        self.assertEqual(len(extraction.found[0]), header_length(content))
+        return extraction.found[1:]
+
+    def test_every_file_is_found_however_it_is_packed(self):
+        for name, pack in WAYS_TO_PACK.items():
+            for as_one in (False, True):
+                for bits in (32, 64):
+                    for flags in (0, HAS_NO_CHECKSUM):
+                        with self.subTest(pack=name, as_one=as_one, bits=bits, flags=flags):
+                            content = installer(FILES, pack, as_one=as_one, bits=bits, flags=flags)
+                            self.assertCountEqual(self.files(content), [ONE, TWO, THREE])
+        self.assertCountEqual(self.files(installer(FILES)), [ONE, TWO, THREE])
+
+    def test_a_file_of_several_bzip2_blocks_is_found(self):
+        long = filler(LONGEST_BZIP2_BLOCK + 5000, "long") + bytes(100_000)
+        for as_one in (False, True):
+            self.assertCountEqual(self.files(installer([File(long), File(ONE)], bzip2, as_one=as_one)), [long, ONE])
+
+    def test_other_bytes_behind_the_installer_are_no_file(self):
+        for pack in (None, deflate, lzma_of()):
+            self.assertCountEqual(self.files(installer(FILES, pack) + noise(9000, "behind")), [ONE, TWO, THREE])
+
+    def test_a_file_only_the_script_leads_to_is_found_by_itself(self):
+        inside = block(ONE, deflate)
+        outer = File(NOISE + inside + NOISE, named_within=(4 + len(NOISE),))
+        self.assertCountEqual(self.files(installer([outer, File(THREE)], deflate, stored=(0,))), [outer.content, THREE, ONE])
+        inside = block(ONE, None)
+        outer = File(NOISE + inside + NOISE, named_within=(4 + len(NOISE),))
+        self.assertCountEqual(self.files(installer([outer, File(THREE)], lzma_of(), as_one=True)), [outer.content, THREE, ONE])
+        behind = len(block(THREE, deflate))
+        content = installer([File(ONE), File(THREE)], deflate, left_out_of_the_length=behind)
+        self.assertCountEqual(self.files(content), [ONE, THREE])
+
+    def test_a_file_that_breaks_off_is_found_as_far_as_it_decodes(self):
+        for name, pack in {"stored": None, **WAYS_TO_PACK}.items():
+            if pack is bzip2:
+                continue
+            with self.subTest(pack=name):
+                content = installer([File(ONE), File(THREE)], pack)[:-2000]
+                extraction = self.extracted(content)
+                self.assertEqual(extraction.found[1], ONE)
+                self.assertEqual(len(extraction.found), 3)
+                self.assertTrue(THREE.startswith(extraction.found[2]))
+                self.assertGreater(len(extraction.found[2]), len(THREE) - 8000)
+                self.assertIn("damaged-stream", extraction.refused)
+
+    def test_a_bzip2_block_that_breaks_off_is_not_credited(self):
+        self.assertEqual(self.extracted(installer([File(ONE), File(THREE)], bzip2)[:-2000]).found[1:], [ONE])
+
+    def test_a_stream_read_as_the_other_versions_of_nsis_write_it_is_not_credited_where_it_fails(self):
+        for pack in (STORED_BY_NSIS_2, STORED_BY_NSIS_3):
+            for as_one in (False, True):
+                self.assertCountEqual(self.files(installer(FILES, pack, as_one=as_one)), [ONE, TWO, THREE])
+
+    def test_an_installer_whose_header_is_not_as_long_as_it_says_is_not_read(self):
+        for pack in (deflate, lzma_of(), bzip2):
+            for as_one in (False, True):
+                content = bytearray(installer(FILES, pack, as_one=as_one))
+                content[HEADER_LENGTH_AT] += 1
+                extraction = self.extracted(bytes(content))
+                self.assertEqual((extraction.found, extraction.refused), ([], ["no-header"]))
+
+    def test_a_file_that_is_no_installer_is_not_opened(self):
+        whole = installer(FILES, deflate)
+        for content in (b"", b"words", whole[:27], b"x" + whole, program() + whole):
+            self.extracted(content, status=NOT_SUCH_A_FILE)
+
+    def test_a_small_file_that_unpacks_to_much_stops_the_extraction(self):
+        bomb = File(bytes(LARGEST + 1))
+        for pack in (deflate, lzma_of(), bzip2):
+            for as_one in (False, True):
+                self.extracted(installer([bomb], pack, as_one=as_one), status=STOPPED_BY_A_LIMIT)
+
+    def test_a_script_that_leads_to_overlapping_files_is_stopped_by_the_same_limit(self):
+        inside = b"".join(struct.pack("<I", MEBIBYTE // 2) for _ in range(500))
+        overlapping = File(inside + filler(MEBIBYTE, "overlapping"), named_within=tuple(range(4, len(inside), 4)))
+        self.extracted(installer([overlapping]), status=STOPPED_BY_A_LIMIT)
+
+    def test_a_damaged_installer_ends_in_time_and_without_an_error(self):
+        chance = random.Random(820)
+        for name, pack in {"stored": None, **WAYS_TO_PACK}.items():
+            for as_one in (False, True)[: 1 if pack is None else 2]:
+                whole = installer(FILES, pack, as_one=as_one)
+                for _ in range(6):
+                    damaged = bytearray(whole)
+                    for _ in range(chance.choice((1, 4, 40))):
+                        damaged[chance.choice((chance.randrange(20, 200), chance.randrange(20, len(whole))))] = chance.randrange(256)
+                    with self.subTest(pack=name, as_one=as_one):
+                        extraction = Extraction(bytes(damaged), seconds=SECONDS_FOR_A_HOSTILE_FILE)
+                        self.assertEqual(extraction.errors, "")
+                        self.assertIn(extraction.status, (OPENED, STOPPED_BY_A_LIMIT))
+
+
+class UninstallersOfAnInstaller(unittest.TestCase):
+    ahead = program()
+    data = installer([File(ONE)], deflate, flags=WRITTEN_AS_AN_UNINSTALLER)
+
+    def written(self, made, pack=deflate, ahead=None, **options):
+        return installer(FILES, pack, ahead=ahead or self.ahead, uninstaller=Uninstaller(made, self.data), **options)
+
+    def uninstallers(self, content):
+        extraction = Extraction(content, "nsis-uninstallers")
+        self.assertEqual((extraction.errors, extraction.status), ("", OPENED))
+        return extraction
+
+    def test_the_uninstaller_is_the_program_ahead_changed_and_its_data(self):
+        made = changes((600, b"another icon"), (1000, b"and another"))
+        whole = bytearray(self.ahead)
+        whole[600:612], whole[1000:1011] = b"another icon", b"and another"
+        for name, pack in {"stored": None, **WAYS_TO_PACK}.items():
+            for as_one in (False, True)[: 1 if pack is None else 2]:
+                with self.subTest(pack=name, as_one=as_one):
+                    extraction = self.uninstallers(self.written(made, pack, as_one=as_one))
+                    self.assertEqual(extraction.found, [bytes(whole) + self.data])
+
+    def test_an_uninstaller_lies_under_the_hash_of_the_installer_that_writes_it(self):
+        content = self.written(changes())
+        installers = Extraction(content, "nsis-installers")
+        self.assertIn(content[len(self.ahead) :], installers.found)
+        written_by = hashlib.sha256(content[len(self.ahead) :]).hexdigest()
+        self.assertEqual(self.uninstallers(content).places, [written_by])
+
+    def test_changes_beyond_the_program_make_no_uninstaller(self):
+        for made in (
+            changes((len(self.ahead) - 2, b"four")),
+            changes((0xFFFFFFF0, b"four")),
+            changes((600, b"four"))[:-4],
+            struct.pack("<II", IS_COMPRESSED, 600) + b"four",
+        ):
+            extraction = self.uninstallers(self.written(made, None))
+            self.assertEqual(extraction.found, [])
+            self.assertEqual(extraction.refused, ["damaged-list-of-changes"])
+
+    def test_an_installer_without_an_uninstaller_writes_none(self):
+        self.assertEqual(self.uninstallers(installer(FILES, deflate, ahead=self.ahead)).found, [])
+        self.assertEqual(self.uninstallers(self.ahead + MARK * 3 + noise(100, "marks")).found, [])
+
+    def test_only_a_program_holds_installers(self):
+        for name in ("nsis-installers", "nsis-uninstallers"):
+            self.assertEqual(Extraction(self.written(changes())[len(self.ahead) :], name).status, NOT_SUCH_A_FILE)
+
+    def test_a_program_of_nothing_but_marks_stops_the_extraction(self):
+        for name in ("nsis-installers", "nsis-uninstallers"):
+            self.assertEqual(Extraction(self.ahead + (bytes(4) + MARK + bytes(8)) * 200, name).status, STOPPED_BY_A_LIMIT)
+
+
+unittest.main(argv=sys.argv[:1])

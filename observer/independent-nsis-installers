@@ -1,0 +1,9 @@
+#!/usr/bin/python3 -I
+import os
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from nsis_installer_reader import extract, is_a_program, keep_each_installer
+
+sys.exit(extract(is_a_program, keep_each_installer))

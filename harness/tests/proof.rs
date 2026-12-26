@@ -95,6 +95,7 @@ fn sees(verdict: Verdict, objects: &[(&'static [u8], Option<u64>, &[&'static str
 struct ReferenceStandIn {
     scans: BTreeMap<Sha256, Seen>,
     extractions: BTreeMap<Sha256, Vec<(Extractor, &'static [u8])>>,
+    uninstallers: BTreeMap<Sha256, Vec<(Sha256, &'static [u8])>>,
     opened: BTreeSet<(Sha256, Extractor)>,
     refused_every_member: BTreeSet<Sha256>,
     uncredited_attachments: BTreeSet<Sha256>,
@@ -114,6 +115,7 @@ impl Default for ReferenceStandIn {
         Self {
             scans: BTreeMap::new(),
             extractions: BTreeMap::new(),
+            uninstallers: BTreeMap::new(),
             opened: BTreeSet::new(),
             refused_every_member: BTreeSet::new(),
             uncredited_attachments: BTreeSet::new(),
@@ -155,6 +157,19 @@ impl ReferenceStandIn {
             .entry(content_of(content))
             .or_default()
             .extend(members.iter().map(|member| (extractor, *member)));
+        self
+    }
+
+    fn writing_an_uninstaller(
+        mut self,
+        program: &[u8],
+        installer: &[u8],
+        uninstaller: &'static [u8],
+    ) -> Self {
+        self.uninstallers
+            .entry(content_of(program))
+            .or_default()
+            .push((content_of(installer), uninstaller));
         self
     }
 
@@ -388,6 +403,19 @@ impl ProofReference for ReferenceStandIn {
                     let directory = members.join(extractor.name());
                     fs::create_dir_all(directory.join("nested")).unwrap();
                     fs::write(directory.join("nested").join(number.to_string()), member).unwrap();
+                }
+                for (number, (installer, uninstaller)) in self
+                    .uninstallers
+                    .get(&content)
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    let directory = members
+                        .join(Extractor::NsisUninstallers.name())
+                        .join(installer.to_string());
+                    fs::create_dir_all(&directory).unwrap();
+                    fs::write(directory.join(number.to_string()), uninstaller).unwrap();
                 }
                 for (opened, extractor) in &self.opened {
                     if *opened == content {
@@ -3220,6 +3248,305 @@ fn a_part_of_a_document_the_reference_leaves_out_is_proved_by_its_extractor_and_
     );
 }
 
+const PROGRAM: &[u8] = b"a program with two installers behind it";
+const INSTALLER: &[u8] = b"an installer that writes an uninstaller, to the end of the program";
+const OTHER_INSTALLER: &[u8] = b"another installer, to the end of the program";
+const UNINSTALLER: &[u8] =
+    b"the program ahead of the installer, changed, and the uninstaller's data";
+
+fn a_reference_that_detects_an_uninstaller_alone() -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .scanning(
+            PROGRAM,
+            sees(
+                Verdict::NothingFound,
+                &[
+                    (PROGRAM, None, &[]),
+                    (INSTALLER, Some(0), &[]),
+                    (OTHER_INSTALLER, Some(0), &[]),
+                ],
+            ),
+        )
+        .scanning(
+            INSTALLER,
+            sees(Verdict::NothingFound, &[(INSTALLER, None, &[])]),
+        )
+        .scanning(
+            OTHER_INSTALLER,
+            sees(Verdict::NothingFound, &[(OTHER_INSTALLER, None, &[])]),
+        )
+        .scanning(
+            UNINSTALLER,
+            sees(
+                Verdict::StrongIndicator,
+                &[(UNINSTALLER, None, &["Html.Big"])],
+            ),
+        )
+        .writing_an_uninstaller(PROGRAM, INSTALLER, UNINSTALLER)
+}
+
+#[test]
+fn an_uninstaller_is_proved_from_the_program_its_installer_lies_in() {
+    let scratch = Scratch::new("nsis-uninstaller");
+    scratch.export(INSTALLER);
+    let request = scratch.request(PROGRAM, &[INSTALLER, UNINSTALLER], "Html.Big");
+
+    assert_eq!(
+        proof_of(
+            &scratch,
+            &request,
+            &a_reference_that_detects_an_uninstaller_alone()
+        ),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(UNINSTALLER),
+            scanned_in: content_of(UNINSTALLER),
+            links: vec![link(Extractor::NsisUninstallers, &[INSTALLER, UNINSTALLER])],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+const DATA_OF_THE_UNINSTALLER: &[u8] = b"the installer of its own an uninstaller ends with";
+const FILE_IN_THE_UNINSTALLER: &[u8] = b"a file of the uninstaller";
+
+fn a_reference_that_reads_the_data_of_an_uninstaller_by_itself(
+    file_found_by: Extractor,
+    detected_there: &[&'static str],
+) -> ReferenceStandIn {
+    a_reference_that_detects_an_uninstaller_alone()
+        .scanning(
+            PROGRAM,
+            sees(
+                Verdict::StrongIndicator,
+                &[
+                    (PROGRAM, None, &[]),
+                    (INSTALLER, Some(0), &[]),
+                    (DATA_OF_THE_UNINSTALLER, Some(1), &[]),
+                    (FILE_IN_THE_UNINSTALLER, Some(2), detected_there),
+                ],
+            ),
+        )
+        .scanning(
+            UNINSTALLER,
+            sees(Verdict::NothingFound, &[(UNINSTALLER, None, &[])]),
+        )
+        .scanning(
+            DATA_OF_THE_UNINSTALLER,
+            sees(
+                Verdict::StrongIndicator,
+                &[
+                    (DATA_OF_THE_UNINSTALLER, None, &[]),
+                    (FILE_IN_THE_UNINSTALLER, Some(0), &["Html.Big"]),
+                ],
+            ),
+        )
+        .scanning(
+            FILE_IN_THE_UNINSTALLER,
+            sees(
+                Verdict::StrongIndicator,
+                &[(FILE_IN_THE_UNINSTALLER, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(
+            Extractor::NsisInstallers,
+            UNINSTALLER,
+            &[DATA_OF_THE_UNINSTALLER],
+        )
+        .extracting_with(
+            file_found_by,
+            DATA_OF_THE_UNINSTALLER,
+            &[FILE_IN_THE_UNINSTALLER],
+        )
+}
+
+#[test]
+fn a_file_of_an_uninstaller_is_proved_though_the_reference_reads_the_uninstallers_data_by_itself() {
+    let scratch = Scratch::new("nsis-file-in-an-uninstaller");
+    scratch.export(INSTALLER);
+    let request = scratch.request(
+        PROGRAM,
+        &[
+            INSTALLER,
+            UNINSTALLER,
+            DATA_OF_THE_UNINSTALLER,
+            FILE_IN_THE_UNINSTALLER,
+        ],
+        "Html.Big",
+    );
+
+    assert!(matches!(
+        proof_of(
+            &scratch,
+            &request,
+            &a_reference_that_reads_the_data_of_an_uninstaller_by_itself(
+                Extractor::NsisFiles,
+                &["Html.Big"]
+            )
+        ),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned { .. })
+    ));
+    assert!(matches!(
+        proof_of(
+            &scratch,
+            &request,
+            &a_reference_that_reads_the_data_of_an_uninstaller_by_itself(Extractor::NsisFiles, &[])
+        ),
+        Proof::NotConfirmed(Unconfirmed::ReachedElsewhereWithoutIt { .. })
+    ));
+}
+
+const LEFT_OUT_EVEN_IN_AN_UNINSTALLER: [Extractor; 3] = [
+    Extractor::MailContent,
+    Extractor::EncodedBlocks,
+    Extractor::ObjectsBehindAnEnd,
+];
+
+#[test]
+fn what_the_reference_leaves_out_wherever_it_lies_is_never_reached_with_an_uninstallers_data() {
+    for extractor in LEFT_OUT_EVEN_IN_AN_UNINSTALLER {
+        let scratch = Scratch::new(&format!("nsis-uninstaller-{}", extractor.name()));
+        scratch.export(INSTALLER);
+        let request = scratch.request(
+            PROGRAM,
+            &[
+                INSTALLER,
+                UNINSTALLER,
+                DATA_OF_THE_UNINSTALLER,
+                FILE_IN_THE_UNINSTALLER,
+            ],
+            "Html.Big",
+        );
+        let found_by_it_alone =
+            a_reference_that_reads_the_data_of_an_uninstaller_by_itself(extractor, &["Html.Big"]);
+        let found_by_both = a_reference_that_reads_the_data_of_an_uninstaller_by_itself(
+            Extractor::NsisFiles,
+            &["Html.Big"],
+        )
+        .extracting_with(
+            extractor,
+            DATA_OF_THE_UNINSTALLER,
+            &[FILE_IN_THE_UNINSTALLER],
+        );
+
+        for reference in [found_by_it_alone, found_by_both] {
+            assert!(
+                matches!(
+                    proof_of(&scratch, &request, &reference),
+                    Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { object, .. })
+                        if object == content_of(FILE_IN_THE_UNINSTALLER)
+                ),
+                "{extractor:?}"
+            );
+        }
+    }
+}
+
+const HELD_BY_THE_FILE_IN_THE_UNINSTALLER: &[u8] = b"what the file of the uninstaller holds";
+
+#[test]
+fn nothing_below_what_the_reference_leaves_out_is_reached_with_an_uninstallers_data() {
+    for (file_found_by, is_proved) in std::iter::once((Extractor::NsisFiles, true))
+        .chain(LEFT_OUT_EVEN_IN_AN_UNINSTALLER.map(|extractor| (extractor, false)))
+    {
+        let scratch = Scratch::new(&format!("nsis-uninstaller-below-{}", file_found_by.name()));
+        scratch.export(INSTALLER);
+        let request = scratch.request(
+            PROGRAM,
+            &[
+                INSTALLER,
+                UNINSTALLER,
+                DATA_OF_THE_UNINSTALLER,
+                FILE_IN_THE_UNINSTALLER,
+                HELD_BY_THE_FILE_IN_THE_UNINSTALLER,
+            ],
+            "Html.Big",
+        );
+        let nothing_in = |content| sees(Verdict::NothingFound, &[(content, None, &[])]);
+        let reference =
+            a_reference_that_reads_the_data_of_an_uninstaller_by_itself(file_found_by, &[])
+                .scanning(
+                    PROGRAM,
+                    sees(
+                        Verdict::StrongIndicator,
+                        &[
+                            (PROGRAM, None, &[]),
+                            (INSTALLER, Some(0), &[]),
+                            (DATA_OF_THE_UNINSTALLER, Some(1), &[]),
+                            (HELD_BY_THE_FILE_IN_THE_UNINSTALLER, Some(2), &["Html.Big"]),
+                        ],
+                    ),
+                )
+                .scanning(DATA_OF_THE_UNINSTALLER, nothing_in(DATA_OF_THE_UNINSTALLER))
+                .scanning(FILE_IN_THE_UNINSTALLER, nothing_in(FILE_IN_THE_UNINSTALLER))
+                .scanning(
+                    HELD_BY_THE_FILE_IN_THE_UNINSTALLER,
+                    sees(
+                        Verdict::StrongIndicator,
+                        &[(HELD_BY_THE_FILE_IN_THE_UNINSTALLER, None, &["Html.Big"])],
+                    ),
+                )
+                .extracting(
+                    FILE_IN_THE_UNINSTALLER,
+                    &[HELD_BY_THE_FILE_IN_THE_UNINSTALLER],
+                );
+
+        let proof = proof_of(&scratch, &request, &reference);
+        let stopped_there = matches!(
+            &proof,
+            Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { object, .. })
+                if *object == content_of(HELD_BY_THE_FILE_IN_THE_UNINSTALLER)
+        );
+        assert_eq!(
+            matches!(proof, Proof::Confirmed(_)),
+            is_proved,
+            "{file_found_by:?}"
+        );
+        assert_eq!(stopped_there, !is_proved, "{file_found_by:?}");
+    }
+}
+
+#[test]
+fn an_uninstaller_is_never_found_as_an_object_of_the_program_that_only_helps_to_write_it() {
+    let scratch = Scratch::new("nsis-uninstaller-found");
+    let exported = scratch.request(PROGRAM, &[UNINSTALLER], "Html.Big");
+    let request = ObjectRequest {
+        input: content_of(PROGRAM),
+        debar_path: ObjectPath(vec![content_of(UNINSTALLER)]),
+        container_type: None,
+        input_file: exported.input_file.clone(),
+        exported_objects: exported.exported_objects.clone(),
+    };
+
+    assert_eq!(
+        find_objects(
+            &[request],
+            &scratch.0.join("found"),
+            &a_reference_that_detects_an_uninstaller_alone()
+        )
+        .unwrap(),
+        BTreeSet::new()
+    );
+}
+
+#[test]
+fn an_uninstaller_is_not_proved_below_an_installer_that_does_not_write_it() {
+    let scratch = Scratch::new("nsis-uninstaller-of-another");
+    scratch.export(OTHER_INSTALLER);
+    let below_another: [&[&[u8]]; 2] = [&[OTHER_INSTALLER, UNINSTALLER], &[UNINSTALLER]];
+    for chain in below_another {
+        let request = scratch.request(PROGRAM, chain, "Html.Big");
+
+        assert!(matches!(
+            proof_of(
+                &scratch,
+                &request,
+                &a_reference_that_detects_an_uninstaller_alone()
+            ),
+            Proof::NotConfirmed(Unconfirmed::NotIndependentlyExtracted { .. })
+        ));
+    }
+}
+
 const FILE_THAT_GOES_ON: &[u8] = b"an archive, its end, zeros and an object behind them";
 const OBJECT_BEHIND_THE_END: &[u8] = b"an object behind the end";
 
@@ -3385,7 +3712,9 @@ fn the_rest_of_an_archive_in_a_part_only_debar_reads_is_never_the_one_member_of_
     let found_by_another = Extractor::ALL.into_iter().filter(|extractor| {
         !matches!(
             extractor,
-            Extractor::ZipMembersListedBehindBytes | Extractor::ZipMemberRecord
+            Extractor::ZipMembersListedBehindBytes
+                | Extractor::ZipMemberRecord
+                | Extractor::NsisUninstallers
         )
     });
     for part_extractor in found_by_another {

@@ -59,7 +59,7 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 32] = [
         Self::Zip,
         Self::Zip64Entries,
         Self::PdfAttachments,
@@ -89,6 +89,9 @@ impl Extractor {
         Self::SymbianContent,
         Self::PdfStreams,
         Self::InstallShieldContent,
+        Self::NsisFiles,
+        Self::NsisInstallers,
+        Self::NsisUninstallers,
     ];
 
     #[must_use]
@@ -123,6 +126,9 @@ impl Extractor {
             Self::SymbianContent => "symbian-content",
             Self::PdfStreams => "pdf-streams",
             Self::InstallShieldContent => "install-shield-content",
+            Self::NsisFiles => "nsis-files",
+            Self::NsisInstallers => "nsis-installers",
+            Self::NsisUninstallers => "nsis-uninstallers",
         }
     }
 
@@ -153,8 +159,10 @@ impl Extractor {
             | Self::SymbianContent
             | Self::InstallShieldContent
             | Self::ZipMembersListedBehindBytes
-            | Self::PdfStreams => true,
-            Self::Zip | Self::Rar | Self::ZipMemberRecord => false,
+            | Self::PdfStreams
+            | Self::NsisFiles
+            | Self::NsisUninstallers => true,
+            Self::Zip | Self::Rar | Self::ZipMemberRecord | Self::NsisInstallers => false,
         }
     }
 
@@ -189,11 +197,19 @@ impl Extractor {
             | Self::SymbianContent
             | Self::InstallShieldContent
             | Self::ZipMembersListedBehindBytes
-            | Self::PdfStreams => true,
+            | Self::PdfStreams
+            | Self::NsisFiles
+            | Self::NsisInstallers
+            | Self::NsisUninstallers => true,
         }
     }
 }
 
+const FINDS_WHAT_THE_REFERENCE_READS_NOWHERE_EVEN_IN_AN_UNINSTALLER: [Extractor; 3] = [
+    Extractor::MailContent,
+    Extractor::EncodedBlocks,
+    Extractor::ObjectsBehindAnEnd,
+];
 const UNREVIEWED_PROGRAM: &str = "{}";
 const UNREVIEWED_PROGRAM_TEXT: &str = "the observer image holds a bytecode program bound to its container that no person has reviewed, so any name could be one it reports in its container's context, and nothing is proved on an object the reference never reaches until it is reviewed";
 const LIMIT_REACHED_PREFIX: &str = "Heuristics.Limits.Exceeded.";
@@ -267,6 +283,9 @@ pub enum Extractor {
     SymbianContent,
     PdfStreams,
     InstallShieldContent,
+    NsisFiles,
+    NsisInstallers,
+    NsisUninstallers,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -568,6 +587,9 @@ pub fn find_objects(
             return Err(ProofError::ExtractionUnfinished { directory });
         }
         for extractor in Extractor::ALL {
+            if extractor == Extractor::NsisUninstallers {
+                continue;
+            }
             let mut found = members_found(&containers, container, &directory, extractor)?;
             if extractor == Extractor::MailContent
                 && not_typed_as_mail.contains(&container)
@@ -839,10 +861,17 @@ enum Export {
     Differs(Sha256),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct ProgramAndItsInstaller {
+    program: Sha256,
+    installer: Sha256,
+}
+
 struct LoneProofs {
     exports: BTreeMap<(PathBuf, Sha256), Export>,
     shown_in_input: BTreeMap<Sha256, PathBuf>,
     extracted: BTreeMap<Sha256, BTreeMap<Extractor, BTreeSet<Sha256>>>,
+    written_by_the_installer_in: BTreeMap<ProgramAndItsInstaller, BTreeSet<Sha256>>,
     opened: BTreeMap<Sha256, BTreeSet<Extractor>>,
     stopped: BTreeSet<Sha256>,
     probed: BTreeMap<Sha256, Report>,
@@ -860,6 +889,7 @@ impl LoneProofs {
             exports: BTreeMap::new(),
             shown_in_input: BTreeMap::new(),
             extracted: BTreeMap::new(),
+            written_by_the_installer_in: BTreeMap::new(),
             opened: BTreeMap::new(),
             stopped: BTreeSet::new(),
             probed: BTreeMap::new(),
@@ -966,7 +996,11 @@ impl LoneProofs {
                         self.stopped.insert(container);
                     }
                     let members = members_found(&containers, container, &directory, extractor)?;
-                    by_extractor.insert(extractor, members.keys().copied().collect());
+                    if extractor == Extractor::NsisUninstallers {
+                        self.credit_uninstallers_to_their_installers(container, &members);
+                    } else {
+                        by_extractor.insert(extractor, members.keys().copied().collect());
+                    }
                     for (member, file) in members {
                         self.shown_in_input.entry(member).or_insert(file);
                     }
@@ -976,6 +1010,59 @@ impl LoneProofs {
             }
         }
         Ok(())
+    }
+
+    fn credit_uninstallers_to_their_installers(
+        &mut self,
+        program: Sha256,
+        uninstallers: &BTreeMap<Sha256, PathBuf>,
+    ) {
+        for (uninstaller, file) in uninstallers {
+            let Some(installer) = file
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.parse().ok())
+            else {
+                continue;
+            };
+            self.written_by_the_installer_in
+                .entry(ProgramAndItsInstaller { program, installer })
+                .or_default()
+                .insert(*uninstaller);
+        }
+    }
+
+    fn extractors_finding(&self, chain: &[Sha256], position: usize) -> BTreeSet<Extractor> {
+        let at_step = |steps_out: usize| {
+            position
+                .checked_sub(steps_out)
+                .and_then(|place| chain.get(place))
+        };
+        let (Some(object), Some(container)) = (at_step(0), at_step(1)) else {
+            return BTreeSet::new();
+        };
+        let mut found: BTreeSet<Extractor> = self
+            .extracted
+            .get(container)
+            .into_iter()
+            .flatten()
+            .filter(|(_, members)| members.contains(object))
+            .map(|(extractor, _)| *extractor)
+            .collect();
+        let written_by_the_container = at_step(2)
+            .and_then(|program| {
+                self.written_by_the_installer_in
+                    .get(&ProgramAndItsInstaller {
+                        program: *program,
+                        installer: *container,
+                    })
+            })
+            .is_some_and(|uninstallers| uninstallers.contains(object));
+        if written_by_the_container {
+            found.insert(Extractor::NsisUninstallers);
+        }
+        found
     }
 
     fn take_reached_objects_from_exports(&mut self, requests: &[LoneRequest<'_>]) -> bool {
@@ -1016,15 +1103,7 @@ impl LoneProofs {
         if position <= unreached.deepest_reached {
             return true;
         }
-        position
-            .checked_sub(1)
-            .and_then(|container| chain.get(container))
-            .and_then(|container| self.extracted.get(container))
-            .is_some_and(|by_extractor| {
-                by_extractor
-                    .values()
-                    .any(|members| members.contains(object))
-            })
+        !self.extractors_finding(chain, position).is_empty()
     }
 
     fn links(&self, unreached: &LoneRequest<'_>) -> Result<Vec<ExtractedLink>, Unconfirmed> {
@@ -1051,22 +1130,21 @@ impl LoneProofs {
             .detection
             .path_to_each_object_of_the_chain();
         let mut links = Vec::new();
-        for (link, debar_path) in chain
+        for (position, (link, debar_path)) in chain
             .windows(2)
             .zip(paths.into_iter().skip(1))
+            .enumerate()
             .skip(unreached.deepest_reached)
         {
             let (Some(container), Some(object)) = (link.first(), link.get(1)) else {
                 break;
             };
-            let by_extractor = self
-                .extracted
-                .get(container)
-                .ok_or(Unconfirmed::ObjectNotExported { object: *container })?;
-            let extractors: BTreeSet<Extractor> = by_extractor
-                .iter()
-                .filter(|(_, members)| members.contains(object))
-                .map(|(extractor, _)| *extractor)
+            if !self.extracted.contains_key(container) {
+                return Err(Unconfirmed::ObjectNotExported { object: *container });
+            }
+            let extractors: BTreeSet<Extractor> = self
+                .extractors_finding(&chain, position.saturating_add(1))
+                .into_iter()
                 .filter(|extractor| extractor.counts_directly_below(links.last()))
                 .collect();
             if extractors.is_empty() {
@@ -1139,17 +1217,25 @@ impl LoneProofs {
     ) -> Result<(), Unconfirmed> {
         let detected = unreached.request.detection.object();
         let mut below_content_the_reference_never_reads = false;
+        let mut may_be_read_with_an_uninstallers_data = false;
         let mut must_be_unreached = Vec::new();
         for link in links {
             below_content_the_reference_never_reads |= link
                 .extractors
                 .iter()
                 .any(|extractor| extractor.finds_content_the_reference_never_reads());
+            may_be_read_with_an_uninstallers_data &=
+                !FINDS_WHAT_THE_REFERENCE_READS_NOWHERE_EVEN_IN_AN_UNINSTALLER
+                    .iter()
+                    .any(|extractor| link.extractors.contains(extractor));
             if let Some(object) = link.debar_path.0.last()
                 && (*object != detected || below_content_the_reference_never_reads)
+                && !may_be_read_with_an_uninstallers_data
             {
                 must_be_unreached.push(*object);
             }
+            may_be_read_with_an_uninstallers_data |=
+                link.extractors.contains(&Extractor::NsisUninstallers);
         }
         if below_content_the_reference_never_reads {
             must_be_unreached.extend(
