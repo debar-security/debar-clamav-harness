@@ -3424,9 +3424,13 @@ fn an_archive_whose_member_the_reference_leaves_out() -> Seen {
 
 #[test]
 fn what_a_program_extracts_from_an_archive_is_proved_by_its_packed_bytes_and_what_they_hold() {
-    for (packed, content) in [
-        (PACKED_BYTES, WHAT_THEY_UNPACK_TO),
-        (STORED_BYTES, STORED_BYTES),
+    let unpacked = link(
+        Extractor::ZipPackedData,
+        &[PACKED_BYTES, WHAT_THEY_UNPACK_TO],
+    );
+    for (packed, content, below_the_packed_data) in [
+        (PACKED_BYTES, WHAT_THEY_UNPACK_TO, Some(unpacked)),
+        (STORED_BYTES, STORED_BYTES, None),
     ] {
         let scratch = Scratch::new(&format!("a-program-extracts-{}", packed.len()));
         let request = scratch.request(ARCHIVE_READ_IN_ANOTHER_WAY, &[packed, content], "Html.Big");
@@ -3439,10 +3443,9 @@ fn what_a_program_extracts_from_an_archive_is_proved_by_its_packed_bytes_and_wha
             Proof::Confirmed(Confirmation::ExtractedAndScanned {
                 object: content_of(content),
                 scanned_in: content_of(content),
-                links: vec![
-                    link(Extractor::ZipDataProgramsExtract, &[packed]),
-                    link(Extractor::ZipPackedData, &[packed, content]),
-                ],
+                links: std::iter::once(link(Extractor::ZipDataProgramsExtract, &[packed]))
+                    .chain(below_the_packed_data)
+                    .collect(),
                 reached_elsewhere_without_it: vec![],
             })
         );

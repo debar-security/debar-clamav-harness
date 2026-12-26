@@ -713,6 +713,7 @@ impl Admission {
                 | AdmittedCause::XmlOrXarPart
                 | AdmittedCause::TnefContent
                 | AdmittedCause::ZipMemberListedBehindBytes
+                | AdmittedCause::ZipDataAProgramExtracts
                 | AdmittedCause::EggPart
                 | AdmittedCause::AlzPart
                 | AdmittedCause::CompressedStreams
