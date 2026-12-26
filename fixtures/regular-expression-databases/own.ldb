@@ -1,0 +1,20 @@
+Harness.Expression.quoted-text-then-a-quantifier;Engine:51-255,Target:0;0&1;45585052455353494f4e;0/q\Qa.\E+z/
+Harness.Expression.quoted-empty-text-before-a-quantifier;Engine:51-255,Target:0;0&1;45585052455353494f4e;0/q\Qa\E\Q\E{2}z/
+Harness.Expression.spaces-and-a-comment-before-a-quantifier;Engine:51-255,Target:0;0&1;45585052455353494f4e;0/q a (?# seen ) + z/x
+Harness.Expression.count-without-a-minimum;Engine:51-255,Target:0;0&1;45585052455353494f4e;0/qa{,2}z/
+Harness.Expression.count-with-spaces;Engine:51-255,Target:0;0&1;45585052455353494f4e;0/qa{ 1, 2 }z/
+Harness.Expression.braces-that-hold-no-count;Engine:51-255,Target:0;0&1;45585052455353494f4e;0/qa{,}z/
+Harness.Expression.quoted-hyphen-in-a-class;Engine:51-255,Target:0;0&1;45585052455353494f4e;0/q[\Qa-c\E]z/
+Harness.Expression.negated-lower-case-letters-without-case;Engine:51-255,Target:0;0&1;45585052455353494f4e;0/q[[:^lower:]]z/i
+Harness.Expression.hyphen-after-a-set;Engine:51-255,Target:0;0&1;45585052455353494f4e;0/q[\w-]z/
+Harness.Expression.extended-class;Engine:51-255,Target:0;0&1;45585052455353494f4e;0/q(?[ [a-f] - [c] + \d ])z/
+Harness.Expression.reference-in-its-own-group;Engine:51-255,Target:0;0&1;45585052455353494f4e;0/q(a|b\1)+z/
+Harness.Expression.shared-group-numbers;Engine:51-255,Target:0;0&1;45585052455353494f4e;0/q(?|(a)|(b))\1z/
+Harness.Expression.spaces-in-an-extended-class;Engine:51-255,Target:0;0&1;45585052455353494f4e;0/q(?xx:[a c])z/
+Harness.Expression.line-start-at-the-end;Engine:51-255,Target:0;0&1;45585052455353494f4e;0/q\n^/m
+Harness.Expression.lookbehind-with-a-group;Engine:51-255,Target:0;0&1;45585052455353494f4e;0/q(?<=(a|xb)q)z/
+Harness.Expression.word-edges;Engine:51-255,Target:0;0&1;45585052455353494f4e;0/[[:<:]]qz[[:>:]]/
+Harness.Expression.what-a-lookbehind-captured;Engine:51-255,Target:0;0&1;45585052455353494f4e;0/(?<=(a|ba)b)c\1z/
+Harness.Expression.lookbehind-with-a-reference;Engine:51-255,Target:0;0&1;45585052455353494f4e;0/q(a|ab)(?<=\1)z/
+Harness.Expression.group-after-shared-numbers;Engine:51-255,Target:0;0&1;45585052455353494f4e;0/q(?|(a)|(b)(c))(d)\3z/
+Harness.Expression.spaces-in-an-escape;Engine:51-255,Target:0;0&1;45585052455353494f4e;0/q\x{ 7a }/
