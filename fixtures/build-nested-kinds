@@ -1,0 +1,57 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import bz2
+import io
+import sys
+import tarfile
+import zipfile
+
+destination = sys.argv[1]
+MARK = "innertext"
+PAGE = f"<html><body>some {MARK} here</body></html>"
+HEADER = "From: a@sender.test\r\nTo: b@reader.test\r\nSubject: news\r\nMIME-Version: 1.0\r\n"
+
+HELD = {
+    "binary": bytes(range(256)) + MARK.encode() + bytes(40),
+    "text": f"some words before {MARK} and after\n".encode(),
+    "page": PAGE.encode(),
+    "page-with-a-script": f'<html><script>var a = "{MARK}";</script></html>'.encode(),
+    "message": f"{HEADER}Content-Type: text/html\r\n\r\n{PAGE}".encode(),
+}
+
+
+def in_a_zip(name, content):
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_BZIP2) as opened:
+        entry = zipfile.ZipInfo(name)
+        entry.compress_type = zipfile.ZIP_BZIP2
+        opened.writestr(entry, content)
+    return archive.getvalue()
+
+
+def in_a_tar(name, content):
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w", format=tarfile.USTAR_FORMAT) as opened:
+        entry = tarfile.TarInfo(name)
+        entry.size = len(content)
+        opened.addfile(entry, io.BytesIO(content))
+    return archive.getvalue()
+
+
+for name, content in HELD.items():
+    in_both = in_a_zip("archive", in_a_tar(name, content))
+    for within, whole in {
+        "alone": content,
+        "in-a-zip": in_a_zip(name, content),
+        "in-a-tar": in_a_tar(name, content),
+        "in-a-tar-in-a-zip": in_both,
+        "in-a-tar-in-a-zip-in-bzip2": bz2.compress(in_both),
+    }.items():
+        with open(f"{destination}/nested-kinds-{name}-{within}", "wb") as file:
+            file.write(whole)
+PYTHON

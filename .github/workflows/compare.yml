@@ -118,7 +118,8 @@ on:
           Excel 2003 XML, HWPML and XDP documents and XAR archives with content the reference
           leaves out, and those it reads whole, to scan with the databases
           fixtures/xml-and-xar-databases), odd-pages (web pages in unusual spellings, to scan with
-          the databases fixtures/odd-pages-databases), several-programs (archives of executables
+          the databases fixtures/odd-pages-databases), nested-kinds (files within files, to scan with
+          the databases fixtures/nested-kinds-databases), several-programs (archives of executables
           that keep a bytecode program busy for long, before one another program names) and
           switches (a file for each thing a line of a .cfg database turns off or changes, to scan
           with the databases fixtures/switches-off-databases or

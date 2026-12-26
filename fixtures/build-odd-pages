@@ -70,6 +70,8 @@ SPELLED = {
     "data-with-an-escape-of-no-digit": b'<a href="data:,Nodigit%zz">x',
     "data-with-line-ends-after-its-comma": b'<a x="data:,\r\n\r\nBreaks" y=data:,\rc>',
     "data-with-a-media-type-and-line-ends": b'<a x="data:text/plain,\n\nTyped Data">',
+    "zero-bytes-in-text": b"Zero\0Bytes \0\0In<b>\0Text</b>\0",
+    "zero-bytes-in-a-script": b"<script>var\0 a=\"Zero\0Script\";\0\0</script>\0c",
     "script-end-before-whitespace": b"<script>'</script>  \t\r\n x",
     "script-end-before-whitespace-to-the-end": b"<script>'</script> \n",
     "script-end-with-spaces-inside": b"<script>'</script  >x",
