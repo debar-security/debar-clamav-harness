@@ -24,6 +24,7 @@
 {"name": "databases that switch how a scan matches", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "switches", "databases": "fixtures/switches-changed-databases", "additions": ""}
 {"name": "the mail messages the reference does not type as mail", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "mail-not-typed", "expectations": "debar-refused-mail-look-alikes.jsonl"}
 {"name": "the content of mail messages the reference leaves out", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "mail-content", "expectations": "debar-expected-mail-content.jsonl debar-refused-mail-content.jsonl"}
+{"name": "basic, .sdb and archive entry signatures", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "basic-and-archive-entry-signatures", "databases": "fixtures/basic-and-archive-entry-databases"}
 {"name": "the links in mail", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "mail-links", "databases": "fixtures/mail-links-databases"}
 {"name": "the CPIO fixtures", "known-differences": "debar-known-differences-cpio.jsonl", "fixture-sets": "cpio"}
 {"name": "the CPIO fixtures, without every match", "known-differences": "debar-known-differences-cpio.jsonl", "fixture-sets": "cpio", "matching": "first"}

@@ -1,0 +1,6 @@
+# basic signatures
+Own.Basic=42415349432d4d41524b4552
+Own:Basic with 1 gap=4241534943{1-3}4152??(45|46)52
+Own.Basic.Trailer (Clam)=4d41524b4552
+Own.Basic.Dropped==42415349432d4d41524b4552
+Own.Basic.Absent=616273656e742066726f6d2065766572792066696c65

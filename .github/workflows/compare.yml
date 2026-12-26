@@ -100,7 +100,9 @@ on:
           packed-executables (32-bit Windows executables packed by UPX, and the reference's own
           samples of each packer it unpacks, decoded from its pinned source), own-types (archives
           before, beside and after the marks of an operator's own file types, to scan with the
-          databases fixtures/own-types-databases), mail-links (messages with links for each
+          databases fixtures/own-types-databases), basic-and-archive-entry-signatures (files,
+          a page and archives for each condition of a .db, .sdb, .zmd or .rmd line, to scan with
+          the databases fixtures/basic-and-archive-entry-databases), mail-links (messages with links for each
           kind of line in the lists of monitored and allowed addresses, and others no line
             reports, to scan with the databases fixtures/mail-links-databases), disk-images (ISO 9660 and
             UDF disk images with files the reference leaves out, and those it reads whole), pdf-streams (PDFs with an
