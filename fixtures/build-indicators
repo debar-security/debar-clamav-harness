@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import sys
+import zipfile
+
+destination = sys.argv[1]
+
+
+def words(named_by):
+    return f"words of the file named by its {named_by}\n".encode()
+
+
+for named_by in ["MD5", "SHA-1", "SHA-256", "type alone", "negated MD5", "file name",
+                 "MD5 behind a comment", "MD5 cut short", "MD5 in UTF-16", "trusted MD5"]:
+    with open(f"{destination}/indicator-{named_by.replace(' ', '-').lower()}.txt", "wb") as file:
+        file.write(words(named_by))
+with zipfile.ZipFile(f"{destination}/indicator-in-a-zip.zip", "w") as archive:
+    archive.writestr(zipfile.ZipInfo("a.txt"), words("SHA-256"))
+PYTHON

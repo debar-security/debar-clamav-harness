@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ioc xmlns:xsd="http://www.w3.org/2001/XMLSchema" id="own" last-modified="2026-12-25T00:00:00" xmlns="http://schemas.mandiant.com/2010/ioc">
+  <short_description>Hashes of an operator's own</short_description>
+  <definition>
+    <Indicator operator="OR" id="a">
+      <IndicatorItem id="87920109" condition="is">
+        <Context document="FileItem" search="FileItem/Md5sum" type="mir" />
+        <Content type="md5">ad195fb420708099415728ee97ff841c</Content>
+      </IndicatorItem>
+    </Indicator>
+  </definition>
+</ioc>
