@@ -16,7 +16,9 @@ def words(named_by):
 
 
 for named_by in ["MD5", "SHA-1", "SHA-256", "type alone", "negated MD5", "file name",
-                 "MD5 behind a comment", "MD5 cut short", "MD5 in UTF-16", "trusted MD5"]:
+                 "MD5 behind a comment", "MD5 cut short", "MD5 in UTF-16", "trusted MD5",
+                 "MD5 in IBM437", "MD5 in Johab", "MD5 by a default", "SHA-256 behind an entity",
+                 "MD5 in a declared namespace"]:
     with open(f"{destination}/indicator-{named_by.replace(' ', '-').lower()}.txt", "wb") as file:
         file.write(words(named_by))
 with zipfile.ZipFile(f"{destination}/indicator-in-a-zip.zip", "w") as archive:

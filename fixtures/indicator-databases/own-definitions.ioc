@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE ioc [
+  <!ENTITY % kinds "<!ATTLIST Content type CDATA 'md5'>">
+  %kinds;
+  <!ENTITY named "sha256">
+  <!ATTLIST Indicator xmlns:own CDATA "urn:own">
+]>
+<ioc id="own">
+  <definition>
+    <Indicator operator="OR" id="a">
+      <IndicatorItem condition="is">
+        <Content>b246b46ff16d40a38a4178fcef62ff93</Content>
+      </IndicatorItem>
+      <IndicatorItem condition="is">
+        <Content type="&named;">545ad0319b076006d90e1346df36809a495358c1a291c0723079e1b53b2464f2</Content>
+      </IndicatorItem>
+      <IndicatorItem condition="is">
+        <own:Content type="md5">06a738d9239885b25d554742e4c5eb52</own:Content>
+      </IndicatorItem>
+    </Indicator>
+  </definition>
+</ioc>
