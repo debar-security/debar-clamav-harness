@@ -102,7 +102,10 @@ on:
           before, beside and after the marks of an operator's own file types, to scan with the
           databases fixtures/own-types-databases), basic-and-archive-entry-signatures (files,
           a page and archives for each condition of a .db, .sdb, .zmd or .rmd line, to scan with
-          the databases fixtures/basic-and-archive-entry-databases), mail-links (messages with links for each
+          the databases fixtures/basic-and-archive-entry-databases), body-parts (files for body signatures whose parts
+          stand at a bounded distance, to scan with the databases fixtures/body-parts-databases),
+          forgotten-first-parts (such files where the reference forgets the first part, to scan with
+          the databases fixtures/forgotten-first-parts-databases), mail-links (messages with links for each
           kind of line in the lists of monitored and allowed addresses, and others no line
             reports, to scan with the databases fixtures/mail-links-databases), disk-images (ISO 9660 and
             UDF disk images with files the reference leaves out, and those it reads whole), pdf-streams (PDFs with an

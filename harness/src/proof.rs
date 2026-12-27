@@ -9,6 +9,7 @@ use harness_report::{Object, ObjectId, Report, ReportError, Sha256, Verdict};
 use sha2::{Digest as _, Sha256 as Sha256Hasher};
 
 use crate::difference::{Difference, DifferenceKind, ObjectPath, short_hash};
+use crate::forgotten_first_part::{ForgottenFirstPart, TwoLiteralParts};
 use crate::inputs::{Inputs, InputsError};
 use crate::message_body::{is_text_as_written, states_a_boundary_that_delimits_nothing};
 use crate::observer::ObserverError;
@@ -50,6 +51,8 @@ pub trait ProofReference {
     ) -> Result<Vec<PathBuf>, ObserverError>;
 
     fn context_bound_signatures(&self) -> Result<BTreeSet<String>, ObserverError>;
+
+    fn signatures_if_all_are_extended(&self) -> Result<Option<Vec<String>>, ObserverError>;
 
     fn extract_independently(
         &self,
@@ -233,6 +236,13 @@ pub enum Confirmation {
         scanned_in: Sha256,
         links: Vec<ExtractedLink>,
         reached_elsewhere_without_it: Vec<ReachedElsewhere>,
+    },
+    InEveryCopyWithSevenLaterFirstPartsLeft {
+        object: Sha256,
+        copies: Vec<Sha256>,
+        first_part_ends_at: usize,
+        second_part_starts_at: usize,
+        later_occurrences: usize,
     },
 }
 
@@ -685,11 +695,118 @@ pub fn prove(
             }),
         }
     }
+    let forgotten = forgotten_first_parts(requests, &proofs, reference)?;
+    proofs.extend(prove_forgotten_first_parts(
+        &work,
+        &forgotten,
+        &whole_inputs,
+        reference,
+    )?);
     let lone = LoneProofs::gather(&work, &unreached, reference)?;
     for unreached in &unreached {
         proofs.insert(unreached.request.detection.clone(), lone.proof(unreached));
     }
     Ok(proofs.into_iter().collect())
+}
+
+fn forgotten_first_parts<'request>(
+    requests: &'request [ProofRequest],
+    proofs: &BTreeMap<AddedDetection, Proof>,
+    reference: &impl ProofReference,
+) -> Result<Vec<(&'request AddedDetection, ForgottenFirstPart)>, ProofError> {
+    let missed_on_the_input_itself: Vec<&ProofRequest> = requests
+        .iter()
+        .filter(|request| {
+            request.provable_in == ProvableIn::WholeInputOrAlone
+                && request.detection.debar_path.0.is_empty()
+                && matches!(
+                    proofs.get(&request.detection),
+                    Some(Proof::NotConfirmed(
+                        Unconfirmed::NotReportedInWholeInput { .. }
+                    ))
+                )
+        })
+        .collect();
+    if missed_on_the_input_itself.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(signatures) = reference
+        .signatures_if_all_are_extended()
+        .map_err(ProofError::Observer)?
+    else {
+        return Ok(Vec::new());
+    };
+    let mut forgotten = Vec::new();
+    for request in missed_on_the_input_itself {
+        let Some(parts) =
+            TwoLiteralParts::of_the_one_signature_named(&request.detection.signature, &signatures)
+        else {
+            continue;
+        };
+        let content = fs::read(&request.input_file).map_err(|error| ProofError::Gathering {
+            path: request.input_file.clone(),
+            error,
+        })?;
+        if let Some(first_part) = parts.forgotten_in(&content) {
+            forgotten.push((&request.detection, first_part));
+        }
+    }
+    Ok(forgotten)
+}
+
+fn prove_forgotten_first_parts(
+    work: &ProofWork,
+    forgotten: &[(&AddedDetection, ForgottenFirstPart)],
+    whole_inputs: &BTreeMap<Sha256, Report>,
+    reference: &impl ProofReference,
+) -> Result<BTreeMap<AddedDetection, Proof>, ProofError> {
+    let mut copies = BTreeMap::new();
+    for (_, first_part) in forgotten {
+        for (content, copy) in first_part
+            .copies()
+            .into_iter()
+            .zip(&first_part.copies_with_seven_left)
+        {
+            copies.insert(content, work.write_copy(content, copy)?);
+        }
+    }
+    let borrowed: BTreeMap<Sha256, &Path> = copies
+        .iter()
+        .map(|(content, file)| (*content, file.as_path()))
+        .collect();
+    let scans = work.scan(
+        "seven-later-first-parts-left",
+        &borrowed,
+        |objects, reports| reference.scan_with_limits_raised(objects, reports),
+    )?;
+    let made_in = |detection: &AddedDetection, copy: &Sha256| {
+        scans.get(copy).is_some_and(|scan| {
+            let read_as_the_input = whole_inputs
+                .get(&detection.input)
+                .is_some_and(|input| input.top_level().file_type == scan.top_level().file_type);
+            read_as_the_input
+                && scan.verdict() != Verdict::Trusted
+                && limits_reached(scan).is_none()
+                && scan.top_level().detections.contains(&detection.signature)
+        })
+    };
+    Ok(forgotten
+        .iter()
+        .map(|(detection, first_part)| (*detection, first_part, first_part.copies()))
+        .filter(|(detection, _, copies)| copies.iter().all(|copy| made_in(detection, copy)))
+        .map(|(detection, first_part, copies)| {
+            (
+                detection.clone(),
+                Proof::Confirmed(Confirmation::InEveryCopyWithSevenLaterFirstPartsLeft {
+                    object: detection.object(),
+                    copies,
+                    first_part_ends_at: first_part.first_part_ends_at,
+                    second_part_starts_at: first_part.second_part_starts_at,
+                    later_occurrences: first_part.later_occurrences,
+                }),
+            )
+        })
+        .collect())
 }
 
 enum WholeInputRun {
@@ -1545,6 +1662,18 @@ impl ProofWork {
         Ok(gathered)
     }
 
+    fn write_copy(&self, copy: Sha256, content: &[u8]) -> Result<PathBuf, ProofError> {
+        let directory = self.root.join("copies");
+        let file = directory.join(copy.to_string());
+        fs::create_dir_all(&directory)
+            .and_then(|()| fs::write(&file, content))
+            .map_err(|error| ProofError::Gathering {
+                path: file.clone(),
+                error,
+            })?;
+        Ok(file)
+    }
+
     fn scan(
         &self,
         name: &str,
@@ -1756,6 +1885,19 @@ impl fmt::Display for Confirmation {
                 }
                 Ok(())
             }
+            Self::InEveryCopyWithSevenLaterFirstPartsLeft {
+                object,
+                copies,
+                first_part_ends_at,
+                second_part_starts_at,
+                later_occurrences,
+            } => write!(
+                formatter,
+                "the signature's two parts lie in the object {} at a distance it allows, the first ending at byte {first_part_ends_at} and the second starting at byte {second_part_starts_at}, and the reference, which misses them behind {later_occurrences} later occurrences of the first part too close to the second, makes the same detection in each of {} copies that leave seven of those in a row and blank the rest ({})",
+                short_hash(object),
+                copies.len(),
+                copies.iter().map(short_hash).collect::<Vec<_>>().join(", ")
+            ),
         }
     }
 }

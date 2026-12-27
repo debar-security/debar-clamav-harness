@@ -202,6 +202,18 @@ impl Expectations {
                     .or_default()
                     .push(detections);
             }
+            if let DifferenceKind::DetectionOnlyInDebar {
+                debar_path,
+                signature,
+                ..
+            } = &difference.kind
+                && debar_path.0.is_empty()
+            {
+                reported
+                    .entry((difference.input, debar_path))
+                    .or_default()
+                    .push(std::slice::from_ref(signature));
+            }
         }
         let mut unmet: Vec<Unmet> = self
             .inputs_named()
@@ -303,6 +315,9 @@ struct Along<'p>(&'p ObjectPath);
 
 impl fmt::Display for Along<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.0.is_empty() {
+            return self.0.fmt(formatter);
+        }
         for (place, object) in self.0.0.iter().enumerate() {
             let before = if place == 0 { "" } else { " > " };
             write!(formatter, "{before}{object}")?;

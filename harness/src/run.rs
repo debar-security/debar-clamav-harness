@@ -437,6 +437,12 @@ impl ProofReference for ReferenceWithLimitsRaised<'_> {
         self.observer.context_bound_signatures(self.databases)
     }
 
+    fn signatures_if_all_are_extended(&self) -> Result<Option<Vec<String>>, ObserverError> {
+        self.databases
+            .signatures_if_all_are_extended()
+            .map_err(ObserverError::Unreadable)
+    }
+
     fn extract_independently(
         &self,
         objects: &Inputs,
