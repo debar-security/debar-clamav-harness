@@ -17,3 +17,7 @@ Own.Cdb.NotADecodedSize:CL_TYPE_MAIL:*:*:53:*:*:*:*:*
 Own.Cdb.NameAsWritten:*:*:invoice \(1\):*:*:*:*:*:*
 Own.Cdb.Encrypted:CL_TYPE_MAIL:*:*:*:*:1:*:*:*
 Own.Cdb.Later:CL_TYPE_MAIL:*:*:*:*:*:1:*:*
+Own.Cdb.CutInCyrillic:CL_TYPE_MAIL:*:^_P_P_P3P_P2P_Q$:39:*:*:*:*:*
+Own.Cdb.CutAtADash:CL_TYPE_MAIL:*:^Rechnung_b$:15:*:*:*:*:*
+Own.Cdb.CutAtAnApostrophe:CL_TYPE_MAIL:*:^_Bobb$:32:*:*:*:*:*
+Own.Cdb.NotCut:*:*:2024|photo|^P_P:*:*:*:*:*:*

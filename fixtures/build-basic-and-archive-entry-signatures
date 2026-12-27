@@ -98,6 +98,13 @@ write("of-attachments.eml",
       + attachment(b'application/zip; name="=?utf-8?B?cGFja2VkLnppcA==?="', zip_of([(b"first.txt", FIRST, 0, first, first)]))
       + attachment(b"application/octet-stream\nContent-Disposition: attachment", DIGEST)
       + attachment(b"message/rfc822", FORWARDED) + b"--b--\n")
+write("of-names-cut-in-a-letter.eml",
+      b"From: a@sender.test\nSubject: news\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=b\n\n"
+      + attachment(b'application/octet-stream\nContent-Disposition: attachment; filename="=?UTF-8?B?'
+                   + base64.b64encode("\u0414\u043e\u0433\u043e\u0432\u043e\u0440.txt".encode()) + b'?="', FIRST)
+      + attachment('application/octet-stream; name="Rechnung \u2013 2024.txt"'.encode(), SECOND)
+      + attachment("application/octet-stream\nContent-Disposition: attachment; "
+                   'filename="Bob\u2019s photo.txt"'.encode(), DIGEST) + b"--b--\n")
 write("of-an-attachment-alone.eml",
       b"From: a@sender.test\nSubject: news\nMIME-Version: 1.0\nContent-Type: application/octet-stream; "
       b"name=alone.txt\nContent-Transfer-Encoding: base64\n\n" + base64.encodebytes(FIRST))
