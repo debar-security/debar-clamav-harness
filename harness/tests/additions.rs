@@ -2836,6 +2836,10 @@ fn an_object_only_debar_reached_in_a_compressed_file_fails_every_job_but_the_one
 }
 
 const PDF_TYPE: &str = "CL_TYPE_PDF";
+const PDF_STREAM_ADDITIONS: [&str; 2] = [
+    include_str!("../../debar-additions-pdf-streams.jsonl"),
+    include_str!("../../debar-additions-pdf-objects-past-the-count.jsonl"),
+];
 
 fn a_pdf_stream_holding_an_archive_and_its_member() -> Vec<Difference> {
     vec![
@@ -2852,14 +2856,16 @@ fn the_committed_additions_admit_a_stream_of_a_pdf_and_what_lies_in_it() {
         .map(|at| a_pdf_stream_holding_an_archive_and_its_member()[at].clone())
         .to_vec();
 
-    assert_eq!(
-        judged(
-            &[include_str!("../../debar-additions-pdf-streams.jsonl")],
-            &[(&[7], Extractor::PdfStreams), (&[7, 8], Extractor::Zip)],
-            member_only,
-        ),
-        []
-    );
+    for additions in PDF_STREAM_ADDITIONS {
+        assert_eq!(
+            judged(
+                &[additions],
+                &[(&[7], Extractor::PdfStreams), (&[7, 8], Extractor::Zip)],
+                member_only.clone(),
+            ),
+            []
+        );
+    }
 }
 
 #[test]
@@ -2868,24 +2874,26 @@ fn a_detection_in_a_stream_of_a_pdf_fails_while_only_another_extractor_found_the
         .map(|at| a_pdf_stream_holding_an_archive_and_its_member()[at].clone())
         .to_vec();
 
-    assert_eq!(
-        judged(
-            &[include_str!("../../debar-additions-pdf-streams.jsonl")],
-            &[(&[7], Extractor::Zip), (&[7, 8], Extractor::Zip)],
-            member_only,
-        ),
-        [failing(
-            detected_at(&[7, 8]),
-            AdditionFailure::AdmittedCauseNotVerified {
-                debar_path: ObjectPath(vec![sha(7)]),
-                extractors: BTreeSet::from([Extractor::Zip]),
-            }
-        )]
-    );
+    for additions in PDF_STREAM_ADDITIONS {
+        assert_eq!(
+            judged(
+                &[additions],
+                &[(&[7], Extractor::Zip), (&[7, 8], Extractor::Zip)],
+                member_only.clone(),
+            ),
+            [failing(
+                detected_at(&[7, 8]),
+                AdditionFailure::AdmittedCauseNotVerified {
+                    debar_path: ObjectPath(vec![sha(7)]),
+                    extractors: BTreeSet::from([Extractor::Zip]),
+                }
+            )]
+        );
+    }
 }
 
 #[test]
-fn an_object_only_debar_reached_in_a_pdf_fails_every_job_but_the_one_over_its_streams() {
+fn an_object_only_debar_reached_in_a_pdf_fails_every_job_but_those_that_ask_for_its_streams() {
     let invented = only_in_debar_at(&[7], "CL_TYPE_BINARY_DATA", PDF_TYPE);
 
     assert_eq!(
