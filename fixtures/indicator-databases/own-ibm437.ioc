@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="IBM437"?>
+<ioc id="own">
+  <short_description>Prfsummen der eigenen Dateien</short_description>
+  <definition>
+    <Indicator operator="OR" id="a">
+      <IndicatorItem condition="is">
+        <Content type="md5">17b2df4b70e1cbe672f4af213bb2ca6e</Content>
+      </IndicatorItem>
+    </Indicator>
+  </definition>
+</ioc>

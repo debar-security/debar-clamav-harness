@@ -236,6 +236,7 @@ impl Bound {
             | Limit::DecodedFolderSize
             | Limit::SectionHashBytesPerObjectByte
             | Limit::LargestHashedSection
+            | Limit::ExecutableImports
             | Limit::RtfObjectDataDepth
             | Limit::RegularExpressionObjectSize
             | Limit::RegularExpressionSteps
