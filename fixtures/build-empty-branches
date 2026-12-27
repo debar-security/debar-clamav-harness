@@ -1,0 +1,63 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import sys
+
+destination = sys.argv[1]
+BINARY = bytes([3, 0, 5])
+
+
+def wide(text):
+    return b"".join(bytes([byte, 0]) for byte in text)
+
+
+BETWEEN = {
+    "last": (b"ABC", (b"", b"ab", b"a"), b"DEFG"),
+    "first": (b"HIP", (b"", b"ab", b"c", b"d"), b"QRST"),
+    "middle": (b"UVW", (b"", b"ab", b"c", b"abc"), b"XYZ["),
+    "nested": (b"012", (b"", b"abc", b"ac", b"ab"), b"3456"),
+    "in-a-row": (b"789", (b"", b"a", b"b", b"c", b"ac", b"abc", b"ba"), b":;<="),
+    "at-the-end": (b">?@A", (b"", b"ab"), b"~~"),
+    "before-a-gap": (b"\\]^", (b".", b"..", b"ab.", b"ab..", b"...", b""), b"_`ab"),
+    "behind-a-gap": (b"{|}....:::", (b"", b"ab", b"a"), b";;;"),
+    "beside-a-boundary": (b"<<<", (b" ", b"ab ", b"ab~", b"~"), b"~"),
+    "beside-a-lone-byte": (b"===", (b".", b"ab.", b"ab..", b"..."), b"~"),
+    "half-bytes": (b">>>", (b"", b"a", b"o", b"p"), b"???"),
+    "before-the-run": (b"JJ", (b"", b"ab"), b"KLMN"),
+    "behind-a-last-pair": (b"OOaPP.", (b"", b"b"), b"?"),
+    "before-a-last-pair": (b"OO", (b"", b"a"), b"PP.b?"),
+    "behind-zeros": (b"jka\0\0l", (b"", b"b"), b"m"),
+    "before-zeros": (b"jk", (b"", b"a"), b"\0\0lbm"),
+    "in-either-case": (b"qRs", (b"", b"aB", b"a"), b"TuvW"),
+    "in-either-case-behind-zeros": (b"xya\0\0\0z", (b"", b"B"), b"{"),
+    "in-either-case-before-zeros": (b"xy", (b"", b"A"), b"\0\0\0zb{"),
+    "wide": (wide(b"efg"), (b"", wide(b"ab"), b"ab"), wide(b"hijk")),
+    "whole-word": (b".lmn", (b"", b"ab"), b"op."),
+    "once": (b"..///", (b"", b"/"), b"0123.."),
+    "twice": (b"..///0123..///", (b"", b"/"), b"0123.."),
+    "once-before-the-run": (b"xx..", (b"", b".", b".."), b"0123"),
+    "twice-before-the-run": (b"xx...0123xx..", (b"", b"."), b"0123"),
+    "absent-before-the-run": (b"######xx--", (b"", b".", b"x"), b",,,,"),
+    "absent-behind-the-run": (b"######xx---", (b"", b".", b"x"), b"++++"),
+}
+
+files = {
+    f"{name}-{number}": BINARY + b"~~~~" + before + middle + after + b"~" * 12
+    for name, (before, middles, after) in BETWEEN.items()
+    for number, middle in enumerate(middles)
+}
+for number, middle in enumerate((b"", b"ab")):
+    files[f"at-a-place-{number}"] = BINARY + b'!"#' + middle + b"$%&'" + b"~" * 12
+    files[f"past-its-place-{number}"] = BINARY + b'~!"#' + middle + b"$%&'" + b"~" * 12
+    tail = b"()*" + middle + b"+,-."
+    files[f"from-the-end-{number}"] = BINARY + b"~~~~" + tail + b"~" * (16 - len(tail))
+    files[f"past-its-place-from-the-end-{number}"] = BINARY + b"~~~~" + tail + b"~" * (17 - len(tail))
+
+for name, content in files.items():
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+PYTHON

@@ -107,7 +107,9 @@ on:
           the databases fixtures/macros-and-inner-boundaries-databases), body-parts (files for body signatures whose parts
           stand at a bounded distance, to scan with the databases fixtures/body-parts-databases),
           forgotten-first-parts (such files where the reference forgets the first part, to scan with
-          the databases fixtures/forgotten-first-parts-databases), types-never-scanned (files the
+          the databases fixtures/forgotten-first-parts-databases), empty-branches (binary data for body
+          signatures with alternatives of which one holds no bytes, to scan with the databases
+          fixtures/empty-branches-databases), types-never-scanned (files the
           databases type so that the reference matches nothing of them), basic-and-archive-entry-signatures (files,
           a page and archives for each condition of a .db, .sdb, .zmd or .rmd line, to scan with
           the databases fixtures/basic-and-archive-entry-databases), regular-expressions (for each form of a regular
