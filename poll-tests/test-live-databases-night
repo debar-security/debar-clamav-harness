@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+REPOSITORY = HERE.parent
+NIGHT = REPOSITORY / "live-databases-night"
+WORKFLOW = REPOSITORY / ".github/workflows/live-databases.yml"
+ACCOUNTS = HERE / "accounts"
+ISSUE_TITLE = "Debar fails on the databases the publisher ships now"
+
+STAYS, REPORTED, CLOSED = "the issue stays as it is", "the issue is opened or commented on", "the issue is closed"
+ENDINGS = {
+    "checkouts": ("passed", "failed"),
+    "fetch": ("passed", "failed", "cancelled"),
+    "build": ("passed", "failed", "cancelled"),
+    "update": ("0", "1", "2", "cancelled"),
+    "account": ("passed", "failed", "cancelled"),
+    "compare": ("passed", "failed", "cancelled"),
+}
+OUTCOMES = {"passed": "success", "0": "success", "failed": "failure", "1": "failure", "2": "failure"}
+NIGHTS = {
+    "failed skipped skipped skipped skipped skipped": ("", STAYS),
+    "passed failed skipped skipped skipped skipped": ("", STAYS),
+    "passed cancelled skipped skipped skipped skipped": ("", STAYS),
+    "passed passed failed skipped skipped skipped": ("build", REPORTED),
+    "passed passed cancelled skipped skipped skipped": ("", STAYS),
+    "passed passed passed cancelled skipped skipped": ("", STAYS),
+    "passed passed passed 0 passed passed": ("", CLOSED),
+    "passed passed passed 0 passed failed": ("compare", REPORTED),
+    "passed passed passed 0 passed cancelled": ("", STAYS),
+    "passed passed passed 0 failed passed": ("account", REPORTED),
+    "passed passed passed 0 failed failed": ("account, compare", REPORTED),
+    "passed passed passed 0 failed cancelled": ("account", REPORTED),
+    "passed passed passed 0 cancelled skipped": ("", STAYS),
+    "passed passed passed 1 passed skipped": ("update", REPORTED),
+    "passed passed passed 1 failed skipped": ("update, account", REPORTED),
+    "passed passed passed 1 cancelled skipped": ("update", REPORTED),
+    "passed passed passed 2 passed passed": ("update", REPORTED),
+    "passed passed passed 2 passed failed": ("update, compare", REPORTED),
+    "passed passed passed 2 passed cancelled": ("update", REPORTED),
+    "passed passed passed 2 failed passed": ("update, account", REPORTED),
+    "passed passed passed 2 failed failed": ("update, account, compare", REPORTED),
+    "passed passed passed 2 failed cancelled": ("update, account", REPORTED),
+    "passed passed passed 2 cancelled skipped": ("update", REPORTED),
+}
+
+
+TEXT = WORKFLOW.read_text()
+JUDGE, REPORT = re.split(r"^  report:$", TEXT.split("\njobs:\n")[1], flags=re.MULTILINE)
+
+
+def steps_of(job):
+    return job.split("\n      - ")[1:]
+
+
+def step_of(job, wanted):
+    return next(step for step in steps_of(job) if re.search(wanted, step, re.MULTILINE))
+
+
+def identifier_of(step):
+    found = re.search(r"^        id: (\S+)$", step, re.MULTILINE)
+    return found and found[1]
+
+
+def mapping(text, name, indent):
+    block = re.search(rf"^{indent}{name}:\n((?:{indent}  .+\n)+)", text, re.MULTILINE)[1]
+    return dict(line.strip().split(": ", 1) for line in block.splitlines())
+
+
+def conditions():
+    found = {"checkouts": "success()"}
+    for step in steps_of(JUDGE):
+        condition = re.search(r"^        if: (.+)$", step, re.MULTILINE)
+        if identifier_of(step) in ENDINGS:
+            text = condition[1].removeprefix("${{").removesuffix("}}").strip() if condition else "success()"
+            found[identifier_of(step)] = text if re.search(r"(success|cancelled|always)\(\)", text) else f"success() && {text}"
+    return found
+
+
+def outputs_written_by(step):
+    text = step
+    for command in re.findall(r"live-databases-night (\w+) ", step):
+        text += re.search(rf"^{command}\(\) {{\n.*?^}}$", NIGHT.read_text(), re.MULTILINE | re.DOTALL)[0]
+    return set(re.findall(r'echo "([\w-]+)(?:=|<<)', text))
+
+
+def given_by(values, known):
+    given = {}
+    for name, value in values.items():
+        expression = re.fullmatch(r"\$\{\{ ((?:steps|needs)\.[\w.-]+) \}\}", value)
+        if expression:
+            given[name] = known[expression[1]]
+    return given
+
+
+def runs(condition, endings):
+    def value_of(term):
+        term = term.strip()
+        if term == "success()":
+            return all(
+                ending in ("passed", "0", "skipped") or step == "fetch" and ending == "failed"
+                for step, ending in endings.items()
+            )
+        if term == "!cancelled()":
+            return "cancelled" not in endings.values()
+        step, field, wanted = re.fullmatch(r"steps\.(\w+)\.([\w.]+) == '(\w+)'", term).groups()
+        if field == "outcome":
+            return OUTCOMES.get(endings[step], endings[step]) == wanted
+        assert (step, field) == ("update", "outputs.published"), term
+        return ("true" if endings[step] in ("0", "2") else "") == wanted
+
+    return all(value_of(term) for term in condition.split("&&"))
+
+
+def every_night(when, ended=()):
+    if len(ended) == len(ENDINGS):
+        return [ended]
+    step = list(ENDINGS)[len(ended)]
+    endings = ENDINGS[step] if runs(when[step], dict(zip(ENDINGS, ended))) else ("skipped",)
+    return [night for ending in endings for night in every_night(when, (*ended, ending))]
+
+
+class LiveDatabasesNight(unittest.TestCase):
+    def setUp(self):
+        self.scratch = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.scratch)
+        self.outputs = self.scratch / "outputs"
+        self.log = self.scratch / "log"
+
+    def night(self, *arguments, **environment):
+        self.outputs.write_text("")
+        self.log.write_text("")
+        return subprocess.run(
+            [NIGHT, *arguments],
+            env={
+                "PATH": f"{HERE}:{os.environ['PATH']}",
+                "GITHUB_OUTPUT": str(self.outputs),
+                "GITHUB_STEP_SUMMARY": str(self.scratch / "summary"),
+                "STUB_WORLD": str(self.scratch / "world"),
+                "STUB_LOG": str(self.log),
+                "STUB_HARNESS": "unused",
+                **environment,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def program(self, text):
+        path = self.scratch / "program"
+        path.write_text("#!/bin/sh\n" + text)
+        path.chmod(0o755)
+        return path
+
+    def test_the_table_lists_every_way_a_night_can_end(self):
+        self.assertEqual(sorted(NIGHTS), sorted(" ".join(night) for night in every_night(conditions())))
+
+    def test_each_way_a_night_can_end_names_its_failed_steps_and_does_with_the_issue_what_the_table_says(self):
+        for ended, (failed_steps, choice) in NIGHTS.items():
+            endings = dict(zip(ENDINGS, ended.split()))
+            outcomes = {step: OUTCOMES.get(ending, ending) for step, ending in endings.items()}
+            known = {f"steps.{step}.outcome": outcome for step, outcome in outcomes.items() if step != "checkouts"}
+            known["steps.debar.outputs.sha"] = "c1"
+            known["steps.fetch.outputs.versions"] = "main 63" if endings["fetch"] == "passed" else ""
+            known["steps.account.outputs.not-run"] = "- `x.cbc` waits" if endings["account"] == "failed" else ""
+            naming = step_of(JUDGE, "live-databases-night failed-steps")
+            named = self.night("failed-steps", **given_by(mapping(naming, "env", " " * 8), known))
+            known["steps.failed.outputs.steps"] = named.stdout.strip()
+            counted = [outcome for step, outcome in outcomes.items() if step != "fetch" or outcome == "cancelled"]
+            result = next((worst for worst in ("failure", "cancelled") if worst in counted), "success")
+            passed_on = given_by(mapping(JUDGE, "outputs", " " * 4), known)
+            known_to_report = {f"needs.judge.outputs.{name}": value for name, value in passed_on.items()}
+            known_to_report["needs.judge.result"] = result
+            reporting = step_of(REPORT, "live-databases-night report")
+            environment = given_by(mapping(reporting, "env", " " * 8), known_to_report)
+            for issue_open in (False, True):
+                with self.subTest(ended=ended, issue_open=issue_open):
+                    self.assertEqual((named.returncode, named.stdout), (0, f"{failed_steps}\n"))
+                    issues = [{"number": 6, "title": ISSUE_TITLE}] if issue_open else []
+                    (self.scratch / "world").write_text(json.dumps({"open_issues": issues}))
+                    reported = self.night(
+                        "report",
+                        RUN_URL="https://example.test/run/1",
+                        **environment,
+                    )
+                    self.assertEqual(reported.returncode, 0, reported.stderr)
+                    log = self.log.read_text()
+                    done = re.findall(r"^gh issue (create|comment|close)", log, re.MULTILINE)
+                    expected = {STAYS: [], CLOSED: ["close"] * issue_open}
+                    self.assertEqual(done, expected.get(choice, ["comment" if issue_open else "create"]))
+                    if choice == REPORTED:
+                        self.assertIn(f"at: {failed_steps}", log)
+                        self.assertEqual("`x.cbc` waits" in log, endings["account"] == "failed")
+
+    def test_every_step_and_output_the_workflow_reads_exists_and_every_output_is_written(self):
+        steps = {identifier_of(step): step for step in steps_of(JUDGE) if identifier_of(step)}
+        self.assertLessEqual(set(ENDINGS) - {"checkouts"}, set(steps))
+        read = re.findall(r"\bsteps\.([\w-]+)\.([\w-]+)(?:\.([\w-]+))?", JUDGE)
+        self.assertGreater(len(read), 10)
+        for step, field, output in read:
+            with self.subTest(step=step, field=field, output=output):
+                self.assertIn(step, steps)
+                self.assertIn(field, ("outcome", "outputs"))
+                if field == "outputs":
+                    self.assertIn(output, outputs_written_by(steps[step]))
+        passed_on = mapping(JUDGE, "outputs", " " * 4)
+        self.assertEqual(set(re.findall(r"needs\.judge\.outputs\.([\w-]+)", REPORT)), set(passed_on))
+
+    def test_only_a_failed_fetch_leaves_the_run_passing(self):
+        excused = [identifier_of(step) for step in steps_of(JUDGE) + steps_of(REPORT) if "continue-on-error" in step]
+        self.assertEqual(excused, ["fetch"])
+        self.assertEqual(TEXT.count("continue-on-error"), 1)
+        self.assertIn('run: test "$JOB_RESULT" = success', steps_of(REPORT)[-1])
+
+    def update(self, image, status):
+        folder = self.scratch / f"live-{image}-{status}"
+        publish = 'for given; do case "$given" in --image.path=*) echo image > "${given#*=}" ;; esac; done\n'
+        debar = self.program((publish if image else "") + f"exit {status}\n")
+        ended = self.night("update", debar, self.scratch, folder)
+        return ended.returncode, self.outputs.read_text()
+
+    def test_an_update_that_published_with_a_warning_fails_and_says_that_it_published(self):
+        self.assertEqual(self.update(True, 0), (0, "published=true\n"))
+        self.assertEqual(self.update(True, 2), (2, "published=true\n"))
+
+    def test_any_other_end_of_the_update_fails_and_publishes_nothing(self):
+        self.assertEqual(self.update(False, 2), (2, ""))
+        self.assertEqual(self.update(True, 1), (1, ""))
+        self.assertEqual(self.update(False, 1), (1, ""))
+        self.assertEqual(self.update(False, 0), (1, ""))
+
+    def account(self, stored, status, folder="account"):
+        write = f'while [ "$1" != --account ]; do shift; done; cp "{ACCOUNTS / stored}.json" "$2"\n' if stored else ""
+        for option in ("--skip-unsupported-signatures", "--allow-expired-database-certificates"):
+            write = f'case " $* " in *" {option} "*) ;; *) echo "without {option}" >&2; exit 9 ;; esac\n{write}'
+        compiler = self.program(f"{write}echo 'debar-compiler: said this' >&2\nexit {status}\n")
+        ended = self.night("account", compiler, self.scratch, self.scratch / folder)
+        return ended.returncode, self.outputs.read_text()
+
+    def test_the_account_of_a_compile_that_ended_well_decides(self):
+        status, outputs = self.account("every-program-runs", 0)
+        self.assertEqual(status, 0)
+        self.assertRegex(outputs, r"\Anot-run<<(\S+)\n\1\n\Z")
+        status, outputs = self.account("a-program-in-a-container-waits", 0)
+        self.assertEqual(status, 1)
+        self.assertRegex(outputs, r"\Anot-run<<(\S+)\n- the signature program `made.cbc` .*\n\1\n\Z")
+
+    def test_a_compiler_that_failed_fails_the_step_though_it_wrote_a_good_account(self):
+        for ending in (1, 2, 101, 137):
+            with self.subTest(ending=ending):
+                status, outputs = self.account("every-program-runs", ending)
+                self.assertEqual(status, 1)
+                self.assertIn(f"the compiler failed with exit status {ending}", outputs)
+                self.assertIn("`debar-compiler: said this`", outputs)
+        status, outputs = self.account("a-program-in-a-container-waits", 1)
+        self.assertEqual(status, 1)
+        self.assertIn("`made.cbc`", outputs)
+
+    def test_an_account_left_from_before_is_not_read(self):
+        self.assertEqual(self.account("every-program-runs", 0)[0], 0)
+        for ending in (0, 1):
+            with self.subTest(ending=ending):
+                status, outputs = self.account(None, ending)
+                self.assertEqual(status, 1)
+                self.assertIn("could not be opened", outputs)
+
+
+if __name__ == "__main__":
+    unittest.main()
