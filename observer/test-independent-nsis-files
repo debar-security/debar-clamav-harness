@@ -36,6 +36,7 @@ LARGEST = 8 * MEBIBYTE
 OPENED, NOT_SUCH_A_FILE, STOPPED_BY_A_LIMIT = 0, 3, 4
 SECONDS_FOR_A_HOSTILE_FILE = 60
 NOISE = noise(5000, "content already packed")
+AN_EMPTY_LAST_BLOCK = b"\x03\x00"
 ONE, TWO, THREE = filler(3000, "one"), filler(300, "two") + NOISE + filler(200, "two ends"), filler(70_000, "three")
 FILES = [File(ONE), File(TWO), File(THREE)]
 STORED_BY_NSIS_2, STORED_BY_NSIS_3 = deflate_storing(NOISE, False), deflate_storing(NOISE, True)
@@ -134,6 +135,16 @@ class FilesOfAnInstaller(unittest.TestCase):
         for pack in (STORED_BY_NSIS_2, STORED_BY_NSIS_3):
             for as_one in (False, True):
                 self.assertCountEqual(self.files(installer(FILES, pack, as_one=as_one)), [ONE, TWO, THREE])
+
+    def test_a_stream_read_as_the_other_versions_of_nsis_write_it_is_not_credited_where_it_ends_well(self):
+        packed = NOISE[:-2] + AN_EMPTY_LAST_BLOCK
+        content = filler(900, "before it") + packed
+        behind = block(content, deflate_storing(packed, True))
+        for as_one in (False, True):
+            whole = installer([File(content)], deflate_storing(packed, True), as_one=as_one)
+            self.assertEqual(self.files(whole), [content])
+        whole = installer([File(ONE), File(content)], deflate_storing(packed, True), left_out_of_the_length=len(behind))
+        self.assertEqual(self.files(whole), [ONE, content])
 
     def test_an_installer_whose_header_is_not_as_long_as_it_says_is_not_read(self):
         for pack in (deflate, lzma_of(), bzip2):

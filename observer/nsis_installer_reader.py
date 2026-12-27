@@ -266,15 +266,6 @@ class Deflate:
         self.states_complements = states_complements
 
     def decoded(self, content, start, end):
-        self.has_met_a_complement = False
-        try:
-            yield from self.each_block(content, start, end)
-        except Damaged:
-            if self.has_met_a_complement and not self.states_complements:
-                raise ReadAnotherWay from None
-            raise
-
-    def each_block(self, content, start, end):
         library = self.loaded()
         stream = ZlibStream()
         if library.inflateInit2_(ctypes.byref(stream), -zlib.MAX_WBITS, b"1", ctypes.sizeof(stream)) != 0:
@@ -337,9 +328,8 @@ class Deflate:
         has_its_complement = at + 4 <= end and length ^ 0xFFFF == int.from_bytes(content[at + 2 : at + 4], "little")
         if at + head > end:
             raise Damaged
-        if self.states_complements and not has_its_complement:
+        if self.states_complements != has_its_complement:
             raise ReadAnotherWay
-        self.has_met_a_complement |= has_its_complement
         return at + head, length
 
     def loaded(self):

@@ -3395,6 +3395,67 @@ fn a_file_of_an_uninstaller_is_proved_though_the_reference_reads_the_uninstaller
     ));
 }
 
+#[test]
+fn an_uninstaller_the_reference_reaches_elsewhere_is_not_proved_by_what_holds_below_one() {
+    let scratch = Scratch::new("nsis-uninstaller-elsewhere");
+    scratch.export(INSTALLER);
+    let request = scratch.request(PROGRAM, &[INSTALLER, UNINSTALLER], "Html.Big");
+    let reached_elsewhere = a_reference_that_detects_an_uninstaller_alone().scanning(
+        PROGRAM,
+        sees(
+            Verdict::StrongIndicator,
+            &[
+                (PROGRAM, None, &[]),
+                (INSTALLER, Some(0), &[]),
+                (UNINSTALLER, Some(0), &["Html.Big"]),
+            ],
+        ),
+    );
+
+    assert!(matches!(
+        proof_of(
+            &scratch,
+            &request,
+            &a_reference_that_detects_an_uninstaller_alone()
+        ),
+        Proof::Confirmed(_)
+    ));
+    assert!(matches!(
+        proof_of(&scratch, &request, &reached_elsewhere),
+        Proof::NotConfirmed(_)
+    ));
+}
+
+#[test]
+fn a_file_below_one_that_is_no_uninstaller_is_not_proved_where_the_reference_reaches_it_elsewhere()
+{
+    let scratch = Scratch::new("nsis-file-below-a-plain-file");
+    scratch.export(INSTALLER);
+    let request = scratch.request(
+        PROGRAM,
+        &[
+            INSTALLER,
+            UNINSTALLER,
+            DATA_OF_THE_UNINSTALLER,
+            FILE_IN_THE_UNINSTALLER,
+        ],
+        "Html.Big",
+    );
+    let below_a_plain_file = ReferenceStandIn {
+        uninstallers: BTreeMap::new(),
+        ..a_reference_that_reads_the_data_of_an_uninstaller_by_itself(
+            Extractor::NsisFiles,
+            &["Html.Big"],
+        )
+    }
+    .extracting_with(Extractor::NsisFiles, INSTALLER, &[UNINSTALLER]);
+
+    assert!(matches!(
+        proof_of(&scratch, &request, &below_a_plain_file),
+        Proof::NotConfirmed(_)
+    ));
+}
+
 const LEFT_OUT_EVEN_IN_AN_UNINSTALLER: [Extractor; 4] = [
     Extractor::MailContent,
     Extractor::EncodedBlocks,
