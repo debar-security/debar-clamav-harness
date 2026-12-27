@@ -31,6 +31,7 @@ struct scan_settings {
     bool raw_only;
     bool alert_exceeds_max;
     unsigned int wall_clock_seconds;
+    const char *input_type;
 };
 
 struct name_list {
@@ -487,7 +488,7 @@ static bool observe_one_input(struct cl_engine *engine, const char *input_path, 
     }
     alarm(settings->wall_clock_seconds);
     cl_error_t scan_result = cl_scandesc_ex(descriptor, input_path, &verdict, &last_alert, &bytes_scanned, engine,
-                                            &clamscan_options, &observation, NULL, NULL, NULL, NULL,
+                                            &clamscan_options, &observation, NULL, NULL, NULL, settings->input_type,
                                             NULL);
     alarm(0);
     bool alerted_without_scanning = scan_result == CL_VIRUS && verdict == CL_VERDICT_NOTHING_FOUND &&
@@ -652,6 +653,7 @@ static int usage(void)
           "                       [--max-partitions N] [--max-icons-pe N] [--pcre-match-limit N]\n"
           "                       [--pcre-recmatch-limit N] [--pcre-max-file-size N]\n"
           "                       [--wall-clock-limit SECONDS] [--trust-probe HASH_DATABASE] [--disable-cache]\n"
+          "                       [--input-type CL_TYPE]\n"
           "                       INPUT REPORT [INPUT REPORT]...\n",
           stderr);
     return EXIT_OBSERVATION_FAILED;
@@ -696,7 +698,7 @@ int main(int argument_count, char **arguments)
     const char *trust_probe                = NULL;
     struct engine_settings engine_settings = {.cache_disabled = false, .limit_count = 0};
     struct scan_settings settings = {
-        .every_match = true, .raw_only = false, .alert_exceeds_max = false, .wall_clock_seconds = 0};
+        .every_match = true, .raw_only = false, .alert_exceeds_max = false, .wall_clock_seconds = 0, .input_type = NULL};
     while (first_pair < argument_count && strncmp(arguments[first_pair], "--", 2) == 0) {
         const char *option                 = arguments[first_pair];
         const struct limit_option *limited = limit_option_named(option);
@@ -710,6 +712,8 @@ int main(int argument_count, char **arguments)
             engine_settings.cache_disabled = true;
         } else if (strcmp(option, "--trust-probe") == 0 && first_pair + 1 < argument_count) {
             trust_probe = arguments[++first_pair];
+        } else if (strcmp(option, "--input-type") == 0 && first_pair + 1 < argument_count) {
+            settings.input_type = arguments[++first_pair];
         } else if (strcmp(option, "--wall-clock-limit") == 0 && first_pair + 1 < argument_count &&
                    parse_seconds(arguments[first_pair + 1], &settings.wall_clock_seconds)) {
             first_pair++;

@@ -93,6 +93,7 @@ every_limit! {
     DecodedFolderSize => "decoded-folder-size",
     SectionHashBytesPerObjectByte => "section-hash-bytes-per-object-byte",
     LargestHashedSection => "largest-hashed-section",
+    ExecutableImports => "executable-imports",
     IconGroupEntries => "icon-group-entries",
     EmbeddedExecutableSize => "embedded-executable-size",
     RtfObjectDataDepth => "rtf-object-data-depth",

@@ -1,0 +1,69 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import struct
+import sys
+
+destination = sys.argv[1]
+PALETTE = bytes((0, 0, 0, 200, 100, 50, 30, 220, 90, 255, 255, 255))
+SMALLEST_CODE_BITS = 2
+CLEAR = 1 << SMALLEST_CODE_BITS
+END = CLEAR + 1
+LARGEST_SUB_BLOCK = 255
+INTERLACED = 0x40
+
+
+def packed(codes):
+    gathered = bits = 0
+    for code, width in codes:
+        gathered |= code << bits
+        bits += width
+    return gathered.to_bytes((bits + 7) // 8, "little")
+
+
+def compressed_with_the_longest_codes(pixels):
+    known = {bytes((colour,)): colour for colour in range(CLEAR)}
+    following, width, codes, at = END + 1, SMALLEST_CODE_BITS + 1, [(CLEAR, SMALLEST_CODE_BITS + 1)], 0
+    while at < len(pixels):
+        length = 1
+        while at + length < len(pixels) and pixels[at:at + length + 1] in known:
+            length += 1
+        codes.append((known[pixels[at:at + length]], width))
+        if following == 1 << width:
+            width += 1
+        known[pixels[at:at + length + 1]] = following
+        following += 1
+        at += length
+    return packed([*codes, (END, width)])
+
+
+def gif(width, height, pixels, interlaced):
+    data = compressed_with_the_longest_codes(pixels)
+    blocks = b"".join(
+        bytes((len(data[at:at + LARGEST_SUB_BLOCK]),)) + data[at:at + LARGEST_SUB_BLOCK]
+        for at in range(0, len(data), LARGEST_SUB_BLOCK)
+    )
+    return (
+        b"GIF89a" + struct.pack("<HH", width, height) + bytes((0x81, 0, 0)) + PALETTE
+        + b"\x2c" + struct.pack("<HHHHB", 0, 0, width, height, INTERLACED if interlaced else 0)
+        + bytes((SMALLEST_CODE_BITS,)) + blocks + b"\0\x3b"
+    )
+
+
+def two_bands(width, height):
+    pixels = width * height
+    first = -(-pixels * 2 // 3)
+    return b"\1" * first + b"\2" * (pixels - first)
+
+
+SIZES = [(width, height) for width in range(5, 66, 6) for height in range(4, 53, 6)]
+for width, height in SIZES:
+    for interlaced in (False, True):
+        kind = "interlaced" if interlaced else "in-order"
+        with open(f"{destination}/small-gif-{kind}-{width}x{height}.gif", "wb") as file:
+            file.write(gif(width, height, two_bands(width, height), interlaced))
+PYTHON
