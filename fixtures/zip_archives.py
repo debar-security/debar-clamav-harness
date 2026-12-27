@@ -4,6 +4,7 @@ import zlib
 STORED = 0
 DEFLATED = 8
 SIZES_FOLLOW_THE_DATA = 8
+TOLD_IN_THE_ZIP64_FIELD = 0xFFFFFFFF
 
 
 def code(value, count):
@@ -48,6 +49,25 @@ class Member:
                 *self.told, len(self.name), 0, 0, 0, 0, 0, offset,
             )
             + self.name
+        )
+
+
+def zip64_field(member):
+    _, packed_size, whole_size = member.told
+    return struct.pack("<HHQQ", 1, 16, whole_size, packed_size)
+
+
+class MemberListedInAZip64Field(Member):
+    def listing(self, offset):
+        field = zip64_field(self)
+        return (
+            struct.pack(
+                "<4sHHHHHHIIIHHHHHII", b"PK\x01\x02", 45, 45, self.flags, self.method, 0, 0x21,
+                self.told[0], TOLD_IN_THE_ZIP64_FIELD, TOLD_IN_THE_ZIP64_FIELD,
+                len(self.name), len(field), 0, 0, 0, 0, offset,
+            )
+            + self.name
+            + field
         )
 
 

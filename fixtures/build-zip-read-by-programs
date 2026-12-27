@@ -12,7 +12,7 @@ import zlib
 destination, fixtures = sys.argv[1:]
 sys.dont_write_bytecode = True
 sys.path.insert(0, fixtures)
-from zip_archives import DEFLATED, STORED, Member, archive, deflated, end_record, filler
+from zip_archives import DEFLATED, STORED, Member, MemberListedInAZip64Field, archive, deflated, end_record, filler
 
 GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
 LOCAL_HEADER_MARK = b"PK\x03\x04"
@@ -23,6 +23,10 @@ COMMENT_LENGTH = 2
 
 def detected(seed, method=DEFLATED, flags=8):
     return Member("tool.bin", filler(600, seed) + GENERIC + filler(200, f"what follows in {seed}"), method, flags)
+
+
+def code_of_a_program(length):
+    return bytes(16) + bytes(at * 40503 >> 8 & 0xFF for at in range(length))
 
 
 def words(seed, length=300):
@@ -107,5 +111,18 @@ write(
         archive(words("a mark in a comment"), detected("a mark in a comment")),
         b"a comment that holds " + END_RECORD_MARK + b", the mark of an end record, and more words behind it",
     ),
+)
+write(
+    "zip-programs-none-beside-zip64-fields-in-the-directory.zip",
+    archive(
+        *(
+            MemberListedInAZip64Field(member.name.decode(), member.contents, flags=0)
+            for member in (words("a size in eight bytes"), detected("a size in eight bytes"))
+        )
+    ),
+)
+write(
+    "zip-programs-none-at-a-mark-in-a-program.bin",
+    code_of_a_program(1000) + LOCAL_HEADER_MARK + code_of_a_program(1000) + GENERIC + code_of_a_program(200),
 )
 PYTHON
