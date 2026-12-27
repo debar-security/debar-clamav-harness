@@ -1,0 +1,7 @@
+Harness.EntryName.end-of-a-word:CL_TYPE_ZIP:*:evil\>:*:*:*:*:*:*
+Harness.EntryName.start-of-a-word:CL_TYPE_ZIP:*:\<lead:*:*:*:*:*:*
+Harness.EntryName.unopened-parenthesis:CL_TYPE_ZIP:*:shut):*:*:*:*:*:*
+Harness.EntryName.empty-group:CL_TYPE_ZIP:*:hol()low:*:*:*:*:*:*
+Harness.EntryName.named-characters:CL_TYPE_ZIP:*:^e[[.hyphen.][=v=]]il:*:*:*:*:*:*
+Harness.EntryName.range-to-a-hyphen:CL_TYPE_ZIP:*:r[%--]nge:*:*:*:*:*:*
+Harness.EntryName.repeated-no-times:CL_TYPE_ZIP:*:nox{0}ught:*:*:*:*:*:*
