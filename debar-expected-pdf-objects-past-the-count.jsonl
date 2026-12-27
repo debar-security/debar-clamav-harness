@@ -1,0 +1,8 @@
+{"kind":"extra_object_required","input":"1c45f2b604ae2bf9f683443d7d4dad08029ebab71dd61094222c07cccdf43abc","debar_path":["b7c219833d3d53faf5495bf25c8b4d306c67befe0f27ba9ead063eb09a6a603a"],"detections":["Win.Trojan.Trivial-1"]}
+{"kind":"extra_object_required","input":"00b905b6fafc6a8ba4f90232d34082ff90dcaa6383a36b3d6af4b74bb1c5ac18","debar_path":["11600b7315a8b952f43083e23a4523036f10e469a0b3786bf4157d775360ebca"],"detections":[]}
+{"kind":"extra_object_required","input":"ee291ce1a41261d73bbca241f053ea9541927c2f563050a542f682e803c2f55c","debar_path":["fc08e89cc7c3f1c950b8e7e9b277b4a45c472afdfa81301b3571a4f525ad3f2d"],"detections":["Win.Trojan.Trivial-1"]}
+{"kind":"extra_object_required","input":"10a723e3450c558c75f635f1bfe5004b97856e44ab4736ccf49926015ae0712a","debar_path":["b2250260097b2ceed178bd592709e3866ea8614b0b8103ed5e3f8db5d908f76a"],"detections":[]}
+{"kind":"extra_object_required","input":"10a723e3450c558c75f635f1bfe5004b97856e44ab4736ccf49926015ae0712a","debar_path":["67adfd5eae7e34df9c8889aed97cecfac5f0dafa8fbf1b94ec11626d0a2538b1"],"detections":["Win.Trojan.Trivial-1"]}
+{"kind":"extra_object_required","input":"007f05b071f75816daac6fa1173cf4978ed83365e8167a2d8c3eb580e0f4ab47","debar_path":["cc3fd8b86f09272c7ed00df7e7e254a70c5b1ffd20453596d22228610d97dea7"],"detections":["Win.Trojan.Trivial-1"]}
+{"kind":"extra_object_required","input":"83c7d3efacbdc1b836e02bc22cb6ff2f948dfe282cd1e450535918c9b30aa8af","debar_path":["9250d6cc37777f583387a3c335a44aecc7abe0107959a588392c4f6f2883f95c"],"detections":["Win.Trojan.Trivial-1"]}
+{"kind":"extra_object_required","input":"83c7d3efacbdc1b836e02bc22cb6ff2f948dfe282cd1e450535918c9b30aa8af","debar_path":["9726841dfc6b673ac27d8ad9b4013212ce044eb765e8dc5198fb58cc0b2d4f26"],"detections":[]}
