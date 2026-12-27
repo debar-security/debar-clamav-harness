@@ -1,0 +1,144 @@
+#!/bin/sh
+set -eu
+
+usage="usage: build-programs-with-sets-and-maps DESTINATION | build-programs-with-sets-and-maps --databases DIRECTORY"
+what=inputs
+if [ "${1:?$usage}" = --databases ]; then
+    what=databases
+    shift
+fi
+destination="${1:?$usage}"
+mkdir -p "$destination"
+
+python3 -I - "$what" "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import pathlib
+import sys
+
+what, destination, fixtures = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(fixtures))
+from signature_programs import NULL, PointerFrom, asking_in_turn
+
+ASKS_ITS_SETS_AND_MAPS = b"ASKS-ITS-SETS-AND-MAPS"
+CALLS = {
+    "hashset_new": (24, "i"), "hashset_add": (25, "iii"), "hashset_remove": (26, "iii"),
+    "hashset_contains": (27, "iii"), "hashset_done": (28, "ii"), "hashset_empty": (29, "ii"),
+    "map_new": (57, "iii"), "map_addkey": (58, "ipii"), "map_setvalue": (59, "ipii"),
+    "map_remove": (60, "ipii"), "map_find": (61, "ipii"), "map_getvaluesize": (62, "ii"),
+    "map_getvalue": (63, "pii"), "map_done": (64, "ii"),
+}
+MINUS_ONE = -1
+ONE_MEETS_THE_OTHER = (4, 17)
+TWO_KEYS_THAT_MEET = (b"fw", b"ge")
+ALIKE_UP_TO_A_ZERO_BYTE = (b"key\0a", b"key\0u")
+
+
+def new_set(answer=0):
+    return ("hashset_new", answer)
+
+
+def added(numbers, held=0):
+    return [("hashset_add", held, number, 0) for number in numbers]
+
+
+def in_the_set(number, answer, held=0):
+    return ("hashset_contains", held, number, answer)
+
+
+def taken_out(number, answer, held=0):
+    return ("hashset_remove", held, number, answer)
+
+
+def of_a_map(called):
+    def asked(given, answer, held=0):
+        return (called, given, len(given), held, answer)
+    return asked
+
+
+add, value, take, find = map(of_a_map, ("map_addkey", "map_setvalue", "map_remove", "map_find"))
+
+
+def reads(question, expected, held=0):
+    """Whether the pointer that a question was answered with leads to `expected`, a key of the map."""
+    return ("map_find", PointerFrom(question), len(expected), held, 1)
+
+
+def questions_of_sets():
+    first, second = ONE_MEETS_THE_OTHER
+    hidden = [new_set(), *added([first, second]), taken_out(first, 0)]
+    yield "holds-what-it-was-given", [
+        new_set(), ("hashset_empty", 0, 1), *added([7, 0, -1, 7]), in_the_set(7, 1), in_the_set(0, 1), in_the_set(-1, 1),
+        in_the_set(8, 0), ("hashset_empty", 0, 0), taken_out(7, 0), taken_out(7, -1), in_the_set(7, 0), in_the_set(0, 1),
+        taken_out(0, 0), taken_out(-1, 0), ("hashset_empty", 0, 1)]
+    yield "grows", [new_set(), *added(range(0, 700, 7)), *(in_the_set(number, int(number % 7 == 0)) for number in range(40)),
+                    in_the_set(693, 1), in_the_set(700, 0)]
+    yield "one-behind-a-hole", [*hidden, in_the_set(second, 0), taken_out(second, -1), ("hashset_empty", 0, 0)]
+    yield "one-behind-a-hole-added-again", [
+        *hidden, *added([second]), in_the_set(second, 1), taken_out(second, 0), in_the_set(second, 0), ("hashset_empty", 0, 0)]
+    yield "one-behind-a-hole-found-when-it-grew", [*hidden, *added(range(1000, 1060)), in_the_set(second, 1)]
+    yield "numbers-given-back", [
+        new_set(0), new_set(1), new_set(2), ("hashset_done", 1, 0), new_set(3), ("hashset_done", 3, 0),
+        ("hashset_done", 2, 0), new_set(2), ("hashset_done", 2, 0), ("hashset_done", 1, 0), new_set(1), in_the_set(5, 0, 1)]
+    yield "none-of-that-number", [
+        in_the_set(5, -1), taken_out(5, -1), ("hashset_add", 0, 5, -1), ("hashset_empty", 0, 1), ("hashset_done", 0, -1),
+        new_set(), in_the_set(5, -1, 1), in_the_set(5, -1, -1)]
+    yield "finished-with-a-number-in-it", [
+        new_set(0), *added([7]), new_set(1), ("hashset_done", 0, 0), ("hashset_empty", 0, 0), ("hashset_done", 0, 0)]
+    yield "two-at-once", [new_set(0), new_set(1), *added([5]), *added([6], 1), in_the_set(5, 1), in_the_set(6, 0),
+                          in_the_set(5, 0, 1), in_the_set(6, 1, 1)]
+
+
+def questions_of_maps():
+    first, second = TWO_KEYS_THAT_MEET
+    yield "of-one-value-size", [
+        ("map_new", 2, 3, 0), ("map_getvaluesize", 0, 3), add(b"k1", 1), value(b"one", 0), add(b"k2", 1), value(b"two", 0),
+        value(b"four", -1), value(b"", -1), add(b"k1", 0), find(b"k3", 0), find(b"k2", 1), take(b"k2", 1), take(b"k2", 0),
+        find(b"k2", 0), find(b"k1", 1), add(b"", -1), find(b"long", -1), take(b"k", -1)]
+    yield "of-values-of-their-own-size", [
+        ("map_new", 2, 0, 0), ("map_getvaluesize", 0, -1), value(b"none", -1), add(b"k1", 1), find(b"k1", 1),
+        ("map_getvaluesize", 0, 0), ("map_getvalue", 0, 0, 0), value(b"seven b", 0), ("map_getvaluesize", 0, 7),
+        ("map_getvalue", 0, 6, 0), value(b"", -1), ("map_getvaluesize", 0, 7), ("map_getvalue", 0, 7, 0), value(b"four", 0),
+        ("map_getvaluesize", 0, 4), take(b"k1", 1), ("map_getvaluesize", 0, 0), value(b"again", 0), add(b"k1", 1),
+        find(b"k1", 1), ("map_getvaluesize", 0, 0)]
+    yield "the-value-last-found", [
+        ("map_new", 3, 3, 0), add(b"one", 1), value(b"two", 0), add(b"two", 1), value(b"six", 0), add(b"six", 1),
+        find(b"one", 1), ("map_getvalue", 0, 3, None), reads(7, b"two"), ("map_getvalue", 0, 3, None), reads(9, b"six"),
+        ("map_getvalue", 0, 4, 0)]
+    yield "a-value-set-again", [
+        ("map_new", 3, 0, 0), add(b"one", 1), value(b"two", 0), add(b"two", 1), add(b"six", 1), add(b"one", 0),
+        find(b"one", 1), ("map_getvalue", 0, 3, None), value(b"six", 0), reads(7, b"six")]
+    yield "keys-that-meet", [
+        ("map_new", 2, 0, 0), add(first, 1), add(second, 1), take(first, 1), find(second, 1), add(first, 1), find(first, 1),
+        take(second, 1), find(second, 0), find(first, 1)]
+    yield "keys-alike-up-to-a-zero-byte", [("map_new", 5, 0, 0), add(ALIKE_UP_TO_A_ZERO_BYTE[0], 1),
+                                          find(ALIKE_UP_TO_A_ZERO_BYTE[1], 1), add(ALIKE_UP_TO_A_ZERO_BYTE[1], 0)]
+    keys = [b"key%03d" % key for key in range(150)]
+    yield "grows", [("map_new", 6, 1, 0), *(add(key, 1) for key in keys), *(find(key, 1) for key in keys[::9]),
+                    find(b"key150", 0), take(keys[40], 1), find(keys[40], 0), add(keys[40], 1)]
+    yield "none-of-that-number", [
+        add(b"key", -1), find(b"key", -1), take(b"key", -1), value(b"key", -1), ("map_getvaluesize", 0, -1),
+        ("map_getvalue", 0, 3, 0), ("map_done", 0, -1), ("map_new", 0, 4, -1), ("map_new", 1, 0, 0)]
+    yield "finished", [
+        ("map_new", 3, 4, 0), ("map_new", 3, 4, 1), ("map_done", 0, 0), add(b"key", -1), find(b"key", -1), take(b"key", -1),
+        value(b"four", -1), ("map_getvaluesize", 0, -1), ("map_getvalue", 0, 4, 0), ("map_done", 0, 0), ("map_done", 1, 0),
+        ("map_done", 1, -1), ("map_new", 3, 4, 1)]
+
+
+def programs():
+    for kind, questions in (("Set", questions_of_sets()), ("Map", questions_of_maps())):
+        for name, asked in questions:
+            yield f"Answer.{kind}.{name}", asked
+    held = [("map_new", 3, 3, 0), add(b"one", 1), value(b"two", 0), find(b"one", 1), ("map_getvalue", 0, 3, None)]
+    yield "RanPast.a-value", [*held, ("map_setvalue", PointerFrom(4), 4, 0, None)]
+    for called in ("map_addkey", "map_setvalue", "map_remove", "map_find"):
+        yield f"RanPast.{called}.its-own-memory", [("map_new", 3, 3, 0), (called, b"one", 2**31 - 1, 0, None)]
+        yield f"RanPast.{called}.nowhere", [("map_new", 3, 3, 0), (called, NULL, 3, 0, None)]
+
+
+if what == "databases":
+    for name, questions in programs():
+        trigger = f"Trigger.{name};Engine:56-255,Target:0;0;{ASKS_ITS_SETS_AND_MAPS.hex()}"
+        (destination / f"{name}.cbc").write_text(asking_in_turn(name, questions, trigger, CALLS))
+else:
+    (destination / "programs-with-sets-and-maps-asks-them.txt").write_bytes(ASKS_ITS_SETS_AND_MAPS + b" one after another\n")
+PYTHON

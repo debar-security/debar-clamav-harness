@@ -30,6 +30,13 @@ class InABlock:
         self.at = at
 
 
+class PointerFrom:
+    """The pointer an earlier question of the same program, counted from 0, was answered with."""
+
+    def __init__(self, question):
+        self.question = question
+
+
 def number(value):
     digits = []
     while value:
@@ -101,6 +108,9 @@ class Program:
             pointer = self.pointer_to(place, given.at)
             self.held(list(b"A" * BLOCK_BYTES), FIRST_TYPE_OF_ITS_OWN)
             return pointer
+        if isinstance(given, bytes):
+            assert len(given) <= BLOCK_BYTES
+            return self.pointer_to(self.held(list(given.ljust(BLOCK_BYTES, b"\0")), FIRST_TYPE_OF_ITS_OWN))
         return constant(given)
 
     def call(self, called, arguments):
@@ -131,6 +141,33 @@ def asking(name, question, answer, trigger, calls):
     _, reported = program.call(REPORT[0], [named, constant(len(name))])
     returned = ends(RETURN, number(INTEGER), constant(0))
     return written(program, [program.instructions, [reported, returned], [returned]], trigger)
+
+
+def asking_in_turn(name, questions, trigger, calls):
+    """A program that reports `name` when each of `questions`, a call's name, its arguments and its
+    answer, is answered so, one after the other. An answer of None is taken whatever it is."""
+    assert len(name) < MOST_BYTES_OF_A_NAME
+    program = Program({**{called: calls[called] for called, *_ in questions}, REPORT[0]: (REPORT[1], "ipi")})
+    named = program.pointer_to(
+        program.held(list(name.encode().ljust(MOST_BYTES_OF_A_NAME, b"\0")), FIRST_TYPE_OF_ITS_OWN + 1))
+    blocks, results = [], []
+    for called, *given, answer in questions:
+        program.instructions = []
+        arguments = [number(results[argument.question]) if isinstance(argument, PointerFrom)
+                     else program.argument(argument) for argument in given]
+        result, asked = program.call(called, arguments)
+        results.append(result)
+        right = program.value(1)
+        bits = 64 if calls[called][1][0] == "p" else INTEGER
+        blocks.append([
+            *program.instructions, asked,
+            number(1) + number(right) + fixed(EQUAL, 2) + number(bits) + number(result)
+            + (number(result) if answer is None else constant(answer, bits)),
+            ends(BRANCH, number(right), number(len(blocks) + 1), number(len(questions) + 1)),
+        ])
+    _, reported = program.call(REPORT[0], [named, constant(len(name))])
+    returned = ends(RETURN, number(INTEGER), constant(0))
+    return written(program, [*blocks, [reported, returned], [returned]], trigger)
 
 
 def written(program, blocks, trigger):
