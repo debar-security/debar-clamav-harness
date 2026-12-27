@@ -1,0 +1,107 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import base64
+import struct
+import sys
+import zlib
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from deflate_blocks import detected, filler, fixed_block, stored_block, zlib_stream
+
+FLATE = b"/Filter /FlateDecode"
+ATTACHED_BY_QPDF = """
+JVBERi0xLjcKJb/3ov4KMSAwIG9iago8PCAvTmFtZXMgPDwgL0VtYmVkZGVkRmlsZXMgMiAwIFIgPj4gL1BhZ2VNb2RlIC9Vc2VB
+dHRhY2htZW50cyAvUGFnZXMgMyAwIFIgL1R5cGUgL0NhdGFsb2cgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL05hbWVzIFsgKGF0dGFj
+aGVkKSA0IDAgUiBdID4+CmVuZG9iagozIDAgb2JqCjw8IC9Db3VudCAxIC9LaWRzIFsgNSAwIFIgXSAvVHlwZSAvUGFnZXMgPj4K
+ZW5kb2JqCjQgMCBvYmoKPDwgL0VGIDw8IC9GIDYgMCBSIC9VRiA2IDAgUiA+PiAvRiAoYXR0YWNoZWQpIC9UeXBlIC9GaWxlc3Bl
+YyAvVUYgKGF0dGFjaGVkKSA+PgplbmRvYmoKNSAwIG9iago8PCAvTWVkaWFCb3ggWyAwIDAgMTAgMTAgXSAvUGFyZW50IDMgMCBS
+IC9SZXNvdXJjZXMgPDwgPj4gL1R5cGUgL1BhZ2UgPj4KZW5kb2JqCjYgMCBvYmoKPDwgL1BhcmFtcyA8PCAvQ2hlY2tTdW0gPGRk
+YzlhZWNmNTM4NThkMjMyNDVkM2E3ZjA4YjRlOWQ3PiAvQ3JlYXRpb25EYXRlIChEOjIwMjYwMTAxMDAwMDAwWikgL01vZERhdGUg
+KEQ6MjAyNjAxMDEwMDAwMDBaKSAvU2l6ZSA4MTggPj4gL1R5cGUgL0VtYmVkZGVkRmlsZSAvTGVuZ3RoIDExNCAvRmlsdGVyIC9G
+bGF0ZURlY29kZSA+PgpzdHJlYW0KeJxLVMjJzEtVyE9TSMxTSCwpSUzOyE3NK1EoLEhJUygvyi9J1VEoz8hMzlDIyy/JyMxLV0hJ
+LUlNLinWU0gc1TqqFZfWLVLd184qbuHfFcMApETPKh5GyJVnJJYopOXn5OSXFytk5lFizQAYBQDSGykJZW5kc3RyZWFtCmVuZG9i
+agp4cmVmCjAgNwowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMTUgMDAwMDAgbiAKMDAwMDAwMDEyNCAwMDAwMCBuIAowMDAw
+MDAwMTczIDAwMDAwIG4gCjAwMDAwMDAyMzIgMDAwMDAgbiAKMDAwMDAwMDMyNyAwMDAwMCBuIAowMDAwMDAwNDE1IDAwMDAwIG4g
+CnRyYWlsZXIgPDwgL1Jvb3QgMSAwIFIgL1NpemUgNyAvSUQgWzwzMTQxNTkyNjUzNTg5NzkzMjM4NDYyNjQzMzgzMjc5NT48MzE0
+MTU5MjY1MzU4OTc5MzIzODQ2MjY0MzM4MzI3OTU+XSA+PgpzdGFydHhyZWYKNzUyCiUlRU9GCg==
+"""
+TYPE = b"/Subtype /application#2Foctet-stream"
+STORED = 0
+
+
+def stream(keys, data, before_the_keyword=b"\n"):
+    dictionary = b"<< /Type /EmbeddedFile " + keys + b" /Length %d >>" % len(data)
+    return dictionary + before_the_keyword + b"stream\n" + data + b"\nendstream"
+
+
+def document(*objects):
+    objects = (
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(file) 4 0 R] >> >> >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+        *objects,
+    )
+    written = b"%PDF-1.7\n"
+    offsets = []
+    for number, content in enumerate(objects, 1):
+        offsets.append(len(written))
+        written += b"%d 0 obj\n" % number + content + b"\nendobj\n"
+    table = len(written)
+    written += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    written += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    return written + b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, table)
+
+
+def attached(keys, data, **layout):
+    return document(b"<< /Type /Filespec /F (file) /EF << /F 5 0 R >> >>", stream(keys, data, **layout))
+
+
+def flated(text):
+    return zlib_stream(text, fixed_block(text, 1))
+
+
+def archive(name, contents):
+    stated = struct.pack("<HHHHHIII", 20, 0, STORED, 0, 0x21, zlib.crc32(contents), len(contents), len(contents))
+    record = b"PK\x03\x04" + stated + struct.pack("<HH", len(name), 0) + name + contents
+    entry = b"PK\x01\x02" + struct.pack("<H", 20) + stated + struct.pack("<HHHHHII", len(name), 0, 0, 0, 0, 0, 0) + name
+    return record + entry + struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, len(entry), len(record), 0)
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+write("pdf-streams-typed.pdf", attached(TYPE + b" " + FLATE, flated(detected("an attachment with a type"))))
+write(
+    "pdf-streams-described.pdf",
+    attached(b"/Desc (a stream of bytes) " + FLATE, flated(detected("an attachment with a description"))),
+)
+write(
+    "pdf-streams-hexadecimal.pdf",
+    attached(
+        TYPE + b" /Filter [/ASCIIHexDecode /FlateDecode]",
+        flated(detected("an attachment decoded twice")).hex().encode() + b">",
+    ),
+)
+inside = archive(b"inside.bin", detected("a file in an attached archive"))
+write("pdf-streams-archive.pdf", attached(TYPE + b" " + FLATE, flated(inside)))
+first, second = document(stream(b"", b"a document of its own")), detected("what follows a document")
+write(
+    "pdf-streams-holding-a-document.pdf",
+    attached(FLATE, zlib_stream(first + second, stored_block(first, 0), fixed_block(second, 1))),
+)
+write("pdf-streams-attached-by-qpdf.pdf", base64.b64decode(ATTACHED_BY_QPDF))
+write("pdf-streams-none-in-a-plain-attachment.pdf", attached(FLATE, flated(detected("a plain attachment"))))
+write(
+    "pdf-streams-none-with-data-on-the-next-line.pdf",
+    attached(TYPE + b" " + FLATE, flated(detected("an attachment read all the same")), before_the_keyword=b""),
+)
+PYTHON
