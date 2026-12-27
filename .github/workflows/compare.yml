@@ -79,7 +79,8 @@ on:
           (archives, documents and executables), cpio (CPIO archives of every variant, with
           damaged headers, nested archives and large entries), autoit (compiled AutoIt scripts of
           both formats, whole, damaged, nested and in a program), ole2 (Word, Excel and PowerPoint
-          documents with packaged files, whole and damaged), ole2-parts (OLE2 documents holding
+          documents with packaged files, whole and damaged), default-password (OLE2 documents
+          encrypted with the default password), ole2-parts (OLE2 documents holding
           parts the reference leaves out, and three that hold none), tnef (TNEF files whose attached
           files the reference takes out, joins, throws away or gives up), tnef-content (TNEF
           files holding what the reference leaves out, and others that hold nothing of it),
