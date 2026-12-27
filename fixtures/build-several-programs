@@ -1,0 +1,86 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import struct
+import sys
+import zipfile
+
+destination = sys.argv[1]
+HEADERS_SIZE = 0x400
+FILE_ALIGNMENT = 0x200
+SECTION_ALIGNMENT = 0x1000
+IMAGE_BASE = 0x400000
+CODE = 0x60000020
+DATA = 0x40000040
+EXECUTABLE_WITH_32_BIT_WORDS = 0x102
+REPEATS_THAT_KEEP_A_PROGRAM_BUSY = 10_000_000
+
+
+def padded(content, boundary):
+    return content + bytes(-len(content) % boundary)
+
+
+def windows_executable(sections):
+    raw_offset = HEADERS_SIZE
+    address = SECTION_ALIGNMENT
+    table = b""
+    body = b""
+    for name, content, characteristics in sections:
+        content = padded(content, FILE_ALIGNMENT)
+        table += struct.pack("<8sIIIIIIHHI", name, len(content), address, len(content), raw_offset,
+                             0, 0, 0, 0, characteristics)
+        raw_offset += len(content)
+        address += len(padded(content, SECTION_ALIGNMENT))
+        body += content
+    dos_header = struct.pack("<2s58xI", b"MZ", 0x80).ljust(0x80, b"\0")
+    file_header = struct.pack("<4sHHIIIHH", b"PE\0\0", 0x14c, len(sections), 0, 0, 0, 224,
+                              EXECUTABLE_WITH_32_BIT_WORDS)
+    optional_header = struct.pack(
+        "<HBBIIIIIIIIIHHHHHHIIIIHHIIIIII",
+        0x10b, 8, 0, FILE_ALIGNMENT, 0, 0, SECTION_ALIGNMENT, SECTION_ALIGNMENT, 2 * SECTION_ALIGNMENT,
+        IMAGE_BASE, SECTION_ALIGNMENT, FILE_ALIGNMENT, 4, 0, 0, 0, 4, 0, 0, address, HEADERS_SIZE, 0, 2, 0,
+        0x100000, 0x1000, 0x100000, 0x1000, 0, 16)
+    headers = dos_header + file_header + optional_header + bytes(16 * 8) + table
+    return padded(headers, HEADERS_SIZE) + body
+
+
+def keeps_a_program_busy():
+    frame = b"\x55\x8b\xec"
+    stack_reservation = b"\x83\xec"
+    return windows_executable([
+        (b".text", frame + stack_reservation * (REPEATS_THAT_KEEP_A_PROGRAM_BUSY + 1), CODE),
+        (b".data", bytes(16), DATA),
+    ])
+
+
+def named_by_a_program():
+    constant = b"\x11\x22\x33\x04"
+    add_to_ecx = b"\x81\xc1" + constant
+    add_to_edx = b"\x81\xc2" + constant
+    subtract_from_ecx = b"\x81\xe9" + constant
+    load_ecx = b"\xb9" + constant
+    code = (add_to_ecx + add_to_edx + add_to_ecx * 248 + subtract_from_ecx * 250
+            + load_ecx * 100 + b"\xc3")
+    return windows_executable([(b".text", code, CODE)])
+
+
+def write_archive(name, members):
+    with zipfile.ZipFile(f"{destination}/{name}", "w") as archive:
+        for member_name, content in members:
+            entry = zipfile.ZipInfo(member_name, date_time=(1980, 1, 1, 0, 0, 0))
+            entry.compress_type = zipfile.ZIP_BZIP2
+            entry.external_attr = 0o644 << 16
+            archive.writestr(entry, content)
+
+
+busy = keeps_a_program_busy()
+named = named_by_a_program()
+for name, busy_members in ("one-busy-program", 1), ("three-busy-programs", 3):
+    write_archive(f"several-programs-{name}.zip",
+                  [(f"busy-{number}.exe", busy) for number in range(1, busy_members + 1)]
+                  + [("named.exe", named)])
+PYTHON
