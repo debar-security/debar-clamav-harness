@@ -171,7 +171,7 @@ class SignaturesNotRun(unittest.TestCase):
         account["signature_programs"]["runnable"] -= 1
         self.assert_fails_saying(account, "`3986187.cbc` in `bytecode.cvd` is `refused`")
 
-    def test_signatures_left_out_are_named_and_what_the_databases_switch_off_is_not(self):
+    def test_signatures_left_out_are_named_and_what_is_switched_off_or_past_damage_is_not(self):
         account = stored("every-program-runs")
         left_out = {
             "file": "daily.cvd",
@@ -180,8 +180,11 @@ class SignaturesNotRun(unittest.TestCase):
             "lines": 3,
             "signed_by_the_publisher": True,
             "switched_off": True,
+            "damaged": False,
         }
         account["signatures_left_out"] = [left_out]
+        self.assertEqual(self.judged_account(account), (0, ""))
+        account["signatures_left_out"] = [left_out | {"switched_off": False, "damaged": True}]
         self.assertEqual(self.judged_account(account), (0, ""))
         account["signatures_left_out"] = [left_out | {"switched_off": False}]
         account["line_totals"]["not_yet_compiled"] = 3

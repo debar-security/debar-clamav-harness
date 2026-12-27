@@ -150,7 +150,8 @@ class Reading:
         file = field(record, "file", str, where)
         lines = field(record, "lines", int, where)
         holds = field(record, "holds", str, where)
-        if field(record, "switched_off", bool, where):
+        switched_off = field(record, "switched_off", bool, where)
+        if field(record, "damaged", bool, where) or switched_off:
             return 0
         member = record.get("member")
         if member is not None:

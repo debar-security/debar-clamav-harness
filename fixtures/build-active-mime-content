@@ -1,0 +1,80 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from active_mime_files import (
+    EXCEL_MACROS,
+    KEYS,
+    POWERPOINT_MACROS,
+    active_mime_file,
+    mail_message,
+    packed_macros,
+    page_archive,
+    record,
+    word_document,
+)
+from ole2_documents import Storage, Stream, document_with_a_signature_across_two_sectors, filler, ole2_document
+from zip_archives import Member, archive
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+LONGER_THAN_THE_SEARCH = 5000
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as written:
+        written.write(content)
+
+
+def detected(about):
+    return filler(700, about) + GENERIC + filler(300, f"after {about}")
+
+
+def macros_of(about, module=None):
+    module = detected(about) if module is None else module
+    return ole2_document(Storage("Macros", Storage("VBA", Stream("ThisDocument", module))))
+
+
+def zipped(name, content):
+    return archive(Member(name, content, flags=0))
+
+
+def signature(length):
+    return (b"\x30\x82\x05\x78\x9c" + bytes(range(1, 0x78))) * (length // 124 + 1)
+
+
+document = macros_of("the macros of a page")
+macros = active_mime_file(packed_macros(document))
+keys = record(KEYS, bytes(90))
+
+write("active-mime-content-alone.mso", macros)
+write("active-mime-content-in-a-mail-message.eml", mail_message(macros))
+write("active-mime-content-in-a-page-archive.mht", page_archive(macros))
+write("active-mime-content-in-a-zip.zip", zipped("editdata.mso", macros))
+write("active-mime-content-in-a-word-document.xml", word_document(macros))
+write("active-mime-content-of-excel.mso", active_mime_file(packed_macros(macros_of("the macros of a sheet"), kind=EXCEL_MACROS)))
+write("active-mime-content-of-powerpoint.mso", active_mime_file(packed_macros(macros_of("the macros of a slide"), kind=POWERPOINT_MACROS)))
+write("active-mime-content-signed.mso", active_mime_file(packed_macros(macros_of("signed macros"), signature=signature(1600)[:1651])))
+write("active-mime-content-signed-at-length.mso", active_mime_file(packed_macros(macros_of("macros behind a long signature"), signature=signature(LONGER_THAN_THE_SEARCH)[:LONGER_THAN_THE_SEARCH])))
+write("active-mime-content-behind-keys.mso", active_mime_file(keys, packed_macros(macros_of("macros behind keys"))))
+write("active-mime-content-twice.mso", active_mime_file(packed_macros(macros_of("the first macros")), packed_macros(macros_of("the second macros"))))
+write("active-mime-content-holds-a-zip.mso", active_mime_file(packed_macros(zipped("member.bin", detected("a member")))))
+write("active-mime-content-in-active-mime.mso", active_mime_file(packed_macros(macros)))
+write("active-mime-content-behind-the-last-record.mso", active_mime_file(keys) + bytes(9) + document_with_a_signature_across_two_sectors(GENERIC, "a file behind the last record"))
+write("active-mime-content-cut.mso", active_mime_file(packed_macros(detected("what is packed before the cut") + filler(3000, "what is cut")))[:2600])
+write("active-mime-content-nothing-detected.mso", active_mime_file(packed_macros(macros_of("macros with nothing in them", filler(900, "a module")))))
+write("active-mime-content-none-in-keys-alone.mso", active_mime_file(keys))
+write("active-mime-content-none-in-a-text.txt", b"ActiveMime is the name of a format.\n" + filler(5000, "a text that starts with the word"))
+write("active-mime-content-none-in-the-document-alone.doc", document)
+write("active-mime-content-none-in-the-document-in-a-mail-message.eml", mail_message(document, name=b"macros.doc", kind=b"application/msword"))
+write("active-mime-content-none-in-the-document-in-a-page-archive.mht", page_archive(document, name=b"macros.doc", kind=b"application/msword"))
+write("active-mime-content-none-in-the-document-in-a-zip.zip", zipped("macros.doc", document))
+write("active-mime-content-none-in-the-document-in-a-word-document.xml", word_document(document, name=b"macros.doc"))
+PYTHON

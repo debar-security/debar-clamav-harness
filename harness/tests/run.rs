@@ -1450,3 +1450,39 @@ fn a_folder_of_given_databases_that_is_missing_or_empty_is_refused() {
     assert!(copy_database_files(&scratch.0.join("missing"), &scratch.0.join("copied")).is_err());
     assert!(copy_database_files(&scratch.0.join("empty"), &scratch.0.join("copied")).is_err());
 }
+
+#[test]
+fn signatures_are_read_only_from_databases_that_hold_extended_signatures_and_nothing_else() {
+    let directory = std::env::temp_dir().join(format!(
+        "harness-extended-signatures-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join("a.ndb"), "One:0:*:4142\n").unwrap();
+    fs::write(directory.join("b.ndb"), "Two:0:*:4344\n").unwrap();
+    let read = || {
+        Databases::read(&directory)
+            .unwrap()
+            .signatures_if_all_are_extended()
+            .unwrap()
+    };
+
+    let mut both = read().unwrap();
+    both.sort();
+    assert_eq!(
+        both,
+        vec!["One:0:*:4142".to_owned(), "Two:0:*:4344".to_owned()]
+    );
+    for other in ["own.sfp", "own.ftm", "own.ign2", "own.cvd", "own"] {
+        let other = directory.join(other);
+        fs::write(&other, "").unwrap();
+        assert_eq!(read(), None, "{}", other.display());
+        fs::remove_file(&other).unwrap();
+    }
+    std::os::unix::fs::symlink("a.ndb", directory.join("own.sfp")).unwrap();
+    assert_eq!(read(), None);
+    fs::remove_file(directory.join("own.sfp")).unwrap();
+    fs::create_dir(directory.join("more.ndb")).unwrap();
+    assert_eq!(read(), None);
+    fs::remove_dir_all(&directory).unwrap();
+}
