@@ -79,6 +79,8 @@ pub enum AdmittedCause {
     FlashContent,
     PdfStream,
     InstallShieldContent,
+    NsisFile,
+    NsisUninstaller,
 }
 
 struct VerifiedLink {
@@ -699,13 +701,13 @@ fn admitted_cause(
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, object-behind-an-end, tnef-content, zip-member-listed-behind-bytes, compressed-streams, binhex-content, symbian-content, active-mime-content, flash-content, zip-data-a-program-extracts, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, object-behind-an-end, tnef-content, zip-member-listed-behind-bytes, compressed-streams, nsis-file, nsis-uninstaller, binhex-content, symbian-content, active-mime-content, flash-content, zip-data-a-program-extracts, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
             )
         })?,
         _ => {
             return Err(malformed(
                 line,
-                "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, object-behind-an-end, tnef-content, zip-member-listed-behind-bytes, compressed-streams, binhex-content, symbian-content, active-mime-content, flash-content, zip-data-a-program-extracts, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
+                "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, object-behind-an-end, tnef-content, zip-member-listed-behind-bytes, compressed-streams, nsis-file, nsis-uninstaller, binhex-content, symbian-content, active-mime-content, flash-content, zip-data-a-program-extracts, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
             ));
         }
     };
@@ -777,7 +779,9 @@ impl Admission {
                 | AdmittedCause::SymbianContent
                 | AdmittedCause::ActiveMimeContent
                 | AdmittedCause::FlashContent
-                | AdmittedCause::ObjectBehindAnEnd,
+                | AdmittedCause::ObjectBehindAnEnd
+                | AdmittedCause::NsisFile
+                | AdmittedCause::NsisUninstaller,
                 _,
             ) => true,
         }
@@ -801,7 +805,7 @@ fn refuse_an_unverified_cause_naming_no_content(
 }
 
 impl AdmittedCause {
-    const ALL: [Self; 28] = [
+    const ALL: [Self; 30] = [
         Self::Zip64Entry,
         Self::PdfAttachment,
         Self::RarExtraContent,
@@ -830,6 +834,8 @@ impl AdmittedCause {
         Self::FlashContent,
         Self::PdfStream,
         Self::InstallShieldContent,
+        Self::NsisFile,
+        Self::NsisUninstaller,
     ];
 
     #[must_use]
@@ -863,6 +869,8 @@ impl AdmittedCause {
             Self::FlashContent => "flash-content",
             Self::PdfStream => "pdf-stream",
             Self::InstallShieldContent => "install-shield-content",
+            Self::NsisFile => "nsis-file",
+            Self::NsisUninstaller => "nsis-uninstaller",
         }
     }
 
@@ -905,6 +913,8 @@ impl AdmittedCause {
             Self::FlashContent => &[Extractor::FlashContent],
             Self::PdfStream => &[Extractor::PdfStreams],
             Self::InstallShieldContent => &[Extractor::InstallShieldContent],
+            Self::NsisFile => &[Extractor::NsisFiles],
+            Self::NsisUninstaller => &[Extractor::NsisUninstallers],
             Self::UpxLzmaImage => &[],
         }
     }
@@ -960,6 +970,8 @@ impl AdmittedCause {
             | Self::InstallShieldContent
             | Self::ZipMemberListedBehindBytes
             | Self::PdfStream
+            | Self::NsisFile
+            | Self::NsisUninstaller
             | Self::ZipDataAProgramExtracts => {
                 inside.is_some_and(|container| container.verified_causes.contains(&self))
                     && !link.extractors.is_empty()
@@ -995,6 +1007,8 @@ impl AdmittedCause {
             | Self::InstallShieldContent
             | Self::ZipMemberListedBehindBytes
             | Self::PdfStream
+            | Self::NsisFile
+            | Self::NsisUninstaller
             | Self::ZipDataAProgramExtracts => true,
             Self::Zip64Entry
             | Self::PdfAttachment
