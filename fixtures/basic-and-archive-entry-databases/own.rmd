@@ -1,0 +1,16 @@
+Own.Rmd.Any:*:*:*:*:*:*:*:*
+Own.Rmd.Check:0:^first\.txt$:39:39:30F4456D:*:1:*
+Own.Rmd.CheckTurned:*:*:*:*:6d45f430:*:*:*
+Own.Rmd.CheckOther:*:*:*:*:01020304:*:*:*
+Own.Rmd.Digest:*:^digested:*:*:04030201:*:*:*
+Own.Rmd.CheckBefore:*:^unchecked:*:*:30f4456d:*:*:*
+Own.Rmd.CheckItself:*:^unchecked:*:*:4501f03d:*:*:*
+Own.Rmd.Encrypted:1:*:*:*:*:*:*:*
+Own.Rmd.EncryptedOrNot:2:*:*:*:*:*:*:*
+Own.Rmd.EncryptedNoEntryIs:3:*:*:*:*:*:*:*
+Own.Rmd.MethodAndDepth:*:*:*:*:*:77:*:0
+Own.Rmd.PositionAny:*:*:*:*:*:*:4294967295:*
+Own.Rmd.PositionTwo:*:*:*:*:*:*:2:*
+Own.Rmd.SizeAnother:*:*:40:*:*:*:*:*
+Own.Rmd.SizeNoEntryHas:*:*:4294967295:*:*:*:*:*
+Own.Rmd.SizePast32Bits:*:*:4294967335:*:*:*:*:*
