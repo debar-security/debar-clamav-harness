@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+import json
+import re
+import sys
+
+USAGE = """usage: signatures-not-run ACCOUNT COMPILER_OUTPUT COMPILER_STATUS
+  Reads the ACCOUNT debar-compiler wrote and prints one Markdown line for each signature program that
+  does not run, each file whose signatures are left out, and each thing about the ACCOUNT that cannot
+  be read. When the compiler ended with another COMPILER_STATUS than 0, or left no readable ACCOUNT,
+  also the last line of COMPILER_OUTPUT. Every name is quoted. Ends with 0 only when COMPILER_STATUS
+  is 0, the ACCOUNT was read whole and there is nothing to print."""
+NAMED_AT_MOST = 40
+NEEDS_NAMED_AT_MOST = 6
+LONGEST_NAME = 80
+LONGEST_NEED = 100
+LONGEST_OUTPUT_LINE = 300
+LARGEST_COUNT = 2**64 - 1
+SIGNATURE_PROGRAMS = "signature programs"
+WAITING = "not yet runnable"
+COUNTED_AS = {"runnable": "runnable", "inert": "inert", WAITING: "not_yet_runnable"}
+LEFT_BY_THE_DATABASES = {"outside_functionality_level", "ignored", "switched_off"}
+
+
+class Unreadable(Exception):
+    pass
+
+
+def quoted(text, longest=LONGEST_NAME):
+    plain = re.sub(r"""[^A-Za-z0-9 ._,:;()/+'"-]""", "?", text)
+    if len(plain) > longest:
+        plain = plain[:longest] + "..."
+    return f"`{plain}`"
+
+
+def field(record, name, kind, where):
+    if not isinstance(record, dict):
+        raise Unreadable(f"{where} is not a record")
+    if name not in record:
+        raise Unreadable(f"{where} has no {quoted(name)}")
+    value = record[name]
+    if (
+        type(value) is not kind
+        or (kind is int and not 0 <= value <= LARGEST_COUNT)
+        or (kind is str and not value.strip())
+    ):
+        raise Unreadable(f"{where} has a {quoted(name)} of another form")
+    return value
+
+
+def awaited(program, where):
+    named = [
+        quoted(f"{field(need, 'kind', str, at)}: {field(need, 'name', str, at)}", LONGEST_NEED)
+        for index, need in enumerate(field(program, "awaits", list, where))
+        for at in [f"{where}.awaits[{index}]"]
+    ]
+    return joined(named)
+
+
+def needed(record, where):
+    needs = field(record, "needs", list, where)
+    if not all(isinstance(need, str) and need.strip() for need in needs):
+        raise Unreadable(f"{where} has a {quoted('needs')} of another form")
+    return joined([quoted(need, LONGEST_NEED) for need in needs])
+
+
+def joined(needs):
+    if not needs:
+        return "something the account does not name"
+    more = len(needs) - NEEDS_NAMED_AT_MOST
+    return ", ".join(needs[:NEEDS_NAMED_AT_MOST]) + (f" and {more} more" if more > 0 else "")
+
+
+class Programs:
+    def __init__(self):
+        self.running = set()
+        self.waiting = set()
+
+
+class Reading:
+    def __init__(self):
+        self.unreadable = []
+        self.left_out = []
+
+    def part(self, read, *arguments):
+        try:
+            return read(*arguments)
+        except Unreadable as reason:
+            self.unreadable.append(f"the account cannot be relied on: {reason}")
+            return None
+
+    def program(self, program, where, counted, listed):
+        container = field(program, "container", str, where)
+        identifier = field(program, "identifier", str, where)
+        state = field(program, "state", str, where)
+        counted[state] = counted.get(state, 0) + 1
+        if state in ("runnable", "inert"):
+            listed.running.add((container, identifier))
+            return
+        listed.waiting.add((container, identifier))
+        named = f"the signature program {quoted(identifier)} in {quoted(container)} is {quoted(state)}"
+        if state != WAITING and "awaits" not in program:
+            self.left_out.append(named)
+            return
+        try:
+            self.left_out.append(f"{named} and waits for {awaited(program, where)}")
+        except Unreadable:
+            self.left_out.append(named)
+            raise
+
+    def programs(self, account, listed):
+        report = field(account, "signature_programs", dict, "the account")
+        programs = field(report, "programs", list, "signature_programs")
+        if not programs:
+            raise Unreadable("it lists no signature program at all")
+        counted = {}
+        for index, program in enumerate(programs):
+            self.part(self.program, program, f"signature_programs.programs[{index}]", counted, listed)
+        for state, name in COUNTED_AS.items():
+            stated = field(report, name, int, "signature_programs")
+            if stated != counted.get(state, 0):
+                raise Unreadable(f"it counts {stated} programs as {name} and lists {counted.get(state, 0)}")
+
+    def program_file(self, file, where, listed):
+        if field(file, "kind", str, where) != SIGNATURE_PROGRAMS:
+            return
+        container = field(file, "file", str, where)
+        member = file.get("member")
+        identifier = container if member is None else field(file, "member", str, where)
+        if (container, identifier) in listed.waiting:
+            return
+        outcomes = field(file, "outcomes", dict, where)
+        given = {outcome for outcome in outcomes if field(outcomes, outcome, int, where) > 0}
+        runs = (container, identifier) in listed.running
+        if given == {"compiled"} if runs else given and given <= LEFT_BY_THE_DATABASES:
+            return
+        said = ", ".join(quoted(outcome) for outcome in sorted(given)[:NEEDS_NAMED_AT_MOST]) or "nothing"
+        self.left_out.append(
+            f"the signature program {quoted(identifier)} in {quoted(container)} is "
+            f"{'listed as one that runs' if runs else 'not listed'}, and its lines are accounted for as {said}"
+        )
+
+    def files(self, account, listed):
+        files = field(account, "files", list, "the account")
+        if not files:
+            raise Unreadable("it lists no file at all")
+        for index, file in enumerate(files):
+            self.part(self.program_file, file, f"files[{index}]", listed)
+
+    def signatures_of(self, record, where, listed):
+        file = field(record, "file", str, where)
+        lines = field(record, "lines", int, where)
+        holds = field(record, "holds", str, where)
+        switched_off = field(record, "switched_off", bool, where)
+        if field(record, "damaged", bool, where) or switched_off:
+            return 0
+        member = record.get("member")
+        if member is not None:
+            member = field(record, "member", str, where)
+        if holds == SIGNATURE_PROGRAMS and (file, member or file) in listed.waiting:
+            return lines
+        place = quoted(file) if member is None else f"{quoted(member)} in {quoted(file)}"
+        named = f"{lines} lines of {place} ({quoted(holds)}) are left out"
+        if record.get("needs"):
+            named += f" and wait for {needed(record, where)}"
+        self.left_out.append(named)
+        return lines
+
+    def signatures(self, account, listed):
+        records = field(account, "signatures_left_out", list, "the account")
+        counted = [
+            self.part(self.signatures_of, record, f"signatures_left_out[{index}]", listed)
+            for index, record in enumerate(records)
+        ]
+        if None in counted:
+            return
+        totals = field(account, "line_totals", dict, "the account")
+        stated = field(totals, "not_yet_compiled", int, "line_totals")
+        if stated != sum(counted):
+            raise Unreadable(f"it counts {stated} lines as not_yet_compiled and lists {sum(counted)}")
+
+
+def opened(path):
+    try:
+        with open(path, "rb") as file:
+            account = json.loads(file.read().decode("utf-8"))
+    except OSError as error:
+        raise Unreadable(f"it could not be opened ({quoted(error.strerror or 'no reason given')})") from error
+    except (ValueError, RecursionError) as error:
+        raise Unreadable("it is not whole JSON") from error
+    if not isinstance(account, dict):
+        raise Unreadable("it is not a record")
+    return account
+
+
+def last_said(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as file:
+            lines = [line.strip() for line in file if line.strip()]
+    except OSError:
+        return []
+    return [f"the compiler's last words were {quoted(lines[-1], LONGEST_OUTPUT_LINE)}"] if lines else []
+
+
+def lines_about(account_path, output_path, compiler_status):
+    reading = Reading()
+    failed = [] if compiler_status == "0" else [f"the compiler failed with exit status {compiler_status}"]
+    account = reading.part(opened, account_path)
+    if account is not None:
+        listed = Programs()
+        reading.part(reading.programs, account, listed)
+        reading.part(reading.files, account, listed)
+        reading.part(reading.signatures, account, listed)
+    said = last_said(output_path) if failed or account is None else []
+    return failed + bounded(reading.left_out) + bounded(reading.unreadable) + said
+
+
+def bounded(lines):
+    more = len(lines) - NAMED_AT_MOST
+    return lines[:NAMED_AT_MOST] + ([f"and {more} more"] if more > 0 else [])
+
+
+def main(arguments):
+    if len(arguments) != 3 or not re.fullmatch("[0-9]{1,3}", arguments[2]):
+        print(USAGE, file=sys.stderr)
+        return 2
+    lines = lines_about(*arguments)
+    for line in lines:
+        print(f"- {line}")
+    return 1 if lines else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,143 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import io
+import struct
+import sys
+import zipfile
+
+destination = sys.argv[1]
+PROGRAM, LIBRARY = 0x0102, 0x2102
+CODE, WRITABLE, DATA, CARRIER = 0x60000020, 0xE0000020, 0xC0000040, 0xE0000060
+CALL_OF_A = bytes.fromhex("e82c610000")
+CALL_OF_B = bytes.fromhex("e804720000")
+
+
+def program(sections, entry, planted, characteristics=PROGRAM, stack=0x100000, alignment=0x200, length=None, magic=0x10B):
+    file = bytearray(length or max(at + size for _, _, at, size, _ in sections))
+    file[:2] = b"MZ"
+    struct.pack_into("<I", file, 0x3C, 0x80)
+    file[0x80:0x84] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", file, 0x84, 0x14C, len(sections), 0, 0, 0, 0xE0, characteristics)
+    struct.pack_into("<H", file, 0x98, magic)
+    for at, field in ((16, entry), (28, 0x400000), (32, 0x1000), (36, alignment), (56, 0x1000000), (60, 0x400), (68, 2), (72, stack)):
+        struct.pack_into("<I", file, 0x98 + at, field)
+    for number, (place, in_memory, at, size, flags) in enumerate(sections):
+        struct.pack_into("<8sIIIIIIHHI", file, 0x178 + 40 * number, b"part%d" % number, in_memory, place, size, at, 0, 0, 0, 0, flags)
+    for at, content in planted:
+        file[at:at + len(content)] = content
+    return bytes(file)
+
+
+def keys(third=0xB8):
+    pairs = ((0x11223344, 0x505A4F), (0x55667788, 0xFFFFB), (0x99AABBCC, third))
+    return b"GetProcAddress\0" + b"".join(struct.pack("<II", key, key ^ hidden) for key, hidden in pairs)
+
+
+def parite(**changes):
+    third = changes.pop("third", 0xB8)
+    sections = [(0x1000, 0x1000, 0x400, 0x200, CODE), (0x2000, 0x2000, 0x600, 0x1000, WRITABLE)]
+    return program(sections, 0x2000, [(0x800, keys(third))], **changes)
+
+
+KRIZ_CODE = bytes.fromhex("909c60 48 e800000000 5d 81c001020304 b9d20f0000 4e 3e80b50102030455 4d 49 75f4")
+
+
+def kriz(code=KRIZ_CODE, **changes):
+    sections = [(0x1000, 0x1000, 0x400, 0x200, CODE), (0x2000, 0x2000, 0x600, 0x1200, WRITABLE)]
+    return program(sections, 0x2000, [(0x600, code)], **changes)
+
+
+def magistr(in_memory, size, from_the_end, call, **changes):
+    sections = [(0x1000, 0x1000, 0x400, 0x200, CODE), (0x2000, in_memory, 0x600, size, changes.pop("flags", DATA))]
+    return program(sections, 0x1000, [(0x600 + size - from_the_end + 0x10, call)], **changes)
+
+
+def damaged_magistr(in_memory, from_the_end, call):
+    sections = [(0x1000, 0x1000, 0x401, 0x200, CODE), (0x2000, in_memory, 0x601, 0x80000002, DATA)]
+    return program(sections, 0, [(0x9000 - from_the_end + 0x10, call)], alignment=0x80000001, length=0x9601)
+
+
+def polipos(prologue=bytes.fromhex("558bec60"), **changes):
+    sections = [(0x1000, 0x1000, 0x400, 0x1000, CODE), (0x100000, 0x1000, 0x1400, 0x200, DATA),
+                (0x200000, 0xC000, 0x1600, 0xC000, CARRIER)]
+    call = b"\xe8" + struct.pack("<I", 0x200040 - 0x1105)
+    return program(sections, 0x1000, [(0x500, call), (0x1640, prologue)], **changes)
+
+
+def cursor(size, tag=b"RIFF", order="<", form=b"ACON", ahead=b""):
+    contents = form + ahead + b"anih" + struct.pack(order + "I", size) + bytes(size + size % 2)
+    return tag + struct.pack(order + "I", len(contents)) + contents
+
+
+DECRYPTOR = bytes.fromhex("2ac1c0c0f5c0c8ecfec8fec8fec8fec8fec8fec8fec8fec8fec8fec8fec8fec8fec8fec8fec8fec8fec8fec89090f8f8")
+
+
+def yc(ends_past_four_gibibytes, count=0xB97, length=None):
+    stub = bytearray(b"\x90" * 0x66)
+    stub[0:15] = bytes.fromhex("558bec53565760e8000000005d81ed")
+    struct.pack_into("<I", stub, 0x0F, 0x40218C)
+    stub[0x13:0x18] = b"\xb9" + struct.pack("<I", count)
+    stub[0x18:0x1E] = bytes.fromhex("81e900000000")
+    stub[0x1E:0x26] = bytes.fromhex("8bd581c2") + struct.pack("<I", 0x4021E6)
+    stub[0x26:0x33] = bytes.fromhex("8d3a8bf733c0eb0490eb01c2ac")
+    stub[0x33:0x63] = DECRYPTOR
+    stub[0x63:0x66] = bytes.fromhex("aae2cc")
+    place = (ends_past_four_gibibytes - 0xC6 - count) & 0xFFFFFFFF
+    sections = [(0x1000, 0x3000, 0x400, 0x3000, WRITABLE), (0x1000, 0x1000, place, 0, WRITABLE)]
+    file = program(sections, 0x1060, [(0x460, bytes(stub))], alignment=1, length=0x3400)
+    return file[:length]
+
+
+def zipped(name, content):
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as file:
+        file.writestr(zipfile.ZipInfo(name), content)
+    return archive.getvalue()
+
+
+A = (0x81EC, 0x8000, 0x7000, CALL_OF_A)
+B = (0x81ED, 0x9000, 0x8000, CALL_OF_B)
+GROUP = b"LIST\0\0\0\0fram"
+FILES = {
+    "parite.exe": parite(),
+    "parite-with-another-key.exe": parite(third=0xB9),
+    "parite-in-a-library.dll": parite(characteristics=LIBRARY),
+    "parite-in-64-bits.exe": parite(magic=0x20B),
+    "kriz.exe": kriz(),
+    "kriz-in-a-library.dll": kriz(characteristics=LIBRARY),
+    "kriz-that-counts-another-register.exe": kriz(KRIZ_CODE.replace(b"\x49\x75", b"\x4a\x75")),
+    "magistr-a.exe": magistr(*A),
+    "magistr-a-read-only.exe": magistr(*A, flags=0x40000040),
+    "magistr-a-damaged.exe": damaged_magistr(0x81EC, 0x7000, CALL_OF_A),
+    "magistr-b.exe": magistr(*B),
+    "magistr-b-with-the-call-of-a.exe": magistr(*B[:3], CALL_OF_A),
+    "magistr-b-damaged.exe": damaged_magistr(0x81ED, 0x8000, CALL_OF_B),
+    "polipos.exe": polipos(),
+    "polipos-with-a-small-stack.exe": polipos(stack=0x7FFFF),
+    "polipos-with-another-start.exe": polipos(bytes.fromhex("558bec61")),
+    "polipos.zip": zipped("polipos.exe", polipos()),
+    "kriz-behind-other-bytes.bin": b"\x90" * 600 + kriz(),
+    "cursor.ani": cursor(36),
+    "cursor-with-a-large-header.ani": cursor(1000),
+    "cursor-with-no-header-bytes.ani": cursor(0),
+    "cursor-highest-byte-first.ani": cursor(40, b"RIFX", ">"),
+    "cursor-in-999-groups.ani": cursor(40, ahead=GROUP * 999),
+    "cursor-in-1000-groups.ani": cursor(40, ahead=GROUP * 1000),
+    "cursor.zip": zipped("cursor.ani", cursor(40)),
+    "yc-ending-at-4-gibibytes.exe": yc(0),
+    "yc-ending-past-4-gibibytes.exe": yc(0xB96),
+    "yc-ending-before-4-gibibytes.exe": yc(-1),
+    "yc-ending-with-the-file.exe": yc(0x600, length=0x600),
+    "yc-ending-past-the-file.exe": yc(0x600, length=0x5FF),
+    "yc.zip": zipped("yc.exe", yc(0)),
+    "sound.wav": cursor(40, form=b"WAVE"),
+}
+for name, content in FILES.items():
+    with open(f"{destination}/built-in-{name}", "wb") as file:
+        file.write(content)
+PYTHON
