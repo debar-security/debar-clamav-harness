@@ -102,7 +102,9 @@ on:
           packed-executables (32-bit Windows executables packed by UPX, and the reference's own
           samples of each packer it unpacks, decoded from its pinned source), own-types (archives
           before, beside and after the marks of an operator's own file types, to scan with the
-          databases fixtures/own-types-databases), body-parts (files for body signatures whose parts
+          databases fixtures/own-types-databases), macros-and-inner-boundaries (binary data for
+          signatures that count what follows a match or test the byte beside a part, to scan with
+          the databases fixtures/macros-and-inner-boundaries-databases), body-parts (files for body signatures whose parts
           stand at a bounded distance, to scan with the databases fixtures/body-parts-databases),
           forgotten-first-parts (such files where the reference forgets the first part, to scan with
           the databases fixtures/forgotten-first-parts-databases), types-never-scanned (files the
