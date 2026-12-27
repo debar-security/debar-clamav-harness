@@ -28,6 +28,9 @@ FILES = {
     "lone-byte": b"<=.a.\0\0AAAAAAA.",
     "zeros-first": b">?\0\0\0\0\0\0A\0\0.",
     "zeros-before": b"@A\0\0\0\0,-./.",
+    "both-forms": b"h\0i\0hiabAa\0b\0A\0a\0\0\0b\0.",
+    "both-forms-in-either-case": b"j\0k\0jkabAa\0b\0A\0a\0\0\0b\0.",
+    "boundary-and-lone-byte": b"no.a.\0\0AAAAAAA.",
 }
 
 for name, content in FILES.items():

@@ -1251,6 +1251,7 @@ fn a_debar_only_bound_debar_names_is_a_difference_and_never_left_to_the_run() {
         Limit::ProgramBuffers,
         Limit::HeldTypeFinds,
         Limit::TypeFindsLeftOut,
+        Limit::Results,
         Limit::RegeneratedReadingMemory,
         Limit::SolidBlocksKept,
         Limit::Picture,

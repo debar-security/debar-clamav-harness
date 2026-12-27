@@ -30,14 +30,21 @@
 {"name": "the forms of regular expressions", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "regular-expressions", "databases": "fixtures/regular-expression-databases"}
 {"name": "hashes of import tables", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "import-tables", "databases": "fixtures/import-tables-databases"}
 {"name": "the hashes in .ioc documents", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "indicators", "databases": "fixtures/indicator-databases"}
+{"name": "programs whose icon a signature or a signature program compares", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "icon-comparing-programs"}
 {"name": "the links in mail", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "mail-links", "databases": "fixtures/mail-links-databases"}
 {"name": "signatures naming the kinds that hold what they match", "known-differences": "debar-known-differences-nested-kinds.jsonl", "fixture-sets": "nested-kinds", "databases": "fixtures/nested-kinds-databases"}
 {"name": "web pages in unusual spellings", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "odd-pages", "databases": "fixtures/odd-pages-databases"}
 {"name": "web pages in unusual spellings, without every match", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "odd-pages", "databases": "fixtures/odd-pages-databases", "matching": "first"}
+{"name": "web pages in UTF-16 and UTF-32", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "wide-pages", "databases": "fixtures/wide-pages-databases"}
+{"name": "web pages in UTF-16 and UTF-32, without every match", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "wide-pages", "databases": "fixtures/wide-pages-databases", "matching": "first"}
+{"name": "web pages in UTF-16 and UTF-32, with databases that switch their reading off", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "wide-pages", "databases": "fixtures/wide-pages-read-as-text-databases"}
 {"name": "several programs that take long in one archive", "known-differences": "debar-known-differences-several-programs.jsonl", "fixture-sets": "several-programs"}
 {"name": "small GIF pictures", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "small-gifs", "databases": "fixtures/small-gifs-databases"}
 {"name": "small GIF pictures, without every match", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "small-gifs", "databases": "fixtures/small-gifs-databases", "matching": "first"}
 {"name": "web pages whose regular expression searches are long", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "long-searches"}
+{"name": "randomised bzip2 blocks", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "randomised-bzip2"}
+{"name": "randomised bzip2 blocks, without every match", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "randomised-bzip2", "matching": "first"}
+{"name": "7z archives packed with PPMd at 7-Zip's highest levels", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "7z-ppmd"}
 {"name": "the CPIO fixtures", "known-differences": "debar-known-differences-cpio.jsonl", "fixture-sets": "cpio"}
 {"name": "the CPIO fixtures, without every match", "known-differences": "debar-known-differences-cpio.jsonl", "fixture-sets": "cpio", "matching": "first"}
 {"name": "the compiled AutoIt scripts", "known-differences": "debar-known-differences-autoit.jsonl", "fixture-sets": "autoit"}
@@ -53,6 +60,7 @@
 {"name": "every fixture, raw-only, under lowered limits", "known-differences": "debar-known-differences-scan-core.jsonl", "fixture-sets": "basic scan-core containers types-never-scanned", "scan-options": "--raw-only --max-files 2 --max-scan-size 200000 --max-file-size 2000000"}
 {"name": "every fixture, raw-only, under lowered limits, without every match", "known-differences": "debar-known-differences-scan-core.jsonl", "fixture-sets": "basic scan-core containers types-never-scanned", "scan-options": "--raw-only --max-files 2 --max-scan-size 200000 --max-file-size 2000000", "matching": "first"}
 {"name": "the files packaged in OLE2 documents", "known-differences": "debar-known-differences-ole2.jsonl", "fixture-sets": "ole2"}
+{"name": "the macros in OLE2 documents", "known-differences": "debar-known-differences-ole2.jsonl", "fixture-sets": "macros"}
 {"name": "the parts of OLE2 documents the reference leaves out, with the extra content no comparison has proved yet", "known-differences": "debar-known-differences-ole2.jsonl", "fixture-sets": "ole2-parts", "debar-options": "--unproved-extra-content", "expectations": "debar-expected-ole2-parts.jsonl debar-refused-ole2-parts.jsonl"}
 {"name": "the parts of OLE2 documents the reference leaves out, in a normal scan", "known-differences": "debar-known-differences-ole2.jsonl", "fixture-sets": "ole2-parts", "expectations": "debar-refused-ole2-parts-in-a-normal-scan.jsonl debar-refused-ole2-parts.jsonl"}
 {"name": "the OLE2 documents encrypted with the default password", "known-differences": "debar-known-differences-ole2.jsonl", "fixture-sets": "default-password"}

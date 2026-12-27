@@ -1,0 +1,99 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import bz2
+import io
+import itertools
+import sys
+import tarfile
+import zlib
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from randomised_bzip2 import BYTES_FROM_ONE_FLIPPED_BIT_TO_THE_NEXT, bzip2_stream, flipped_places
+from zip_archives import Member, archive
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+BZIP2_METHOD = 12
+RANDOMISED, ORDINARY = True, False
+PAST_THE_TABLE = sum(BYTES_FROM_ONE_FLIPPED_BIT_TO_THE_NEXT) + 3_000
+
+
+def write(name, content):
+    with open(f"{destination}/randomised-bzip2-{name}", "wb") as file:
+        file.write(content)
+
+
+def filler(length, seed):
+    lines, size = [], 0
+    for line in itertools.count():
+        lines.append(f"line {line % 997} of {seed}, which nothing detects.\n".encode())
+        size += len(lines[-1])
+        if size >= length:
+            return b"".join(lines)[:length]
+
+
+def detected(seed, flipped_one=0, length=None):
+    place = next(itertools.islice(flipped_places(sys.maxsize), flipped_one, None))
+    start = place - len(GENERIC) // 2
+    length = length or place + 300
+    return filler(start, seed) + GENERIC + filler(length - start - len(GENERIC), f"what follows in {seed}")
+
+
+def stream(*blocks, **damage):
+    written = bzip2_stream(*blocks, **damage)
+    if not damage and bz2.decompress(written) != b"".join(content for content, _ in blocks):
+        raise ValueError("libbz2 reads something else than what was written")
+    return written
+
+
+def zip_of(name, content, packed):
+    member = Member(name, content, method=BZIP2_METHOD, flags=0)
+    member.data = packed
+    member.told = (zlib.crc32(content), len(packed), len(content))
+    return archive(member)
+
+
+def tar_of(name, content):
+    written = io.BytesIO()
+    with tarfile.open(fileobj=written, mode="w", format=tarfile.USTAR_FORMAT) as members:
+        member = tarfile.TarInfo(name)
+        member.size = len(content)
+        members.addfile(member, io.BytesIO(content))
+    return written.getvalue()
+
+
+BEFORE = filler(900, "the first block")
+AFTER = filler(900, "the last block")
+ALONE = detected("the only block")
+ONE_BLOCK = stream((ALONE, RANDOMISED))
+
+write("one-block.bz2", ONE_BLOCK)
+write(
+    "in-the-randomised-one-of-three-blocks.bz2",
+    stream((BEFORE, ORDINARY), (detected("the middle block"), RANDOMISED), (AFTER, ORDINARY)),
+)
+write(
+    "in-an-ordinary-block-behind-a-randomised-one.bz2",
+    stream((BEFORE, RANDOMISED), (detected("an ordinary block"), ORDINARY), (AFTER, RANDOMISED)),
+)
+write(
+    "past-the-table-of-distances.bz2",
+    stream((
+        detected("a long block", len(BYTES_FROM_ONE_FLIPPED_BIT_TO_THE_NEXT) + 1, PAST_THE_TABLE),
+        RANDOMISED,
+    )),
+)
+write("in-a-tar.tar", tar_of("inside.bz2", ONE_BLOCK))
+write("in-a-zip.zip", zip_of("inside.bin", ALONE, ONE_BLOCK))
+write("a-wrong-block-check.bz2", stream((ALONE, RANDOMISED), wrong_check_in=0))
+write(
+    "a-wrong-check-behind-a-whole-block.bz2",
+    stream((ALONE, RANDOMISED), (AFTER, RANDOMISED), wrong_check_in=1),
+)
+PYTHON

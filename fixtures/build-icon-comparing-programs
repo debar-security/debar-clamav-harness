@@ -1,0 +1,95 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import struct
+import sys
+
+destination = sys.argv[1]
+SIDE = 32
+WHITE = 0xFFFFFF
+LIKE_A_DOCUMENT = [
+    (6, 13, 25, 28, 0x38C724), (13, 28, 23, 26, WHITE), (19, 25, 26, 28, 0), (29, 17, 30, 18, 0x808080),
+    (19, 18, 27, 24, 0x20607A), (7, 11, 22, 21, 0x8F6C38), (22, 18, 30, 32, 0x83FB8A), (5, 16, 11, 17, 0),
+    (8, 19, 14, 23, 0x3268CD), (9, 21, 28, 30, 0x83A77E), (6, 28, 8, 29, WHITE), (24, 16, 26, 23, 0xEC6BAF),
+    (19, 30, 32, 32, WHITE), (18, 26, 32, 28, 0x9D6E5F), (29, 18, 30, 23, WHITE), (23, 30, 29, 32, 0xF088D4),
+    (5, 26, 24, 27, WHITE), (17, 10, 22, 11, 0x808080),
+]
+LIKE_NOTHING_LISTED = [(0, 0, SIDE, SIDE, WHITE), (12, 12, 20, 20, 0x10F010)]
+ENTRY_A_PROGRAM_WAITS_FOR = bytes.fromhex(
+    "60be001041008dbe0010feff57eb0b908a064688074701db75078b1e83eefc11db72edb801000000"
+    "01db75078b1e83eefc11db11c001")
+ENTRY_A_SIGNATURE_WAITS_FOR = bytes.fromhex("e9dfc40000b409ba0b01cd21b44ccd21")
+ANOTHER_ENTRY = b"\xc3"
+PLACE = 0x1000
+RESOURCES = 0x2000
+
+
+def picture(rectangles):
+    rows = [[WHITE] * SIDE for _ in range(SIDE)]
+    for left, top, right, bottom, colour in rectangles:
+        for y in range(top, bottom):
+            for x in range(left, right):
+                rows[y][x] = colour
+    header = struct.pack("<IiiHHIIiiII", 40, SIDE, 2 * SIDE, 1, 24, 0, 0, 0, 0, 0, 0)
+    colours = b"".join(struct.pack("<I", colour)[:3] for row in reversed(rows) for colour in row)
+    return header + colours + bytes(SIDE * SIDE // 8)
+
+
+def resources(icon):
+    group = struct.pack("<HHH", 0, 1, 1) + struct.pack("<BBBBHHIH", SIDE, SIDE, 0, 0, 1, 24, len(icon), 1)
+
+    def directory(entries):
+        return struct.pack("<IIHHHH", 0, 0, 0, 0, 0, len(entries)) + b"".join(
+            struct.pack("<II", *entry) for entry in entries)
+
+    folder = 1 << 31
+    kinds = directory([(3, folder | 32), (14, folder | 80)])
+    below = b""
+    for kind, record in ((32, 128), (80, 144)):
+        below += directory([(1, folder | (kind + 24))]) + directory([(0x409, record)])
+    icon_at = 160
+    group_at = icon_at + len(icon)
+    records = (struct.pack("<IIII", RESOURCES + icon_at, len(icon), 0, 0)
+               + struct.pack("<IIII", RESOURCES + group_at, len(group), 0, 0))
+    return kinds + below + records + icon + group
+
+
+def program(entry, icon, characteristics=0x0102):
+    held = resources(picture(icon))
+    length = -(-len(held) // 0x200) * 0x200
+    file = bytearray(RESOURCES + length)
+    file[:2] = b"MZ"
+    struct.pack_into("<I", file, 0x3C, 0x40)
+    file[0x40:0x44] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", file, 0x44, 0x14C, 2, 0, 0, 0, 0xE0, characteristics)
+    struct.pack_into("<H", file, 0x58, 0x10B)
+    struct.pack_into("<I", file, 0x68, PLACE)
+    struct.pack_into("<III", file, 0x74, 0x400000, 0x1000, 0x200)
+    struct.pack_into("<II", file, 0x90, RESOURCES + -(-length // 0x1000) * 0x1000, 0x1000)
+    struct.pack_into("<H", file, 0x9C, 2)
+    struct.pack_into("<I", file, 0xB4, 16)
+    struct.pack_into("<II", file, 0xC8, RESOURCES, len(held))
+    struct.pack_into("<8sIIIIIIHHI", file, 0x138, b".text", 0x1000, PLACE, 0x1000, PLACE, 0, 0, 0, 0, 0x60000020)
+    struct.pack_into("<8sIIIIIIHHI", file, 0x160, b".rsrc", length, RESOURCES, length, RESOURCES, 0, 0, 0, 0,
+                     0x40000040)
+    file[PLACE:PLACE + len(entry)] = entry
+    file[RESOURCES:RESOURCES + len(held)] = held
+    return bytes(file)
+
+
+def write(name, content):
+    with open(f"{destination}/icon-{name}", "wb") as file:
+        file.write(content)
+
+
+write("a-program-asks-about.exe", program(ENTRY_A_PROGRAM_WAITS_FOR, LIKE_A_DOCUMENT))
+write("a-program-asks-about-but-is-not-listed.exe", program(ENTRY_A_PROGRAM_WAITS_FOR, LIKE_NOTHING_LISTED))
+write("a-program-asks-about-in-a-library.dll", program(ENTRY_A_PROGRAM_WAITS_FOR, LIKE_A_DOCUMENT, 0x2102))
+write("a-signature-asks-about.exe", program(ENTRY_A_SIGNATURE_WAITS_FOR, LIKE_A_DOCUMENT))
+write("a-signature-asks-about-but-is-not-listed.exe", program(ENTRY_A_SIGNATURE_WAITS_FOR, LIKE_NOTHING_LISTED))
+write("nothing-asks-about.exe", program(ANOTHER_ENTRY, LIKE_A_DOCUMENT))
+PYTHON
