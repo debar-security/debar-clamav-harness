@@ -1,0 +1,37 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from flash_files import background, binary_data, flash_file, sprite
+from ole2_documents import filler
+from zip_archives import Member, archive
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as written:
+        written.write(content)
+
+
+def detected(about):
+    return filler(700, about) + GENERIC + filler(300, f"after {about}")
+
+
+archived = archive(Member("member.bin", detected("a member of a carried archive"), flags=0))
+
+for form in ("FWS", "CWS", "ZWS"):
+    named = form.lower()
+    write(f"flash-{named}-carries-an-archive.swf", flash_file(background(), binary_data(archived), form=form))
+    write(f"flash-{named}-carries-an-archive-in-a-sprite.swf", flash_file(sprite(background(), binary_data(archived)), form=form))
+    write(f"flash-{named}-carries-a-stored-file.swf", flash_file(background(), binary_data(detected("a carried file")), form=form))
+write("flash-the-carried-archive-alone.zip", archived)
+PYTHON

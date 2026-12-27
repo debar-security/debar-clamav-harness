@@ -1,0 +1,9 @@
+Own.Group.One:0:$1$:464f4c4c
+Own.Group.AnotherOfOne:0:$1$:4c41544552
+Own.Group.Two:0:$2$:53454e44
+Own.Group.OfWebPages:3:$1$:57454250
+Own.Boundary.Word:0:*:574f524445444745(W){0-4}4e455854
+Own.Boundary.WordBefore:0:*:4245464f52452a2a*(W)4e4558544f4e45
+Own.Boundary.Line:0:*:4c494e4545444745(L){1-3}41465445524c494e45
+Own.Boundary.Punctuation:0:*:50554e4354(B){1-2}(B)5455524544
+Own.Boundary.NotAWord:0:*:4e4f54574f5244!(W){0-2}4e4f544146544552

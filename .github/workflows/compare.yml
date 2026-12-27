@@ -75,11 +75,13 @@ on:
         description: >-
           Without inputs-directory or built-target, the fixture sets to build and scan, separated
           by spaces: basic (the harness's own fixtures), scan-core (binary data, compiled Python,
-          AI models, ignored kinds, objects at offsets and handler-type rescans), containers
+          AI models, objects at offsets and handler-type rescans), containers
           (archives, documents and executables), cpio (CPIO archives of every variant, with
           damaged headers, nested archives and large entries), autoit (compiled AutoIt scripts of
           both formats, whole, damaged, nested and in a program), ole2 (Word, Excel and PowerPoint
-          documents with packaged files, whole and damaged), ole2-parts (OLE2 documents holding
+          documents with packaged files, whole and damaged), macros (OLE2 documents whose
+          macros only a VBA project's compiled stream or a Word 6 document leads to), default-password
+          (OLE2 documents encrypted with the default password), ole2-parts (OLE2 documents holding
           parts the reference leaves out, and three that hold none), tnef (TNEF files whose attached
           files the reference takes out, joins, throws away or gives up), tnef-content (TNEF
           files holding what the reference leaves out, and others that hold nothing of it),
@@ -100,23 +102,43 @@ on:
           packed-executables (32-bit Windows executables packed by UPX, and the reference's own
           samples of each packer it unpacks, decoded from its pinned source), own-types (archives
           before, beside and after the marks of an operator's own file types, to scan with the
-          databases fixtures/own-types-databases), basic-and-archive-entry-signatures (files,
+          databases fixtures/own-types-databases), macros-and-inner-boundaries (binary data for
+          signatures that count what follows a match or test the byte beside a part, to scan with
+          the databases fixtures/macros-and-inner-boundaries-databases), body-parts (files for body signatures whose parts
+          stand at a bounded distance, to scan with the databases fixtures/body-parts-databases),
+          forgotten-first-parts (such files where the reference forgets the first part, to scan with
+          the databases fixtures/forgotten-first-parts-databases), types-never-scanned (files the
+          databases type so that the reference matches nothing of them), basic-and-archive-entry-signatures (files,
           a page, archives and mail for each condition of a .db, .sdb, .zmd, .rmd or .cdb line, to scan with
-          the databases fixtures/basic-and-archive-entry-databases), mail-links (messages with links for each
+          the databases fixtures/basic-and-archive-entry-databases), regular-expressions (for each form of a regular
+          expression a file it matches and one it does not, archives with such entry names, and mail with such links, to scan with the databases
+          fixtures/regular-expression-databases), import-tables (Windows
+          programs for each form of an import table, to scan with the databases
+          fixtures/import-tables-databases), indicators (files whose
+          hashes the .ioc documents of fixtures/indicator-databases state, to scan with those),
+          mail-links (messages with links for each
           kind of line in the lists of monitored and allowed addresses, and others no line
             reports, to scan with the databases fixtures/mail-links-databases), disk-images (ISO 9660 and
             UDF disk images with files the reference leaves out, and those it reads whole), pdf-streams (PDFs with an
-          attached file the reference does not read whole, and look-alikes it does), zip-damage (ZIP and
+          attached file the reference does not read whole, and look-alikes it does),
+          pdf-objects-past-the-count (PDFs with the same content before and past the 65,536 objects
+          the reference reads), zip-damage (ZIP and
           Office Open XML archives with a member whose compressed data is damaged part way, and
           the look-alikes the reference scans or that hold nothing to scan), zip-behind-bytes (ZIP
           archives behind other bytes, such as Java module files, with members only the directory
           tells of, and the look-alikes that hold none), zip-behind-bytes-told-otherwise (such
           archives whose end records do not agree), compressed-streams (bzip2
-            and xz files with streams the reference leaves out, and others with none), binhex (BinHex 4.0 files whose
+            and xz files with streams the reference leaves out, and others with none), nsis (NSIS
+          installers with files the reference leaves out or with an uninstaller, and those it reads
+          whole, to scan with the databases fixtures/nsis-databases), binhex (BinHex 4.0 files whose
           forks both scanners read), binhex-content (such files holding what the reference leaves
           out, and others that hold nothing of it), symbian (Symbian packages of the older
           form whose files both scanners read), symbian-content (packages of both forms holding what
-          the reference leaves out, and others that hold nothing of it), install-shield (InstallShield packages, records
+          the reference leaves out, and others that hold nothing of it), active-mime-content (ActiveMime
+          files, which Word, Excel and PowerPoint pack macros in, and others that pack nothing, beside
+          the same documents unpacked), flash (Flash files whose carried files the reference finds
+          too), flash-content (Flash files that carry files, and others that
+          carry none, beside the same files alone), install-shield (InstallShield packages, records
           and cabinets both scanners read), install-shield-content (setup streams, cabinets and
           others holding what the reference leaves out, and some that hold nothing of it), zip-read-by-programs
           (ZIP archives with a member programs in use extract and the reference does not, and the
@@ -128,8 +150,16 @@ on:
           the databases fixtures/odd-pages-databases), nested-kinds (files within files, to scan with
           the databases fixtures/nested-kinds-databases), several-programs (archives of executables
           that keep a bytecode program busy for long, before one another program names),
+          small-gifs (GIF pictures of a few pixels a side, to scan with the databases
+          fixtures/small-gifs-databases), long-searches (web pages whose regular expression searches
+          are long, and look-alikes with nothing to find),
+          randomised-bzip2 (bzip2 files whose blocks are randomised, alone, in a tar and in a ZIP
+          archive, and with a wrong block checksum),
+          7z-ppmd (7z archives packed with PPMd that declare the model memory of 7-Zip's levels),
           behind-an-end (archives and documents with an object directly behind their end, and the
-          look-alikes that hold none), switches (a file for each thing a line of a .cfg database
+          look-alikes that hold none), wide-pages (web pages in each order of UTF-16 and UTF-32, with and
+           without a byte-order mark, to scan with the databases fixtures/wide-pages-databases or
+           fixtures/wide-pages-read-as-text-databases), switches (a file for each thing a line of a .cfg database
           turns off or changes, to scan with the databases fixtures/switches-off-databases or
           fixtures/switches-changed-databases), mail-not-typed (mail messages the reference does
           not type as mail, and look-alikes that are none) and mail-content (mail messages with

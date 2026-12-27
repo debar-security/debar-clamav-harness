@@ -1,0 +1,159 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import io
+import sys
+import zipfile
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from nsis_installers import (
+    HAS_NO_CHECKSUM,
+    MARK,
+    MEBIBYTE,
+    WRITTEN_AS_AN_UNINSTALLER,
+    File,
+    Uninstaller,
+    block,
+    bzip2,
+    changes,
+    deflate,
+    deflate_storing,
+    filler,
+    installer,
+    lzma_of,
+    noise,
+    program,
+)
+
+STUB, STUB_64 = program(), program(64)
+WHERE_AN_ICON_LIES = 1200
+WHERE_THE_PROGRAMS_OWN_BYTES_LIE = 512 + 3 + 200
+DAMAGED_THIS_FAR_BEFORE_THE_END = 1200
+NOISE = noise(5000, "content already packed")
+NO_CONTENT = deflate(b"")
+A_BLOCK_OF_NO_KIND = b"\x07"
+X86_CALLS = b"".join(b"\xe8" + (0x1000 + 32 * call).to_bytes(4, "little") + b"\x90\x90\x90" for call in range(600))
+
+
+def write(name, content):
+    with open(f"{destination}/nsis-{name}", "wb") as file:
+        file.write(content)
+
+
+def marker(what):
+    return f"harness-marker-nsis-{what}\n".encode()
+
+
+def detected(what, length=900):
+    return filler(length, what) + marker(what) + filler(200, f"after {what}")
+
+
+def partly_stored(what):
+    return filler(900, what) + NOISE + marker(what) + filler(200, f"after {what}")
+
+
+def ending_in_noise(what):
+    return detected(what) + NOISE
+
+
+def ending_in_no_kind_of_block(content):
+    return deflate_storing(NOISE, False)(content).removesuffix(NO_CONTENT) + A_BLOCK_OF_NO_KIND
+
+
+def three(what, detected=detected):
+    return [File(detected(f"{what}-{place}")) for place in ("first", "middle", "last")]
+
+
+def uninstaller(what, pack):
+    data = installer([File(detected(f"{what}-in-the-uninstaller"))], pack, flags=WRITTEN_AS_AN_UNINSTALLER)
+    return Uninstaller(changes((WHERE_AN_ICON_LIES, filler(300, "another icon"))), data)
+
+
+for what, pack in ("stored", None), ("deflate", deflate), ("bzip2", bzip2), ("lzma", lzma_of()):
+    write(f"{what}.exe", installer(three(what), pack, ahead=STUB, uninstaller=uninstaller(what, pack)))
+for what, pack in (
+    ("lzma-x86-filter", lzma_of(filter_byte=1)),
+    ("lzma-small-dictionary", lzma_of(MEBIBYTE)),
+):
+    files = [*three(what), File(X86_CALLS + detected(f"{what}-code"))]
+    write(f"{what}.exe", installer(files, pack, ahead=STUB))
+    files = [*three(f"solid-{what}"), File(X86_CALLS + detected(f"solid-{what}-code"))]
+    write(f"solid-{what}.exe", installer(files, pack, as_one=True, ahead=STUB))
+for what, pack in ("deflate", deflate), ("bzip2", bzip2), ("lzma", lzma_of()):
+    write(f"solid-{what}.exe", installer(three(f"solid-{what}"), pack, as_one=True, ahead=STUB))
+write(
+    "solid-bzip2-no-checksum.exe",
+    installer(three("solid-bzip2-no-checksum"), bzip2, as_one=True, ahead=STUB, flags=HAS_NO_CHECKSUM),
+)
+for version, with_its_complement in ("2", False), ("3", True):
+    pack = deflate_storing(NOISE, with_its_complement)
+    write(f"deflate-stored-by-nsis-{version}.exe", installer(three(f"stored-by-{version}", partly_stored), pack, ahead=STUB))
+    write(
+        f"solid-deflate-stored-by-nsis-{version}.exe",
+        installer(
+            [File(partly_stored(f"solid-stored-by-{version}")), File(detected(f"solid-behind-stored-by-{version}"))],
+            pack, as_one=True, ahead=STUB,
+        ),
+    )
+write("64-bit.exe", installer(three("64-bit"), lzma_of(), bits=64, ahead=STUB_64, uninstaller=uninstaller("64-bit", lzma_of())))
+write("solid-64-bit.exe", installer(three("solid-64-bit"), lzma_of(), as_one=True, bits=64, ahead=STUB_64))
+
+script = marker("script") + b"\0"
+write("a-script-with-a-detection.exe", installer(three("beside-a-script"), lzma_of(), ahead=STUB, text=script))
+
+inside = block(detected("inside-another-file"), deflate)
+around = File(filler(500, "around another file") + inside + filler(700, "behind another file"), named_within=(500 + 4,))
+write("a-file-inside-another.exe", installer([around, *three("beside-another")], deflate, ahead=STUB, stored=(0,)))
+inside = block(detected("solid-inside-another-file"), None)
+around = File(noise(500, "around another file") + inside + noise(700, "behind another file"), named_within=(500 + 4,))
+write("solid-a-file-inside-another.exe", installer([around, *three("solid-beside-another")], lzma_of(), as_one=True, ahead=STUB))
+behind = detected("behind-the-stated-end")
+write(
+    "a-file-behind-the-stated-end.exe",
+    installer([*three("before-the-stated-end"), File(behind)], deflate, ahead=STUB, left_out_of_the_length=len(block(behind, deflate))),
+)
+
+HALF = len(marker("the-whole-uninstaller")) // 2
+write(
+    "an-uninstaller-whole-only-when-written.exe",
+    installer(
+        [File(detected("beside-the-uninstaller"))],
+        deflate,
+        ahead=program(holding=marker("the-whole-uninstaller")[:HALF] + bytes(HALF + 1)),
+        uninstaller=Uninstaller(
+            changes((WHERE_THE_PROGRAMS_OWN_BYTES_LIE + HALF, marker("the-whole-uninstaller")[HALF:])),
+            uninstaller("written", deflate).data,
+        ),
+    ),
+)
+
+for what, pack in ("stored", None), ("deflate", deflate), ("lzma", lzma_of()):
+    whole = installer([*three(f"cut-{what}"), File(detected(f"cut-{what}-short") + noise(3000, "cut off"))], pack, ahead=STUB)
+    write(f"{what}-cut-short.exe", whole[:-1500])
+whole = installer([*three("cut-solid"), File(detected("cut-solid-short") + noise(3000, "cut off"))], lzma_of(), as_one=True, ahead=STUB)
+write("solid-lzma-cut-short.exe", whole[:-1500])
+
+files = three("damaged-deflate", ending_in_noise)
+write("deflate-damaged.exe", installer(files, ending_in_no_kind_of_block, ahead=STUB))
+files = three("damaged-lzma", ending_in_noise)
+whole = bytearray(installer(files, lzma_of(), ahead=STUB))
+damaged = len(installer(files[:2], lzma_of(), ahead=STUB)) - DAMAGED_THIS_FAR_BEFORE_THE_END
+whole[damaged : damaged + 16] = bytes(16)
+write("lzma-damaged.exe", whole)
+
+with_extra_content = installer(three("in-a-zip"), lzma_of(MEBIBYTE), ahead=STUB)
+archive = io.BytesIO()
+with zipfile.ZipFile(archive, "w") as members:
+    members.writestr(zipfile.ZipInfo("setup.exe", date_time=(1980, 1, 1, 0, 0, 0)), with_extra_content)
+write("in-a-zip.zip", archive.getvalue())
+innermost = installer(three("innermost"), deflate, as_one=True, ahead=STUB)
+middle = installer([File(detected("middle")), File(innermost)], lzma_of(MEBIBYTE), ahead=STUB)
+write("three-nested.exe", installer([File(detected("outermost")), File(middle)], lzma_of(), as_one=True, ahead=STUB))
+write("none-in-the-mark-alone.exe", STUB + filler(40, "a table of marks") + MARK + detected("behind-the-mark-alone"))
+PYTHON

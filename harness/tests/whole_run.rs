@@ -7,23 +7,27 @@ use std::process::{Command, Output};
 
 const SCAN: &str = r#"#!/bin/sh
 set -eu
-side="$1" input="$2" report="$3"
+side="$1" input="$2" report="$3" type="${4:-null}"
 content="$(cat "$input")"
 names= verdict=nothing_found
 case "$side:$content" in
     *:both*) names='"Both"' ;;
     reference:lost*) names='"Lost"' ;;
     debar:made-up*) names='"Made.Up"' ;;
+    debar:recording*) names='"Held"' type='"CL_TYPE_IGNORED"' ;;
+    reference:recording*) if [ "$type" = null ]; then type='"CL_TYPE_IGNORED"'; else names='"Held"'; fi ;;
 esac
 if [ -n "$names" ]; then verdict=strong_indicator; fi
 hash="$(sha256sum < "$input")"
-printf '{"schema":1,"id":0,"parent":null,"depth":0,"type":null,"size":%s,"sha256":"%s","detections":[%s],"verdict":"%s","limits":[],"scanner":{"name":"%s","version":"1","databases":[]}}\n' \
-    "$(stat -c %s "$input")" "${hash%% *}" "$names" "$verdict" "$side" > "$report"
+printf '{"schema":1,"id":0,"parent":null,"depth":0,"type":%s,"size":%s,"sha256":"%s","detections":[%s],"verdict":"%s","limits":[],"scanner":{"name":"%s","version":"1","databases":[]}}\n' \
+    "$type" "$(stat -c %s "$input")" "${hash%% *}" "$names" "$verdict" "$side" > "$report"
 "#;
 
 const DOCKER: &str = r#"#!/bin/sh
 set -eu
 here="$(dirname "$0")"
+type=null
+given=" $* "
 case "$1" in
     create) echo databases; exit ;;
     cp) touch "$3/main.cvd"; exit ;;
@@ -41,9 +45,16 @@ while [ $# -gt 0 ]; do
             esac
             shift
             ;;
+        --input-type)
+            for wanted in ${AS_DATA_WANTS}; do
+                case "$given" in *" $wanted "*) ;; *) exit 1 ;; esac
+            done
+            case "$given" in *" --first-match "*) exit 1 ;; esac
+            type="\"$2\"" && shift
+            ;;
         *"${UNREPORTED}") shift ;;
         /input/*)
-            "$here/scan" reference "$input/${1#/input/}" "$reports/${2#/reports/}"
+            "$here/scan" reference "$input/${1#/input/}" "$reports/${2#/reports/}" "$type"
             shift
             ;;
     esac
@@ -98,6 +109,10 @@ impl Scratch {
                 format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
             )
             .env("UNREPORTED", unreported)
+            .env(
+                "AS_DATA_WANTS",
+                "--alert-exceeds-max --max-files --max-scan-size --max-file-size --max-recursion --disable-cache",
+            )
             .output()
             .unwrap();
         (output, fs::read_to_string(&failures).ok())
@@ -200,4 +215,27 @@ fn a_run_in_which_the_reference_leaves_an_input_out_is_no_comparison() {
 
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert_eq!(failures, None);
+}
+
+#[test]
+fn a_file_the_reference_never_scans_for_its_type_is_told_to_be_data_and_passes_where_admitted() {
+    let scratch = Scratch::new("never-scanned");
+    scratch.input("recording", "recording");
+    let admitted = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../debar-additions-types-never-scanned.jsonl"
+    );
+
+    let (output, failures) = scratch.run("4", "/none", &["--additions", admitted]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(failures.as_deref(), Some(""));
+    assert!(said(&output).contains("when told it is binary data"));
+
+    let (output, failures) = scratch.run("4", "/none", &[]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        failures
+            .unwrap()
+            .contains("no line of the additions admits a detection in an object of a type the reference never scans")
+    );
 }
