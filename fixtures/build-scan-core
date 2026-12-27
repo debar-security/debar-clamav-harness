@@ -48,10 +48,6 @@ write("binary-six-bytes.bin", b"\x00\x01\x02\x03\x04\x05")
 write("compiled-python.pyc", b"\xa7\x0d\x0d\x0a" + bytes(12) + binary(2 * KIB) + GENERIC)
 write("ai-model.gguf", b"GGUF\x03\x00\x00\x00" + binary(2 * KIB) + GENERIC)
 
-write("ignored-sqlite.db", b"SQLite format 3\x00" + binary(4 * KIB) + GENERIC)
-write("ignored-mp3.mp3", b"ID3\x03\x00\x00\x00\x00\x00\x00" + binary(4 * KIB) + GENERIC)
-write("ignored-ogg.ogg", b"OggS\x00\x02" + binary(4 * KIB) + GENERIC)
-
 prefix = binary(200)
 write("embedded-rar-then-generic.bin", prefix + RAR_MARKER + binary(193) + GENERIC + binary(100))
 write("embedded-7z-then-generic.bin", prefix + SEVEN_ZIP_MARKER + binary(100) + GENERIC + binary(100))

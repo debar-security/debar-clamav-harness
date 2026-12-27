@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::BufRead;
 
@@ -24,7 +24,6 @@ const EXTRACTOR_FIELD: &str = "extractor";
 const VERIFIED_CAUSE_FIELD: &str = "verified_cause";
 const CONTAINER_TYPE_FIELD: &str = "container_type";
 const PATH_FIELD: &str = "path";
-const FORGOTTEN_FIRST_PART: &str = "forgotten-first-part";
 const OBJECT_ONLY_IN_DEBAR: &str = "object_only_in_debar";
 const DETECTION_ONLY_IN_DEBAR: &str = "detection_only_in_debar";
 const DETECTIONS_ONLY_IN_DEBAR: [&str; 3] = [
@@ -40,7 +39,7 @@ pub struct KnownDifferences(PinnedDifferences<Option<String>>);
 pub struct Additions {
     admitted_kinds: AdmittedKinds,
     decided_detections: PinnedDifferences<Decision>,
-    forgotten_first_parts: Option<Rule>,
+    causes_of_a_miss: BTreeMap<CauseOfAMiss, Rule>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,6 +78,14 @@ pub enum AdmittedCause {
     FlashContent,
     PdfStream,
     InstallShieldContent,
+    NsisFile,
+    NsisUninstaller,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum CauseOfAMiss {
+    ForgottenFirstPart,
+    TypeNeverScanned,
 }
 
 struct VerifiedLink {
@@ -147,6 +154,7 @@ pub enum AdditionFailure {
     NotListed,
     NoPassingDetectionOfItsClass,
     ForgottenFirstPartNotAdmitted(Confirmation),
+    TypeNeverScannedNotAdmitted(Confirmation),
     AdmittedCauseNotVerified {
         debar_path: ObjectPath,
         extractors: BTreeSet<Extractor>,
@@ -281,25 +289,63 @@ fn judge_additions(
             })
         })
         .map(|(rule, _)| rule)
-        .chain(additions.forgotten_first_parts.iter().filter(|_| {
-            !judgement
-                .passing
+        .chain(
+            additions
+                .causes_of_a_miss
                 .iter()
-                .any(PassingAddition::is_a_forgotten_first_part)
-        }))
+                .filter(|(cause, _)| {
+                    !judgement
+                        .passing
+                        .iter()
+                        .any(|passing| passing.is_a_miss_by(**cause))
+                })
+                .map(|(_, rule)| rule),
+        )
         .cloned()
         .collect();
     judgement
 }
 
 impl PassingAddition {
-    fn is_a_forgotten_first_part(&self) -> bool {
-        matches!(
-            self.ground,
-            PassingGround::ConfirmedByReference(
-                Confirmation::InEveryCopyWithSevenLaterFirstPartsLeft { .. }
-            )
-        )
+    fn is_a_miss_by(&self, cause: CauseOfAMiss) -> bool {
+        match &self.ground {
+            PassingGround::ConfirmedByReference(confirmation) => {
+                CauseOfAMiss::shown_by(confirmation) == Some(cause)
+            }
+            PassingGround::Decided(_)
+            | PassingGround::Cause(_)
+            | PassingGround::FollowsFrom { .. } => false,
+        }
+    }
+}
+
+impl CauseOfAMiss {
+    const ALL: [Self; 2] = [Self::ForgottenFirstPart, Self::TypeNeverScanned];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::ForgottenFirstPart => "forgotten-first-part",
+            Self::TypeNeverScanned => "type-never-scanned",
+        }
+    }
+
+    fn shown_by(confirmation: &Confirmation) -> Option<Self> {
+        match confirmation {
+            Confirmation::InEveryCopyWithSevenLaterFirstPartsLeft { .. } => {
+                Some(Self::ForgottenFirstPart)
+            }
+            Confirmation::ScannedAsData { .. } => Some(Self::TypeNeverScanned),
+            Confirmation::InWholeInput { .. } | Confirmation::ExtractedAndScanned { .. } => None,
+        }
+    }
+
+    fn not_admitted(self, confirmation: Confirmation) -> AdditionFailure {
+        match self {
+            Self::ForgottenFirstPart => {
+                AdditionFailure::ForgottenFirstPartNotAdmitted(confirmation)
+            }
+            Self::TypeNeverScanned => AdditionFailure::TypeNeverScannedNotAdmitted(confirmation),
+        }
     }
 }
 
@@ -440,19 +486,17 @@ fn confirmation_failure(
     detection: &AddedDetection,
     confirmation: &Confirmation,
 ) -> Option<AdditionFailure> {
-    match confirmation {
-        Confirmation::InWholeInput { .. } => None,
-        Confirmation::InEveryCopyWithSevenLaterFirstPartsLeft { .. } => additions
-            .forgotten_first_parts
-            .is_none()
-            .then(|| AdditionFailure::ForgottenFirstPartNotAdmitted(confirmation.clone())),
-        Confirmation::ExtractedAndScanned { links, .. } => {
-            if under_admitted_kind(admitted, detection) {
-                extracted_by_admitted_extractors(admitted, detection.input, links).err()
-            } else {
-                Some(AdditionFailure::NotUnderAnAdmittedKind)
-            }
-        }
+    if let Some(cause) = CauseOfAMiss::shown_by(confirmation) {
+        return (!additions.causes_of_a_miss.contains_key(&cause))
+            .then(|| cause.not_admitted(confirmation.clone()));
+    }
+    let Confirmation::ExtractedAndScanned { links, .. } = confirmation else {
+        return None;
+    };
+    if under_admitted_kind(admitted, detection) {
+        extracted_by_admitted_extractors(admitted, detection.input, links).err()
+    } else {
+        Some(AdditionFailure::NotUnderAnAdmittedKind)
     }
 }
 
@@ -611,8 +655,8 @@ impl Additions {
                     )?;
                 }
                 Some(DETECTION_ONLY_IN_DEBAR) if fields.contains_key(VERIFIED_CAUSE_FIELD) => {
-                    additions.forgotten_first_parts =
-                        Some(rule_for_forgotten_first_parts(line, fields)?);
+                    let (cause, rule) = rule_for_a_cause_of_a_miss(line, fields)?;
+                    additions.causes_of_a_miss.insert(cause, rule);
                 }
                 Some(kind) if DETECTIONS_ONLY_IN_DEBAR.contains(&kind) => {
                     let decision = decision(line, &mut fields)?;
@@ -636,7 +680,7 @@ impl Additions {
         self.admitted_kinds
             .len()
             .saturating_add(self.decided_detections.len())
-            .saturating_add(usize::from(self.forgotten_first_parts.is_some()))
+            .saturating_add(self.causes_of_a_miss.len())
     }
 
     #[must_use]
@@ -651,27 +695,25 @@ impl Additions {
     pub fn is_empty(&self) -> bool {
         self.admitted_kinds.is_empty()
             && self.decided_detections.is_empty()
-            && self.forgotten_first_parts.is_none()
+            && self.causes_of_a_miss.is_empty()
     }
 }
 
-fn rule_for_forgotten_first_parts(
+fn rule_for_a_cause_of_a_miss(
     line: usize,
     mut fields: LineFields,
-) -> Result<Rule, DifferenceListError> {
-    let cause = sentence(&mut fields, CAUSE_FIELD);
-    let verified_cause = sentence(&mut fields, VERIFIED_CAUSE_FIELD);
-    let names_nothing_else = fields.keys().eq([KIND_FIELD]);
-    if cause.is_some()
-        && verified_cause.as_deref() == Some(FORGOTTEN_FIRST_PART)
-        && names_nothing_else
-    {
-        Ok(Rule { fields })
-    } else {
-        Err(malformed(
+) -> Result<(CauseOfAMiss, Rule), DifferenceListError> {
+    let says_why = sentence(&mut fields, CAUSE_FIELD).is_some();
+    let names_nothing_else = fields.keys().eq([KIND_FIELD, VERIFIED_CAUSE_FIELD]);
+    let admitted = CauseOfAMiss::ALL.into_iter().find(|cause| {
+        fields.get(VERIFIED_CAUSE_FIELD).and_then(Value::as_str) == Some(cause.name())
+    });
+    match admitted {
+        Some(cause) if says_why && names_nothing_else => Ok((cause, Rule { fields })),
+        Some(_) | None => Err(malformed(
             line,
-            "the one cause that admits detections on an object the reference reached is forgotten-first-part, on a line that holds it as verified_cause, its cause as a sentence of text, and nothing else",
-        ))
+            "the causes that admit detections on an object the reference reached are forgotten-first-part and type-never-scanned, each on a line that holds it as verified_cause, its cause as a sentence of text, and nothing else",
+        )),
     }
 }
 
@@ -699,13 +741,13 @@ fn admitted_cause(
         Some(Value::String(name)) => AdmittedCause::named(&name).ok_or_else(|| {
             malformed(
                 line,
-                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, object-behind-an-end, tnef-content, zip-member-listed-behind-bytes, compressed-streams, binhex-content, symbian-content, active-mime-content, flash-content, zip-data-a-program-extracts, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
+                "an admitted kind names its cause, one of zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, object-behind-an-end, tnef-content, zip-member-listed-behind-bytes, compressed-streams, nsis-file, nsis-uninstaller, binhex-content, symbian-content, active-mime-content, flash-content, zip-data-a-program-extracts, rar-extra-content, rar-ending-an-unsearched-object and upx-lzma-image",
             )
         })?,
         _ => {
             return Err(malformed(
                 line,
-                "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, object-behind-an-end, tnef-content, zip-member-listed-behind-bytes, compressed-streams, binhex-content, symbian-content, active-mime-content, flash-content, zip-data-a-program-extracts, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
+                "an admitted kind names its cause, as verified_cause: zip64-entry, pdf-attachment, mail-part, ole2-part, help-file-part, szdd-content, onenote-content, disk-image-file, zip-content-before-damage, pdf-stream, install-shield-content, arj-part, lha-part, egg-part, alz-part, xml-or-xar-part, object-behind-an-end, tnef-content, zip-member-listed-behind-bytes, compressed-streams, nsis-file, nsis-uninstaller, binhex-content, symbian-content, active-mime-content, flash-content, zip-data-a-program-extracts, rar-extra-content, rar-ending-an-unsearched-object or upx-lzma-image",
             ));
         }
     };
@@ -777,7 +819,9 @@ impl Admission {
                 | AdmittedCause::SymbianContent
                 | AdmittedCause::ActiveMimeContent
                 | AdmittedCause::FlashContent
-                | AdmittedCause::ObjectBehindAnEnd,
+                | AdmittedCause::ObjectBehindAnEnd
+                | AdmittedCause::NsisFile
+                | AdmittedCause::NsisUninstaller,
                 _,
             ) => true,
         }
@@ -801,7 +845,7 @@ fn refuse_an_unverified_cause_naming_no_content(
 }
 
 impl AdmittedCause {
-    const ALL: [Self; 28] = [
+    const ALL: [Self; 30] = [
         Self::Zip64Entry,
         Self::PdfAttachment,
         Self::RarExtraContent,
@@ -830,6 +874,8 @@ impl AdmittedCause {
         Self::FlashContent,
         Self::PdfStream,
         Self::InstallShieldContent,
+        Self::NsisFile,
+        Self::NsisUninstaller,
     ];
 
     #[must_use]
@@ -863,6 +909,8 @@ impl AdmittedCause {
             Self::FlashContent => "flash-content",
             Self::PdfStream => "pdf-stream",
             Self::InstallShieldContent => "install-shield-content",
+            Self::NsisFile => "nsis-file",
+            Self::NsisUninstaller => "nsis-uninstaller",
         }
     }
 
@@ -905,6 +953,8 @@ impl AdmittedCause {
             Self::FlashContent => &[Extractor::FlashContent],
             Self::PdfStream => &[Extractor::PdfStreams],
             Self::InstallShieldContent => &[Extractor::InstallShieldContent],
+            Self::NsisFile => &[Extractor::NsisFiles],
+            Self::NsisUninstaller => &[Extractor::NsisUninstallers],
             Self::UpxLzmaImage => &[],
         }
     }
@@ -960,6 +1010,8 @@ impl AdmittedCause {
             | Self::InstallShieldContent
             | Self::ZipMemberListedBehindBytes
             | Self::PdfStream
+            | Self::NsisFile
+            | Self::NsisUninstaller
             | Self::ZipDataAProgramExtracts => {
                 inside.is_some_and(|container| container.verified_causes.contains(&self))
                     && !link.extractors.is_empty()
@@ -995,6 +1047,8 @@ impl AdmittedCause {
             | Self::InstallShieldContent
             | Self::ZipMemberListedBehindBytes
             | Self::PdfStream
+            | Self::NsisFile
+            | Self::NsisUninstaller
             | Self::ZipDataAProgramExtracts => true,
             Self::Zip64Entry
             | Self::PdfAttachment

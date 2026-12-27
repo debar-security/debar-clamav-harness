@@ -1,0 +1,100 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import struct
+import sys
+import zlib
+
+destination = sys.argv[1]
+ADDRESS = 0x1000
+OFFSET = 0x400
+PAGE = 0x1000
+
+
+def write(name, content):
+    with open(f"{destination}/imports-{name}", "wb") as file:
+        file.write(content)
+
+
+def table_of(libraries, wide=False, bound=False, lists="both"):
+    entry, ordinal = ("<Q", 1 << 63) if wide else ("<I", 1 << 31)
+    section = bytearray(20 * (len(libraries) + 1))
+
+    def place(content):
+        section.extend(bytes(-len(section) % 8))
+        section.extend(content)
+        return ADDRESS + len(section) - len(content)
+
+    for index, (library, functions) in enumerate(libraries):
+        entries = [ordinal | function if isinstance(function, int)
+                   else place(b"\0\0" + function + b"\0") for function in functions]
+        listed = b"".join(struct.pack(entry, value) for value in [*entries, 0])
+        name = place(library + b"\0")
+        original = 0 if lists == "first" else place(listed)
+        first = place(struct.pack(entry, 0x77001234) * len(entries) + struct.pack(entry, 0)
+                      if bound else listed)
+        struct.pack_into("<IIIII", section, 20 * index, original,
+                         0xffffffff if bound else 0, 0, name, first)
+    return bytes(section) + bytes(300)
+
+
+def program_of(section, wide=False, table=(ADDRESS, 200), delayed=(0, 0)):
+    content = section + bytes(-len(section) % 0x200)
+    optional = struct.pack("<HBBIIIII", 0x20b if wide else 0x10b, 14, 0, 0, len(content), 0,
+                           ADDRESS, ADDRESS)
+    optional += struct.pack("<Q", 0x140000000) if wide else struct.pack("<II", ADDRESS, 0x400000)
+    pages = -(-len(content) // PAGE) * PAGE
+    optional += struct.pack("<IIHHHHHHIIIIHH", PAGE, 0x200, 6, 0, 0, 0, 6, 0, 0,
+                            ADDRESS + pages, OFFSET, 0, 3, 0)
+    optional += struct.pack("<QQQQ" if wide else "<IIII", 0x100000, 0x1000, 0x100000, 0x1000)
+    directories = [(0, 0)] * 16
+    directories[1], directories[13] = table, delayed
+    optional += struct.pack("<II", 0, 16) + b"".join(struct.pack("<II", *one)
+                                                     for one in directories)
+    headers = b"MZ" + bytes(58) + struct.pack("<I", 0x80) + bytes(64) + b"PE\0\0"
+    headers += struct.pack("<HHIIIHH", 0x8664 if wide else 0x14c, 1, 0, 0, 0, len(optional),
+                           0x22 if wide else 0x102)
+    headers += optional + struct.pack("<8sIIIIIIHHI", b".idata", len(content), ADDRESS,
+                                      len(content), OFFSET, 0, 0, 0, 0, 0xe0000060)
+    return headers.ljust(OFFSET, b"\0") + content
+
+
+def zip_of(name, content):
+    check = zlib.crc32(content)
+    fields = struct.pack("<HHHHHIIIHH", 20, 0, 0, 0, 0x21, check, len(content), len(content),
+                         len(name), 0)
+    entry = b"PK\x03\x04" + fields + name + content
+    directory = (b"PK\x01\x02" + struct.pack("<H", 20) + fields
+                 + struct.pack("<HHHII", 0, 0, 0, 0, 0) + name)
+    return entry + directory + b"PK\x05\x06" + struct.pack("<HHHHIIH", 0, 0, 1, 1,
+                                                           len(directory), len(entry), 0)
+
+
+NAMED = [(b"KERNEL32.dll", [b"ExitProcess", b"LoadLibraryA"]), (b"USER32.dll", [b"MessageBoxA"])]
+named = program_of(table_of(NAMED))
+write("by-name.exe", named)
+write("by-name-in-a-zip.zip", zip_of(b"program.exe", named))
+write("by-name-of-64-bits.exe", program_of(table_of(NAMED, wide=True), wide=True))
+write("by-name-listed-once.exe", program_of(table_of(NAMED, lists="first")))
+write("by-name-and-bound.exe", program_of(table_of(NAMED, bound=True)))
+write("in-another-order.exe", program_of(table_of(NAMED[::-1])))
+write("by-ordinal.exe", program_of(table_of(
+    [(b"WS2_32.dll", [115, 23, 60000]), (b"OLEAUT32.dll", [2, 6]), (b"MFC42.DLL", [1168])])))
+write("of-other-extensions.exe", program_of(table_of(
+    [(b"control.OCX", [b"f"]), (b"driver.sys", [b"g"]), (b"spooler.drv", [b"h"]),
+     (b"a.b.dll", [b"i"]), (b"plain", [b"j"])])))
+write("of-a-size-that-ends-after-a-library.exe", program_of(table_of(NAMED), table=(ADDRESS, 40)))
+write("none.exe", program_of(bytes(0x200), table=(0, 0)))
+write("of-a-library-without-functions.exe", program_of(table_of([(b"KERNEL32.dll", [])])))
+write("outside-the-sections.exe", program_of(table_of(NAMED), table=(0x90000, 200)))
+write("of-a-name-with-other-characters.exe", program_of(table_of(
+    [(b"MSVCP60.dll", [b"??1_Winit@std@@QAE@XZ"])])))
+delayed = table_of([(b"ADVAPI32.dll", [b"RegCloseKey"])])
+write("delayed-alone.exe", program_of(delayed, table=(0, 0), delayed=(ADDRESS, 64)))
+write("of-many-functions.exe", program_of(table_of(
+    [(b"many.dll", [b"function_%d" % number for number in range(5000)])])))
+PYTHON

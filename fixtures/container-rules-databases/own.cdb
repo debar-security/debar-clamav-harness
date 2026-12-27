@@ -63,6 +63,8 @@ Rule.Mscab.SizesInARange:CL_TYPE_MSCAB:*:*:*:19-37:*:*:*:*
 Rule.Mscab.OtherCase:CL_TYPE_MSCAB:*:FiRST|SeCOND:*:*:*:*:*:*
 Rule.Mscab.AnyCase:CL_TYPE_MSCAB:*:(?i)SECOND:*:*:*:*:*:*
 Rule.Mscab.Smaller:CL_TYPE_MSCAB:1-99:*:*:*:*:*:*:*
+Rule.Mscab.ToTheEndOfItsHost:CL_TYPE_MSCAB:520:*:*:*:*:*:*:*
+Rule.Mscab.OfItsOwnLength:CL_TYPE_MSCAB:200:*:*:*:*:*:*:*
 Rule.Iso9660.First:CL_TYPE_ISO9660:*:^FIRST\.TXT$:38:38:0:0:*:*
 Rule.Iso9660.Second:CL_TYPE_ISO9660:*:^SECOND\.EXE$:19:19:*:0:*:*
 Rule.Iso9660.Encrypted:CL_TYPE_ISO9660:*:*:*:*:1:*:*:*
@@ -89,13 +91,13 @@ Rule.7Z.SizesInARange:CL_TYPE_7Z:*:*:*:19-37:*:*:*:*
 Rule.7Z.OtherCase:CL_TYPE_7Z:*:FiRST|SeCOND:*:*:*:*:*:*
 Rule.7Z.AnyCase:CL_TYPE_7Z:*:(?i)SECOND:*:*:*:*:*:*
 Rule.7Z.Smaller:CL_TYPE_7Z:1-99:*:*:*:*:*:*:*
-Rule.Mschm.First:CL_TYPE_MSCHM:*:^/?first\.txt$:0:38:0:0:*:*
-Rule.Mschm.Second:CL_TYPE_MSCHM:*:^/?dir/Second \(1\)\.exe$:0:19:*:2:*:*
+Rule.Mschm.First:CL_TYPE_MSCHM:*:^/?first\.txt$:0:38:0:2:*:*
+Rule.Mschm.Second:CL_TYPE_MSCHM:*:^/?dir/Second \(1\)\.exe$:0:19:*:1:*:*
 Rule.Mschm.Encrypted:CL_TYPE_MSCHM:*:*:*:*:1:*:*:*
 Rule.Mschm.EveryPlain:CL_TYPE_MSCHM:100-0:*:*:*:0:*:*:*
 Rule.Mschm.Empty:CL_TYPE_MSCHM:*:*:*:0:*:*:*:*
-Rule.Mschm.NextPosition:CL_TYPE_MSCHM:*:^/?first\.txt$:*:*:*:1:*:*
-Rule.Mschm.PositionBefore:CL_TYPE_MSCHM:*:^/?dir/Second \(1\)\.exe$:*:*:*:1:*:*
+Rule.Mschm.NextPosition:CL_TYPE_MSCHM:*:^/?first\.txt$:*:*:*:3:*:*
+Rule.Mschm.PositionBefore:CL_TYPE_MSCHM:*:^/?dir/Second \(1\)\.exe$:*:*:*:0:*:*
 Rule.Mschm.OtherPackedSize:CL_TYPE_MSCHM:*:^/?first\.txt$:38:*:*:*:*:*
 Rule.Mschm.OtherSize:CL_TYPE_MSCHM:*:^/?dir/Second \(1\)\.exe$:*:20:*:*:*:*
 Rule.Mschm.SizesInARange:CL_TYPE_MSCHM:*:*:*:19-37:*:*:*:*

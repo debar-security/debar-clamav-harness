@@ -138,6 +138,9 @@ write("cpio-old.cpio", cpio_old_of(FILES))
 write("cabinet.cab", cabinet_of(FILES))
 write("cabinet-behind-a-host.bin", host + cabinet_of(FILES) + behind)
 write("cabinet-behind-a-host-states-no-length.bin", host + cabinet_of(FILES, length=0) + behind)
+write("cabinet-behind-a-host-states-a-length-of-one.bin", host + cabinet_of(FILES, length=1) + behind)
+write("cabinet-behind-a-host-states-one-byte-less-than-its-header.bin",
+      host + cabinet_of(FILES, length=35) + behind)
 write("two-cabinets-behind-a-host-state-no-length.bin",
       host + cabinet_of(FILES[:1], length=0) + behind + cabinet_of(FILES[2:], length=0) + behind)
 write("iso-9660.iso", iso_of([(b"FIRST.TXT;1", FIRST), (b"SECOND.EXE;1", SECOND)]))
