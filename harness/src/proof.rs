@@ -50,6 +50,9 @@ pub trait ProofReference {
         reports: &Path,
     ) -> Result<Vec<PathBuf>, ObserverError>;
 
+    fn scan_as_data(&self, objects: &Inputs, reports: &Path)
+    -> Result<Vec<PathBuf>, ObserverError>;
+
     fn context_bound_signatures(&self) -> Result<BTreeSet<String>, ObserverError>;
 
     fn signatures_if_all_are_extended(&self) -> Result<Option<Vec<String>>, ObserverError>;
@@ -204,7 +207,10 @@ const OPENED_SUFFIX: &str = ".opened";
 const REFUSED_MEMBERS_SUFFIX: &str = ".failed";
 const STOPPED_SUFFIX: &str = ".stopped";
 const MAIL_TYPE: &str = "CL_TYPE_MAIL";
+const TYPE_NEVER_SCANNED: &str = "CL_TYPE_IGNORED";
 const EXTRACTION_FINISHED: &str = "extraction.finished";
+
+pub const TYPE_OF_DATA: &str = "CL_TYPE_BINARY_DATA";
 
 pub const TRUST_PROBE_SIGNATURE: &str = "Harness.Trust-Probe";
 
@@ -217,6 +223,9 @@ pub enum Proof {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Confirmation {
     InWholeInput {
+        object: Sha256,
+    },
+    ScannedAsData {
         object: Sha256,
     },
     ExtractedAndScanned {
@@ -232,6 +241,19 @@ pub enum Confirmation {
         second_part_starts_at: usize,
         later_occurrences: usize,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScannedAlone {
+    pub told: Told,
+    pub file_type: Option<String>,
+    pub reported: BTreeSet<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Told {
+    Nothing,
+    ItIsData,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -293,6 +315,10 @@ pub enum Unconfirmed {
     NotReportedInWholeInput {
         object: Sha256,
         reported: BTreeSet<String>,
+    },
+    NotKeptBackByItsType {
+        object: Sha256,
+        alone: ScannedAlone,
     },
     ReachedElsewhereWithoutIt {
         object: Sha256,
@@ -643,12 +669,25 @@ pub fn prove(
     })?;
     let mut proofs = BTreeMap::new();
     let mut unreached = Vec::new();
+    let mut never_scanned = Vec::new();
     for request in requests {
         let whole = whole_inputs.get(&request.detection.input);
         match judge_in_whole_input(&request.detection, whole) {
             WholeInputRun::Judged(proof) => {
                 proofs.insert(request.detection.clone(), proof);
             }
+            WholeInputRun::ReachedButNeverScannedForItsType { reported }
+                if request.provable_in == ProvableIn::WholeInputOnly =>
+            {
+                proofs.insert(
+                    request.detection.clone(),
+                    Proof::NotConfirmed(Unconfirmed::NotReportedInWholeInput {
+                        object: request.detection.object(),
+                        reported,
+                    }),
+                );
+            }
+            WholeInputRun::ReachedButNeverScannedForItsType { .. } => never_scanned.push(request),
             WholeInputRun::ReachedOnPathUntil { .. }
                 if request.provable_in == ProvableIn::WholeInputOnly =>
             {
@@ -678,6 +717,10 @@ pub fn prove(
         &whole_inputs,
         reference,
     )?);
+    let as_data = AsDataProofs::gather(&work, &never_scanned, reference)?;
+    for request in never_scanned {
+        proofs.insert(request.detection.clone(), as_data.proof(request));
+    }
     let lone = LoneProofs::gather(&work, &unreached, reference)?;
     for unreached in &unreached {
         proofs.insert(unreached.request.detection.clone(), lone.proof(unreached));
@@ -787,6 +830,9 @@ fn prove_forgotten_first_parts(
 
 enum WholeInputRun {
     Judged(Proof),
+    ReachedButNeverScannedForItsType {
+        reported: BTreeSet<String>,
+    },
     ReachedOnPathUntil {
         deepest: usize,
         reached_elsewhere_without_it: Vec<ReachedElsewhere>,
@@ -832,6 +878,20 @@ fn judge_in_whole_input(detection: &AddedDetection, whole: Option<&Report>) -> W
     }
     WholeInputRun::Judged(match reach.lacking(&detection.signature) {
         None => Proof::Confirmed(Confirmation::InWholeInput { object }),
+        Some(reported) if reach.is_never_scanned_for_its_type() => {
+            let scanned_elsewhere = occurrences_where(whole, |occurrence| {
+                occurrence.sha256 == object
+                    && !is_left_out_for_its_type(occurrence)
+                    && !occurrence.detections.contains(&detection.signature)
+            });
+            if scanned_elsewhere.is_empty() {
+                return WholeInputRun::ReachedButNeverScannedForItsType { reported };
+            }
+            Proof::NotConfirmed(Unconfirmed::ReachedElsewhereWithoutIt {
+                object,
+                elsewhere: scanned_elsewhere,
+            })
+        }
         Some(reported) => {
             Proof::NotConfirmed(Unconfirmed::NotReportedInWholeInput { object, reported })
         }
@@ -896,6 +956,12 @@ struct Reach<'report> {
 }
 
 impl Reach<'_> {
+    fn is_never_scanned_for_its_type(&self) -> bool {
+        self.occurrences
+            .iter()
+            .all(|occurrence| is_left_out_for_its_type(occurrence))
+    }
+
     fn lacking(&self, signature: &str) -> Option<BTreeSet<String>> {
         self.occurrences
             .iter()
@@ -935,6 +1001,189 @@ fn reach_along<'report>(report: &'report Report, steps: &[Sha256]) -> Option<Rea
         }
     }
     Some(reach)
+}
+
+fn is_left_out_for_its_type(object: &Object) -> bool {
+    object.file_type.as_deref() == Some(TYPE_NEVER_SCANNED) && object.detections.is_empty()
+}
+
+struct AsDataProofs {
+    unavailable: BTreeMap<(PathBuf, Sha256), Unconfirmed>,
+    probed: BTreeMap<Sha256, Report>,
+    context_bound: BTreeSet<String>,
+    alone: BTreeMap<Sha256, Report>,
+    as_data: BTreeMap<Sha256, Report>,
+}
+
+impl AsDataProofs {
+    fn gather(
+        work: &ProofWork,
+        requests: &[&ProofRequest],
+        reference: &impl ProofReference,
+    ) -> Result<Self, ProofError> {
+        let mut proofs = Self {
+            unavailable: BTreeMap::new(),
+            probed: BTreeMap::new(),
+            context_bound: BTreeSet::new(),
+            alone: BTreeMap::new(),
+            as_data: BTreeMap::new(),
+        };
+        if requests.is_empty() {
+            return Ok(proofs);
+        }
+        let mut files = BTreeMap::new();
+        for request in requests {
+            files.insert(request.detection.input, request.input_file.clone());
+            for object in &request.detection.debar_path.0 {
+                let unavailable = match exported_object(&request.exported_objects, *object)? {
+                    Export::Matches(file) => {
+                        files.insert(*object, file);
+                        continue;
+                    }
+                    Export::Missing => Unconfirmed::ObjectNotExported { object: *object },
+                    Export::Differs(exported) => Unconfirmed::ExportedContentDiffers {
+                        object: *object,
+                        exported,
+                    },
+                };
+                proofs
+                    .unavailable
+                    .insert((request.exported_objects.clone(), *object), unavailable);
+            }
+        }
+        let files_of = |wanted: BTreeSet<Sha256>| -> BTreeMap<Sha256, &Path> {
+            wanted
+                .into_iter()
+                .filter_map(|object| Some((object, files.get(&object)?.as_path())))
+                .collect()
+        };
+        let ancestors = files_of(
+            requests
+                .iter()
+                .flat_map(|request| ancestors_of(&request.detection))
+                .collect(),
+        );
+        if !ancestors.is_empty() {
+            let probe = work.trust_probe(&ancestors)?;
+            proofs.probed = work.scan("trust-above-data", &ancestors, |objects, reports| {
+                reference.probe_trust(objects, &probe, reports)
+            })?;
+        }
+        proofs.context_bound = reference
+            .context_bound_signatures()
+            .map_err(ProofError::Observer)?;
+        let below_the_input = files_of(
+            requests
+                .iter()
+                .filter(|request| !ancestors_of(&request.detection).is_empty())
+                .map(|request| request.detection.object())
+                .collect(),
+        );
+        proofs.alone = work.scan("alone-by-its-type", &below_the_input, |objects, reports| {
+            reference.scan_with_limits_raised(objects, reports)
+        })?;
+        let objects = files_of(
+            requests
+                .iter()
+                .map(|request| request.detection.object())
+                .collect(),
+        );
+        proofs.as_data = work.scan("as-data", &objects, |objects, reports| {
+            reference.scan_as_data(objects, reports)
+        })?;
+        Ok(proofs)
+    }
+
+    fn proof(&self, request: &ProofRequest) -> Proof {
+        match self.unconfirmed(request) {
+            Err(unconfirmed) => Proof::NotConfirmed(unconfirmed),
+            Ok(()) => Proof::Confirmed(Confirmation::ScannedAsData {
+                object: request.detection.object(),
+            }),
+        }
+    }
+
+    fn unconfirmed(&self, request: &ProofRequest) -> Result<(), Unconfirmed> {
+        let detection = &request.detection;
+        let object = detection.object();
+        for exported in &detection.debar_path.0 {
+            let exported_by_this_input = (request.exported_objects.clone(), *exported);
+            if let Some(unavailable) = self.unavailable.get(&exported_by_this_input) {
+                return Err(unavailable.clone());
+            }
+        }
+        let ancestors = ancestors_of(detection);
+        if !ancestors.is_empty() {
+            untrusted(&ancestors, &self.probed)?;
+            self.not_bound_to_its_container(object, &detection.signature)?;
+            shows(&self.alone, object, Told::Nothing, is_left_out_for_its_type)?;
+        }
+        shows(&self.as_data, object, Told::ItIsData, |scanned| {
+            scanned.file_type.as_deref() == Some(TYPE_OF_DATA)
+                && scanned.detections.contains(&detection.signature)
+        })
+    }
+
+    fn not_bound_to_its_container(
+        &self,
+        object: Sha256,
+        signature: &str,
+    ) -> Result<(), Unconfirmed> {
+        if self.context_bound.is_empty() {
+            return Err(Unconfirmed::ContextBoundSignaturesUnknown);
+        }
+        if self.context_bound.contains(UNREVIEWED_PROGRAM) {
+            return Err(Unconfirmed::ContextBoundSignaturesUnreviewed);
+        }
+        if self.context_bound.contains(signature) {
+            return Err(Unconfirmed::NeedsItsContext {
+                object,
+                signature: signature.to_owned(),
+            });
+        }
+        Ok(())
+    }
+}
+
+fn shows(
+    scans: &BTreeMap<Sha256, Report>,
+    object: Sha256,
+    told: Told,
+    its_type_kept_the_detection_back: impl Fn(&Object) -> bool,
+) -> Result<(), Unconfirmed> {
+    let report = scans.get(&object).ok_or(Unconfirmed::NoProofScan)?;
+    finished_untrusted(object, report)?;
+    let scanned = report.top_level();
+    if its_type_kept_the_detection_back(scanned) {
+        Ok(())
+    } else {
+        Err(Unconfirmed::NotKeptBackByItsType {
+            object,
+            alone: ScannedAlone {
+                told,
+                file_type: scanned.file_type.clone(),
+                reported: scanned.detections.iter().cloned().collect(),
+            },
+        })
+    }
+}
+
+fn finished_untrusted(object: Sha256, report: &Report) -> Result<(), Unconfirmed> {
+    if report.verdict() == Verdict::Trusted {
+        return Err(Unconfirmed::ObjectTrusted { object });
+    }
+    limits_reached(report).map_or(Ok(()), |limits| {
+        Err(Unconfirmed::ProofScanReachedALimit {
+            scanned: object,
+            limits,
+        })
+    })
+}
+
+fn ancestors_of(detection: &AddedDetection) -> Vec<Sha256> {
+    let mut chain = detection.chain();
+    chain.pop();
+    chain
 }
 
 struct LoneRequest<'request> {
@@ -1217,39 +1466,6 @@ impl LoneProofs {
         Ok(links)
     }
 
-    fn untrusted(&self, ancestors: &[Sha256]) -> Result<(), Unconfirmed> {
-        for ancestor in ancestors {
-            let probed = self
-                .probed
-                .get(ancestor)
-                .ok_or(Unconfirmed::TrustNotShown {
-                    ancestor: *ancestor,
-                })?;
-            if probed.verdict() == Verdict::Trusted {
-                return Err(Unconfirmed::AncestorTrusted {
-                    ancestor: *ancestor,
-                });
-            }
-            if let Some(limits) = limits_reached(probed) {
-                return Err(Unconfirmed::ProofScanReachedALimit {
-                    scanned: *ancestor,
-                    limits,
-                });
-            }
-            let probe_alerted = probed
-                .top_level()
-                .detections
-                .iter()
-                .any(|name| name.starts_with(TRUST_PROBE_SIGNATURE));
-            if !probe_alerted {
-                return Err(Unconfirmed::TrustNotShown {
-                    ancestor: *ancestor,
-                });
-            }
-        }
-        Ok(())
-    }
-
     fn no_link_reached_elsewhere(
         unreached: &LoneRequest<'_>,
         links: &[ExtractedLink],
@@ -1316,7 +1532,7 @@ impl LoneProofs {
         let ancestors = chain
             .get(..shown.min(chain.len().saturating_sub(1)))
             .unwrap_or_default();
-        self.untrusted(ancestors)?;
+        untrusted(ancestors, &self.probed)?;
         if self.context_bound.is_empty() {
             return Err(Unconfirmed::ContextBoundSignaturesUnknown);
         }
@@ -1426,6 +1642,36 @@ impl LoneProofs {
         }
         Ok(())
     }
+}
+
+fn untrusted(ancestors: &[Sha256], probed: &BTreeMap<Sha256, Report>) -> Result<(), Unconfirmed> {
+    for ancestor in ancestors {
+        let probed = probed.get(ancestor).ok_or(Unconfirmed::TrustNotShown {
+            ancestor: *ancestor,
+        })?;
+        if probed.verdict() == Verdict::Trusted {
+            return Err(Unconfirmed::AncestorTrusted {
+                ancestor: *ancestor,
+            });
+        }
+        if let Some(limits) = limits_reached(probed) {
+            return Err(Unconfirmed::ProofScanReachedALimit {
+                scanned: *ancestor,
+                limits,
+            });
+        }
+        let probe_alerted = probed
+            .top_level()
+            .detections
+            .iter()
+            .any(|name| name.starts_with(TRUST_PROBE_SIGNATURE));
+        if !probe_alerted {
+            return Err(Unconfirmed::TrustNotShown {
+                ancestor: *ancestor,
+            });
+        }
+    }
+    Ok(())
 }
 
 fn exported_object(exported_objects: &Path, object: Sha256) -> Result<Export, ProofError> {
@@ -1771,6 +2017,11 @@ impl fmt::Display for Confirmation {
                 "the reference makes the same detection on the object {} in its own run over the whole input, with its limits raised",
                 short_hash(object)
             ),
+            Self::ScannedAsData { object } => write!(
+                formatter,
+                "the reference reaches the object {}, types it as never scanned and reports nothing on it, there and alone, trusts neither it nor anything it lies in, and makes the same detection on it alone when told it is binary data",
+                short_hash(object)
+            ),
             Self::ExtractedAndScanned {
                 object,
                 scanned_in,
@@ -1883,11 +2134,10 @@ impl fmt::Display for Unconfirmed {
                 short_hash(object),
                 names_text(reported)
             ),
-            Self::ObjectNotExported { object } => write!(
-                formatter,
-                "the reference reaches the object {} on Debar's path, but no independent extractor finds its bytes and Debar did not export them, so its trust cannot be probed",
-                short_hash(object)
-            ),
+            Self::NotKeptBackByItsType { object, alone } => {
+                write_not_kept_back_by_its_type(formatter, object, alone)
+            }
+            Self::ObjectNotExported { object } => write_not_exported(formatter, object),
             Self::ExportedContentDiffers { object, exported } => write!(
                 formatter,
                 "the object Debar exported as {} holds other content, {}",
@@ -1978,6 +2228,32 @@ impl fmt::Display for ProofError {
 }
 
 impl std::error::Error for ProofError {}
+
+fn write_not_kept_back_by_its_type(
+    formatter: &mut fmt::Formatter<'_>,
+    object: &Sha256,
+    alone: &ScannedAlone,
+) -> fmt::Result {
+    write!(
+        formatter,
+        "the reference types the object {} as never scanned in the input, but alone{} it scans it as {} and reported {} on it, so its type is not shown to be what kept the detection back",
+        short_hash(object),
+        match alone.told {
+            Told::Nothing => "",
+            Told::ItIsData => " and told that it is binary data",
+        },
+        alone.file_type.as_deref().unwrap_or("a file of no type"),
+        names_text(&alone.reported)
+    )
+}
+
+fn write_not_exported(formatter: &mut fmt::Formatter<'_>, object: &Sha256) -> fmt::Result {
+    write!(
+        formatter,
+        "the reference reaches the object {} on Debar's path, but no independent extractor finds its bytes and Debar did not export them, so its trust cannot be probed",
+        short_hash(object)
+    )
+}
 
 fn write_extraction_stopped(
     formatter: &mut fmt::Formatter<'_>,

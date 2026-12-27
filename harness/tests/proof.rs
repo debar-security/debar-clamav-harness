@@ -15,8 +15,8 @@ use harness::inputs::Inputs;
 use harness::observer::ObserverError;
 use harness::proof::{
     AddedDetection, Confirmation, ExtractedLink, Extractor, FoundObject, ObjectRequest, Proof,
-    ProofError, ProofReference, ProofRequest, Proofs, ProvableIn, ReachedElsewhere, Unconfirmed,
-    find_objects, proof_requests, prove,
+    ProofError, ProofReference, ProofRequest, Proofs, ProvableIn, ReachedElsewhere, ScannedAlone,
+    Told, Unconfirmed, find_objects, proof_requests, prove,
 };
 use harness::ratchet::{Additions, KnownDifferences, judge};
 use harness::run::ComparedInput;
@@ -81,6 +81,19 @@ struct Seen {
     file_type: Option<&'static str>,
     verdict: Verdict,
     objects: Vec<(&'static [u8], Option<u64>, Vec<&'static str>)>,
+    never_scanned: Vec<usize>,
+}
+
+impl Seen {
+    fn never_scanning(mut self, objects: &[usize]) -> Self {
+        self.never_scanned = objects.to_vec();
+        self
+    }
+
+    fn typed(mut self, file_type: &'static str) -> Self {
+        self.file_type = Some(file_type);
+        self
+    }
 }
 
 fn sees(verdict: Verdict, objects: &[(&'static [u8], Option<u64>, &[&'static str])]) -> Seen {
@@ -91,11 +104,13 @@ fn sees(verdict: Verdict, objects: &[(&'static [u8], Option<u64>, &[&'static str
             .iter()
             .map(|(content, parent, names)| (*content, *parent, names.to_vec()))
             .collect(),
+        never_scanned: Vec::new(),
     }
 }
 
 struct ReferenceStandIn {
     scans: BTreeMap<Sha256, Seen>,
+    as_data: BTreeMap<Sha256, Seen>,
     extractions: BTreeMap<Sha256, Vec<(Extractor, &'static [u8])>>,
     opened: BTreeSet<(Sha256, Extractor)>,
     refused_every_member: BTreeSet<Sha256>,
@@ -108,6 +123,7 @@ struct ReferenceStandIn {
     context_bound: BTreeSet<String>,
     extended_signatures: Option<Vec<String>>,
     scanned: RefCell<Vec<Sha256>>,
+    scanned_as_data: RefCell<Vec<Sha256>>,
     probed: RefCell<Vec<Sha256>>,
     extracted_from: RefCell<Vec<Sha256>>,
 }
@@ -116,6 +132,7 @@ impl Default for ReferenceStandIn {
     fn default() -> Self {
         Self {
             scans: BTreeMap::new(),
+            as_data: BTreeMap::new(),
             extractions: BTreeMap::new(),
             opened: BTreeSet::new(),
             refused_every_member: BTreeSet::new(),
@@ -128,6 +145,7 @@ impl Default for ReferenceStandIn {
             context_bound: BTreeSet::from(["Unrelated.InArchive-1".to_owned()]),
             extended_signatures: Some(Vec::new()),
             scanned: RefCell::default(),
+            scanned_as_data: RefCell::default(),
             probed: RefCell::default(),
             extracted_from: RefCell::default(),
         }
@@ -137,6 +155,11 @@ impl Default for ReferenceStandIn {
 impl ReferenceStandIn {
     fn scanning(mut self, content: &[u8], seen: Seen) -> Self {
         self.scans.insert(content_of(content), seen);
+        self
+    }
+
+    fn seeing_as_data(mut self, content: &[u8], seen: Seen) -> Self {
+        self.as_data.insert(content_of(content), seen);
         self
     }
 
@@ -228,6 +251,10 @@ impl ReferenceStandIn {
         self
     }
 
+    fn scanned_as_data(&self) -> BTreeSet<Sha256> {
+        self.scanned_as_data.borrow().iter().copied().collect()
+    }
+
     fn scanned(&self) -> BTreeSet<Sha256> {
         self.scanned.borrow().iter().copied().collect()
     }
@@ -253,7 +280,7 @@ fn report_text(content: Sha256, size: usize, seen: Option<&Seen>) -> String {
             .iter()
             .zip(0..)
             .map(|((bytes, parent, names), id)| {
-                report_line(
+                let line = report_line(
                     id,
                     *parent,
                     depth_of(seen, *parent),
@@ -261,7 +288,17 @@ fn report_text(content: Sha256, size: usize, seen: Option<&Seen>) -> String {
                     bytes.len(),
                     names,
                     (id == 0).then_some((seen.verdict, seen.file_type)),
-                )
+                );
+                if seen
+                    .never_scanned
+                    .iter()
+                    .any(|index| u64::try_from(*index).unwrap() == id)
+                {
+                    let mut object: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    object["type"] = "CL_TYPE_IGNORED".into();
+                    return object.to_string();
+                }
+                line
             })
             .collect(),
     };
@@ -308,30 +345,52 @@ fn report_line(
     line.to_string()
 }
 
+fn reports_of(
+    objects: &Inputs,
+    reports: &Path,
+    seen: &BTreeMap<Sha256, Seen>,
+    scanned: &RefCell<Vec<Sha256>>,
+) -> Vec<PathBuf> {
+    fs::create_dir_all(reports).unwrap();
+    objects
+        .relative_paths()
+        .iter()
+        .enumerate()
+        .map(|(index, relative)| {
+            let bytes = fs::read(objects.root().join(relative)).unwrap();
+            let content = content_of(&bytes);
+            scanned.borrow_mut().push(content);
+            let report = reports.join(format!("{index}.jsonl"));
+            fs::write(
+                &report,
+                report_text(content, bytes.len(), seen.get(&content)),
+            )
+            .unwrap();
+            report
+        })
+        .collect()
+}
+
 impl ProofReference for ReferenceStandIn {
     fn scan_with_limits_raised(
         &self,
         objects: &Inputs,
         reports: &Path,
     ) -> Result<Vec<PathBuf>, ObserverError> {
-        fs::create_dir_all(reports).unwrap();
-        Ok(objects
-            .relative_paths()
-            .iter()
-            .enumerate()
-            .map(|(index, relative)| {
-                let bytes = fs::read(objects.root().join(relative)).unwrap();
-                let content = content_of(&bytes);
-                self.scanned.borrow_mut().push(content);
-                let report = reports.join(format!("{index}.jsonl"));
-                fs::write(
-                    &report,
-                    report_text(content, bytes.len(), self.scans.get(&content)),
-                )
-                .unwrap();
-                report
-            })
-            .collect())
+        Ok(reports_of(objects, reports, &self.scans, &self.scanned))
+    }
+
+    fn scan_as_data(
+        &self,
+        objects: &Inputs,
+        reports: &Path,
+    ) -> Result<Vec<PathBuf>, ObserverError> {
+        Ok(reports_of(
+            objects,
+            reports,
+            &self.as_data,
+            &self.scanned_as_data,
+        ))
     }
 
     fn probe_trust(
@@ -3921,4 +3980,378 @@ fn an_input_that_holds_the_parts_never_proves_the_detection_on_an_object_inside_
         ),
         missed_on_the_input(ENTRY)
     );
+}
+
+const RECORDING: &[u8] = b"ID3 a recording the reference reaches and never scans";
+const GENERIC: &str = "Win.Generic";
+
+fn as_data(verdict: Verdict, names: &[&'static str]) -> Seen {
+    sees(verdict, &[(RECORDING, None, names)]).typed("CL_TYPE_BINARY_DATA")
+}
+
+fn a_recording_never_scanned() -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .scanning(
+            RECORDING,
+            sees(Verdict::NothingFound, &[(RECORDING, None, &[])]).never_scanning(&[0]),
+        )
+        .scanning(
+            ARCHIVE,
+            sees(
+                Verdict::NothingFound,
+                &[(ARCHIVE, None, &[]), (RECORDING, Some(0), &[])],
+            )
+            .never_scanning(&[1]),
+        )
+        .seeing_as_data(RECORDING, as_data(Verdict::StrongIndicator, &[GENERIC]))
+}
+
+fn proof_on_the_recording(name: &str, reference: &ReferenceStandIn) -> Proof {
+    let scratch = Scratch::new(&format!("never-scanned-{name}"));
+    proof_of(
+        &scratch,
+        &scratch.request(RECORDING, &[], GENERIC),
+        reference,
+    )
+}
+
+fn proof_on_the_recording_in_an_archive(name: &str, reference: &ReferenceStandIn) -> Proof {
+    let scratch = Scratch::new(&format!("never-scanned-in-an-archive-{name}"));
+    scratch.export(RECORDING);
+    proof_of(
+        &scratch,
+        &scratch.request(ARCHIVE, &[RECORDING], GENERIC),
+        reference,
+    )
+}
+
+fn proved_as_data() -> Proof {
+    Proof::Confirmed(Confirmation::ScannedAsData {
+        object: content_of(RECORDING),
+    })
+}
+
+fn not_kept_back_by_its_type(told: Told, file_type: Option<&str>, reported: &[&str]) -> Proof {
+    Proof::NotConfirmed(Unconfirmed::NotKeptBackByItsType {
+        object: content_of(RECORDING),
+        alone: ScannedAlone {
+            told,
+            file_type: file_type.map(str::to_owned),
+            reported: reported.iter().map(|name| (*name).to_owned()).collect(),
+        },
+    })
+}
+
+#[test]
+fn a_detection_in_a_file_typed_as_never_scanned_is_proved_by_telling_the_reference_that_it_is_data()
+{
+    let reference = a_recording_never_scanned();
+    assert_eq!(
+        proof_on_the_recording("proved", &reference),
+        proved_as_data()
+    );
+    assert_eq!(
+        reference.scanned_as_data(),
+        BTreeSet::from([content_of(RECORDING)])
+    );
+
+    let reference = a_recording_never_scanned();
+    assert_eq!(
+        proof_on_the_recording_in_an_archive("proved", &reference),
+        proved_as_data()
+    );
+    assert_eq!(
+        reference.scanned(),
+        BTreeSet::from([content_of(ARCHIVE), content_of(RECORDING)])
+    );
+    assert_eq!(reference.probed(), BTreeSet::from([content_of(ARCHIVE)]));
+}
+
+#[test]
+fn a_file_the_reference_scans_as_another_type_is_never_told_to_be_data() {
+    for file_type in [None, Some("CL_TYPE_HTML"), Some("CL_TYPE_BINARY_DATA")] {
+        let mut on_it = sees(Verdict::NothingFound, &[(RECORDING, None, &[])]);
+        on_it.file_type = file_type;
+        let reference = a_recording_never_scanned().scanning(RECORDING, on_it);
+        assert_eq!(
+            proof_on_the_recording("another-type", &reference),
+            Proof::NotConfirmed(Unconfirmed::NotReportedInWholeInput {
+                object: content_of(RECORDING),
+                reported: BTreeSet::new(),
+            })
+        );
+        assert_eq!(reference.scanned_as_data(), BTreeSet::new());
+    }
+}
+
+#[test]
+fn a_file_typed_as_never_scanned_that_the_reference_reports_something_on_is_never_told_to_be_data()
+{
+    let reference = a_recording_never_scanned().scanning(
+        RECORDING,
+        sees(
+            Verdict::StrongIndicator,
+            &[(RECORDING, None, &["Win.Other"])],
+        )
+        .never_scanning(&[0]),
+    );
+    assert_eq!(
+        proof_on_the_recording("reported-on", &reference),
+        Proof::NotConfirmed(Unconfirmed::NotReportedInWholeInput {
+            object: content_of(RECORDING),
+            reported: BTreeSet::from(["Win.Other".to_owned()]),
+        })
+    );
+    assert_eq!(reference.scanned_as_data(), BTreeSet::new());
+}
+
+#[test]
+fn a_trusted_input_and_a_limit_reached_on_it_are_never_blamed_on_its_type() {
+    let limit = "Heuristics.Limits.Exceeded.MaxFiles";
+    for (on_it, expected) in [
+        (
+            sees(Verdict::Trusted, &[(RECORDING, None, &[])]),
+            Unconfirmed::InputTrusted {
+                input: content_of(RECORDING),
+            },
+        ),
+        (
+            sees(Verdict::PotentiallyUnwanted, &[(RECORDING, None, &[limit])]),
+            Unconfirmed::ProofScanReachedALimit {
+                scanned: content_of(RECORDING),
+                limits: BTreeSet::from([limit.to_owned()]),
+            },
+        ),
+    ] {
+        let reference = a_recording_never_scanned().scanning(RECORDING, on_it.never_scanning(&[0]));
+        assert_eq!(
+            proof_on_the_recording("in-the-input", &reference),
+            Proof::NotConfirmed(expected)
+        );
+        assert_eq!(reference.scanned_as_data(), BTreeSet::new());
+    }
+}
+
+#[test]
+fn a_detection_the_reference_does_not_make_on_the_file_as_data_is_not_proved() {
+    let object = content_of(RECORDING);
+    let limit = "Heuristics.Limits.Exceeded.MaxRecursion";
+    for (name, seen, expected) in [
+        (
+            "ignored-name",
+            as_data(Verdict::NothingFound, &[]),
+            not_kept_back_by_its_type(Told::ItIsData, Some("CL_TYPE_BINARY_DATA"), &[]),
+        ),
+        (
+            "another-name",
+            as_data(Verdict::StrongIndicator, &["Win.Other"]),
+            not_kept_back_by_its_type(Told::ItIsData, Some("CL_TYPE_BINARY_DATA"), &["Win.Other"]),
+        ),
+        (
+            "inside-it",
+            sees(
+                Verdict::StrongIndicator,
+                &[(RECORDING, None, &[]), (ENTRY, Some(0), &[GENERIC])],
+            )
+            .typed("CL_TYPE_BINARY_DATA"),
+            not_kept_back_by_its_type(Told::ItIsData, Some("CL_TYPE_BINARY_DATA"), &[]),
+        ),
+        (
+            "scanned-as-another-type",
+            as_data(Verdict::StrongIndicator, &[GENERIC]).typed("CL_TYPE_HTML"),
+            not_kept_back_by_its_type(Told::ItIsData, Some("CL_TYPE_HTML"), &[GENERIC]),
+        ),
+        (
+            "trusted",
+            as_data(Verdict::Trusted, &[GENERIC]),
+            Proof::NotConfirmed(Unconfirmed::ObjectTrusted { object }),
+        ),
+        (
+            "limit",
+            as_data(Verdict::StrongIndicator, &[GENERIC, limit]),
+            Proof::NotConfirmed(Unconfirmed::ProofScanReachedALimit {
+                scanned: object,
+                limits: BTreeSet::from([limit.to_owned()]),
+            }),
+        ),
+    ] {
+        let reference = a_recording_never_scanned().seeing_as_data(RECORDING, seen);
+        assert_eq!(proof_on_the_recording(name, &reference), expected, "{name}");
+        assert_eq!(
+            proof_on_the_recording_in_an_archive(name, &reference),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_detection_is_not_blamed_on_the_type_of_an_object_the_reference_alone_scans_trusts_or_limits() {
+    let object = content_of(RECORDING);
+    let limit = "Heuristics.Limits.Exceeded.MaxFiles";
+    let alone = |verdict, names| sees(verdict, &[(RECORDING, None, names)]);
+    for (name, seen, expected) in [
+        (
+            "of-another-type",
+            alone(Verdict::NothingFound, &[]).typed("CL_TYPE_MP3"),
+            not_kept_back_by_its_type(Told::Nothing, Some("CL_TYPE_MP3"), &[]),
+        ),
+        (
+            "detected",
+            alone(Verdict::StrongIndicator, &[GENERIC]).never_scanning(&[0]),
+            not_kept_back_by_its_type(Told::Nothing, Some("CL_TYPE_IGNORED"), &[GENERIC]),
+        ),
+        (
+            "trusted",
+            alone(Verdict::Trusted, &[]).never_scanning(&[0]),
+            Proof::NotConfirmed(Unconfirmed::ObjectTrusted { object }),
+        ),
+        (
+            "limit",
+            alone(Verdict::PotentiallyUnwanted, &[limit]).never_scanning(&[0]),
+            Proof::NotConfirmed(Unconfirmed::ProofScanReachedALimit {
+                scanned: object,
+                limits: BTreeSet::from([limit.to_owned()]),
+            }),
+        ),
+    ] {
+        let reference = a_recording_never_scanned().scanning(RECORDING, seen);
+        assert_eq!(
+            proof_on_the_recording_in_an_archive(&format!("alone-{name}"), &reference),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_detection_in_a_file_never_scanned_is_not_proved_below_a_trusted_ancestor_or_one_not_probed() {
+    let ancestor = content_of(ARCHIVE);
+    for (name, reference, expected) in [
+        (
+            "trusted",
+            a_recording_never_scanned().trusting(ARCHIVE),
+            Unconfirmed::AncestorTrusted { ancestor },
+        ),
+        (
+            "limit",
+            a_recording_never_scanned().probing_into_a_limit(ARCHIVE),
+            Unconfirmed::ProofScanReachedALimit {
+                scanned: ancestor,
+                limits: BTreeSet::from(["Heuristics.Limits.Exceeded.MaxFiles".to_owned()]),
+            },
+        ),
+    ] {
+        assert_eq!(
+            proof_on_the_recording_in_an_archive(&format!("above-{name}"), &reference),
+            Proof::NotConfirmed(expected)
+        );
+    }
+}
+
+#[test]
+fn a_signature_that_may_need_its_container_is_proved_as_data_only_on_the_input_itself() {
+    let object = content_of(RECORDING);
+    for (name, reference, expected) in [
+        (
+            "bound",
+            a_recording_never_scanned().bound_to_context(GENERIC),
+            Unconfirmed::NeedsItsContext {
+                object,
+                signature: GENERIC.to_owned(),
+            },
+        ),
+        (
+            "unreviewed",
+            a_recording_never_scanned().bound_to_context("{}"),
+            Unconfirmed::ContextBoundSignaturesUnreviewed,
+        ),
+        (
+            "unknown",
+            a_recording_never_scanned().knowing_no_context_bound_signatures(),
+            Unconfirmed::ContextBoundSignaturesUnknown,
+        ),
+    ] {
+        assert_eq!(
+            proof_on_the_recording_in_an_archive(name, &reference),
+            Proof::NotConfirmed(expected)
+        );
+        assert_eq!(proof_on_the_recording(name, &reference), proved_as_data());
+    }
+}
+
+#[test]
+fn the_same_content_scanned_elsewhere_in_the_input_without_the_detection_contradicts_its_type() {
+    let twice = |never_scanned: &[usize], elsewhere: &[&'static str]| {
+        a_recording_never_scanned().scanning(
+            ARCHIVE,
+            sees(
+                Verdict::NothingFound,
+                &[
+                    (ARCHIVE, None, &[]),
+                    (RECORDING, Some(0), &[]),
+                    (NESTED, Some(0), &[]),
+                    (RECORDING, Some(2), elsewhere),
+                ],
+            )
+            .never_scanning(never_scanned),
+        )
+    };
+    assert_eq!(
+        proof_on_the_recording_in_an_archive("elsewhere-too", &twice(&[1, 3], &[])),
+        proved_as_data()
+    );
+    assert_eq!(
+        proof_on_the_recording_in_an_archive("elsewhere-detected", &twice(&[1], &[GENERIC])),
+        proved_as_data()
+    );
+    for reported in [&[][..], &["Win.Other"][..]] {
+        assert_eq!(
+            proof_on_the_recording_in_an_archive("elsewhere-scanned", &twice(&[1], reported)),
+            Proof::NotConfirmed(Unconfirmed::ReachedElsewhereWithoutIt {
+                object: content_of(RECORDING),
+                elsewhere: vec![ReachedElsewhere {
+                    reference_path: ObjectPath(vec![content_of(NESTED), content_of(RECORDING)]),
+                    reported: reported.iter().map(|name| (*name).to_owned()).collect(),
+                }],
+            })
+        );
+    }
+}
+
+#[test]
+fn a_file_never_scanned_is_told_to_be_data_only_where_debar_exported_its_very_bytes() {
+    let scratch = Scratch::new("never-scanned-not-exported");
+    let request = scratch.request(ARCHIVE, &[RECORDING], GENERIC);
+    let object = content_of(RECORDING);
+    assert_eq!(
+        proof_of(&scratch, &request, &a_recording_never_scanned()),
+        Proof::NotConfirmed(Unconfirmed::ObjectNotExported { object })
+    );
+    scratch.file(&format!("objects/{object}"), CARVED);
+    assert_eq!(
+        proof_of(&scratch, &request, &a_recording_never_scanned()),
+        Proof::NotConfirmed(Unconfirmed::ExportedContentDiffers {
+            object,
+            exported: content_of(CARVED),
+        })
+    );
+}
+
+#[test]
+fn another_name_than_the_reference_reported_without_every_match_is_never_proved_as_data() {
+    let scratch = Scratch::new("never-scanned-first-match");
+    let reference = a_recording_never_scanned();
+    assert_eq!(
+        proof_of(
+            &scratch,
+            &scratch.first_match_request(RECORDING, &[], GENERIC),
+            &reference,
+        ),
+        Proof::NotConfirmed(Unconfirmed::NotReportedInWholeInput {
+            object: content_of(RECORDING),
+            reported: BTreeSet::new(),
+        })
+    );
+    assert_eq!(reference.scanned_as_data(), BTreeSet::new());
 }

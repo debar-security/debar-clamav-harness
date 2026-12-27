@@ -1,0 +1,7 @@
+{"kind":"detection_required","input":"239bc81cf6d14eefbe1971445242d456426f6d140131eb525dcb37352f84c78f","path":[],"signature":"Win.Trojan.Trivial-1"}
+{"kind":"detection_required","input":"0bef93b1291d269355d2b89d35c8133c3e73a55361d9cb9f778ec5823a823501","path":[],"signature":"Win.Trojan.Trivial-1"}
+{"kind":"detection_required","input":"0b302e6c07fe4285569ad75594f2752171b4c83918f32c24f453f1d810d21820","path":[],"signature":"Win.Trojan.Trivial-1"}
+{"kind":"detection_required","input":"88c842c2da1b1207101e1fa49af7c4cabd1d218730c7d400bdc29d0d4e308013","path":[],"signature":"Win.Trojan.Trivial-1"}
+{"kind":"detection_required","input":"7e81f2b4d1d2885aa42beb768af08e95d07cf03e43ca38ea67113624608965e2","path":[],"signature":"Win.Trojan.Trivial-1"}
+{"kind":"detection_required","input":"7e57cbf28e6a174bb940690ef6f037fb0d7f76371864d90df2df4725d4807dc9","path":[],"signature":"Win.Trojan.Trivial-1"}
+{"kind":"detection_required","input":"832501fd785e0cba72d8465cd8737f77c1fd7a1e35c05fabb767e37e6160d31f","path":[],"signature":"Win.Trojan.Trivial-1"}

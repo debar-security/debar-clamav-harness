@@ -3374,3 +3374,176 @@ fn one_job_alone_admits_forgotten_first_parts() {
     assert_eq!(admitting, ["debar-additions-forgotten-first-parts.jsonl"]);
     assert_eq!(jobs, 1);
 }
+
+const TYPES_NEVER_SCANNED: &str = include_str!("../../debar-additions-types-never-scanned.jsonl");
+
+#[test]
+fn a_detection_in_a_file_typed_as_never_scanned_passes_only_where_that_cause_is_admitted() {
+    let added = || added_detection(1, "Win.Generic");
+    let confirmation = Confirmation::ScannedAsData { object: sha(1) };
+    let proofs = [(
+        detection(1, "Win.Generic"),
+        Proof::Confirmed(confirmation.clone()),
+    )]
+    .into_iter()
+    .collect();
+    let judged_by = |lines: &str| {
+        judge(
+            &KnownDifferences::default(),
+            &additions(lines),
+            &proofs,
+            &inputs(&[1]),
+            vec![added()],
+        )
+    };
+
+    for lines in [
+        TYPES_NEVER_SCANNED.to_owned(),
+        format!("{FORGOTTEN_FIRST_PARTS}{TYPES_NEVER_SCANNED}"),
+    ] {
+        let admitted = judged_by(&lines);
+        assert!(!admitted.fails());
+        assert_eq!(
+            admitted.additions.passing,
+            [PassingAddition {
+                difference: added(),
+                ground: PassingGround::ConfirmedByReference(confirmation.clone()),
+            }]
+        );
+        assert_eq!(
+            admitted.additions.rules_not_used.len(),
+            lines.lines().count() - 1
+        );
+    }
+    for lines in [
+        include_str!("../../debar-additions.jsonl").to_owned(),
+        FORGOTTEN_FIRST_PARTS.to_owned(),
+        decided_line(&added()),
+    ] {
+        assert_eq!(
+            judged_by(&lines).additions.failing,
+            [failing(
+                added(),
+                AdditionFailure::TypeNeverScannedNotAdmitted(confirmation.clone())
+            )]
+        );
+    }
+}
+
+#[test]
+fn admitting_types_never_scanned_passes_no_other_cause_and_nothing_without_its_proof() {
+    let added = || added_detection(1, "Body.Repeated");
+    let (forgotten, proofs) = proved_in_every_copy(1, "Body.Repeated");
+    let not_reported = Unconfirmed::NotReportedInWholeInput {
+        object: sha(1),
+        reported: BTreeSet::new(),
+    };
+    let unproved = [(
+        detection(1, "Body.Repeated"),
+        Proof::NotConfirmed(not_reported.clone()),
+    )]
+    .into_iter()
+    .collect();
+    for (proofs, failure) in [
+        (
+            proofs,
+            AdditionFailure::ForgottenFirstPartNotAdmitted(forgotten),
+        ),
+        (unproved, AdditionFailure::NotConfirmed(not_reported)),
+    ] {
+        let judgement = judge(
+            &KnownDifferences::default(),
+            &additions(TYPES_NEVER_SCANNED),
+            &proofs,
+            &inputs(&[1]),
+            vec![added()],
+        );
+        assert_eq!(judgement.additions.failing, [failing(added(), failure)]);
+        assert_eq!(judgement.additions.rules_not_used.len(), 1);
+    }
+}
+
+#[test]
+fn a_line_admits_types_never_scanned_with_its_cause_and_nothing_else() {
+    assert_eq!(additions(TYPES_NEVER_SCANNED).len(), 1);
+    assert!(!additions(TYPES_NEVER_SCANNED).is_empty());
+    for line in [
+        r#"{"kind":"detection_only_in_debar","verified_cause":"type-never-scanned"}"#,
+        r#"{"kind":"detection_only_in_debar","cause":" ","verified_cause":"type-never-scanned"}"#,
+        r#"{"kind":"detection_only_in_debar","signature":"Win.Generic","cause":"A defect","verified_cause":"type-never-scanned"}"#,
+        r#"{"kind":"detection_only_in_debar","container_type":"CL_TYPE_ZIP","cause":"A defect","verified_cause":"type-never-scanned"}"#,
+        r#"{"kind":"detection_of_another_class","cause":"A defect","verified_cause":"type-never-scanned"}"#,
+        r#"{"kind":"object_only_in_debar","container_type":"CL_TYPE_ZIP","cause":"A defect","verified_cause":"type-never-scanned"}"#,
+    ] {
+        assert!(
+            matches!(
+                Additions::read(line.as_bytes()),
+                Err(DifferenceListError::Malformed { line: 1, .. })
+            ),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn the_jobs_over_files_typed_as_never_scanned_alone_admit_them() {
+    const THEIRS: &str = "debar-additions-types-never-scanned.jsonl";
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let admitting: Vec<String> = fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| {
+            Path::new(name)
+                .extension()
+                .is_some_and(|kind| kind == "jsonl")
+        })
+        .filter(|name| {
+            fs::read_to_string(root.join(name))
+                .unwrap()
+                .contains("type-never-scanned")
+        })
+        .collect();
+    let (theirs, others): (Vec<serde_json::Value>, Vec<serde_json::Value>) =
+        include_str!("../../debar-comparisons.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .partition(|job: &serde_json::Value| job["additions"] == THEIRS);
+    let judged: Vec<(&str, &str)> = theirs
+        .iter()
+        .map(|job| {
+            (
+                job["fixture-sets"].as_str().unwrap(),
+                job["matching"].as_str().unwrap_or("every"),
+            )
+        })
+        .collect();
+
+    let in_the_nightly_run: Vec<&str> = include_str!("../../.github/workflows/live-databases.yml")
+        .lines()
+        .filter(|line| line.contains(THEIRS))
+        .map(str::trim)
+        .collect();
+
+    assert_eq!(admitting, [THEIRS]);
+    assert_eq!(
+        in_the_nightly_run,
+        [format!(
+            "ADDITIONS={THEIRS} FIXTURE_SETS=types-never-scanned \\"
+        )]
+    );
+    assert_eq!(
+        judged,
+        [
+            ("types-never-scanned", "every"),
+            ("types-never-scanned", "first")
+        ]
+    );
+    assert!(!others.iter().any(|job| {
+        job["fixture-sets"]
+            .as_str()
+            .is_some_and(|sets| sets.contains("types-never-scanned"))
+            && !job["scan-options"]
+                .as_str()
+                .is_some_and(|options| options.contains("--raw-only"))
+    }));
+}

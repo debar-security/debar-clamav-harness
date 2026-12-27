@@ -75,7 +75,7 @@ on:
         description: >-
           Without inputs-directory or built-target, the fixture sets to build and scan, separated
           by spaces: basic (the harness's own fixtures), scan-core (binary data, compiled Python,
-          AI models, ignored kinds, objects at offsets and handler-type rescans), containers
+          AI models, objects at offsets and handler-type rescans), containers
           (archives, documents and executables), cpio (CPIO archives of every variant, with
           damaged headers, nested archives and large entries), autoit (compiled AutoIt scripts of
           both formats, whole, damaged, nested and in a program), ole2 (Word, Excel and PowerPoint
@@ -103,7 +103,8 @@ on:
           databases fixtures/own-types-databases), body-parts (files for body signatures whose parts
           stand at a bounded distance, to scan with the databases fixtures/body-parts-databases),
           forgotten-first-parts (such files where the reference forgets the first part, to scan with
-          the databases fixtures/forgotten-first-parts-databases), mail-links (messages with links for each
+          the databases fixtures/forgotten-first-parts-databases), types-never-scanned (files the
+          databases type so that the reference matches nothing of them), mail-links (messages with links for each
           kind of line in the lists of monitored and allowed addresses, and others no line
             reports, to scan with the databases fixtures/mail-links-databases), disk-images (ISO 9660 and
             UDF disk images with files the reference leaves out, and those it reads whole), pdf-streams (PDFs with an
