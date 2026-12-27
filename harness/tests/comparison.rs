@@ -1235,6 +1235,7 @@ fn a_debar_only_bound_debar_names_is_a_difference_and_never_left_to_the_run() {
         Limit::DecodedFolderSize,
         Limit::SectionHashBytesPerObjectByte,
         Limit::LargestHashedSection,
+        Limit::ExecutableImports,
         Limit::RtfObjectDataDepth,
         Limit::RegularExpressionObjectSize,
         Limit::RegularExpressionSteps,

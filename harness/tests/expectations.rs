@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use harness::difference::{Difference, DifferenceKind, ObjectPath};
-use harness::expectations::{Expectations, Unmet};
+use harness::expectations::{Expectations, ExpectationsError, Unmet};
 use harness_report::Sha256;
 
 fn sha(fill: u8) -> Sha256 {
@@ -657,4 +657,94 @@ fn a_detection_required_on_the_input_itself_is_met_only_by_one_only_debar_makes_
             }]
         );
     }
+}
+
+#[test]
+fn every_nsis_fixture_is_held_to_what_debar_must_report_and_must_not_claim() {
+    let read = |lines: &str| Expectations::read(lines.as_bytes()).unwrap();
+    let required = read(include_str!("../../debar-expected-nsis.jsonl"));
+    let holding_no_installer = read(include_str!("../../debar-refused-nsis.jsonl"));
+    let refused_in_a_normal_scan = read(include_str!(
+        "../../debar-refused-nsis-in-a-normal-scan.jsonl"
+    ));
+
+    assert!(required.refused_inputs().is_empty());
+    assert_eq!(required.required_inputs().len(), 25);
+    assert_eq!(refused_in_a_normal_scan.refused_inputs().len(), 31);
+    assert!(
+        required
+            .required_inputs()
+            .is_subset(&refused_in_a_normal_scan.refused_inputs())
+    );
+    assert_eq!(holding_no_installer.refused_inputs().len(), 1);
+    assert!(
+        holding_no_installer
+            .refused_inputs()
+            .is_disjoint(&refused_in_a_normal_scan.refused_inputs())
+    );
+}
+
+#[test]
+fn a_detection_only_debar_makes_in_an_object_the_reference_reached_can_be_required() {
+    let line = |path: &[u8]| {
+        let path: Vec<String> = path
+            .iter()
+            .map(|object| format!("\"{}\"", hex(*object)))
+            .collect();
+        format!(
+            r#"{{"kind":"detection_only_in_debar_required","input":"{}","debar_path":[{}],"signature":"Win.Generic"}}"#,
+            hex(1),
+            path.join(",")
+        )
+    };
+    let expected = expectations(&[line(&[7, 8])]);
+    let made_at = |input: u8, path: &[u8], signature: &str| Difference {
+        input: sha(input),
+        kind: DifferenceKind::DetectionOnlyInDebar {
+            path: ObjectPath(path.iter().map(|object| sha(*object)).collect()),
+            debar_path: ObjectPath(path.iter().map(|object| sha(*object)).collect()),
+            signature: signature.to_owned(),
+        },
+    };
+
+    assert_eq!(expected.required_inputs().len(), 1);
+    assert_eq!(
+        expected.check(&inputs(&[1]), &[made_at(1, &[7, 8], "Win.Generic")]),
+        vec![]
+    );
+    for reported in [
+        vec![],
+        vec![made_at(1, &[7, 8], "Win.Another")],
+        vec![made_at(1, &[7], "Win.Generic")],
+        vec![made_at(1, &[], "Win.Generic")],
+        vec![made_at(2, &[7, 8], "Win.Generic")],
+        vec![detected_as(
+            &["Win.Generic"],
+            object_only_in_debar(1, &[7, 8]),
+        )],
+    ] {
+        let unmet = expected.check(&inputs(&[1, 2]), &reported);
+        assert_eq!(
+            unmet,
+            vec![Unmet::DetectionOnlyInDebarNotReported {
+                input: sha(1),
+                debar_path: ObjectPath(vec![sha(7), sha(8)]),
+                signature: "Win.Generic".to_owned(),
+            }]
+        );
+        assert_eq!(unmet[0].input(), sha(1));
+    }
+    assert_eq!(
+        expectations(&[detection_required(1, &[7, 8], "Win.Generic")])
+            .check(&inputs(&[1]), &[made_at(1, &[7, 8], "Win.Generic")]),
+        vec![Unmet::DetectionNotReported {
+            input: sha(1),
+            debar_path: ObjectPath(vec![sha(7), sha(8)]),
+            signature: "Win.Generic".to_owned(),
+        }]
+    );
+    assert!(matches!(
+        Expectations::read(line(&[]).as_bytes()),
+        Err(ExpectationsError::Malformed { line: 1, .. })
+    ));
 }

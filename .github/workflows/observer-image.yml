@@ -126,6 +126,25 @@ jobs:
           grep --quiet '"detections":\[[^]]*"Heuristics.Limits.Exceeded.MaxRecursion' "$RUNNER_TEMP/reports/nested.jsonl"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Scan a file typed as never scanned only when told that it is data
+        run: |
+          mkdir -p "$RUNNER_TEMP/never-scanned-input"
+          printf 'ID3 a recording' > "$RUNNER_TEMP/never-scanned-input/recording"
+          hash="$(sha256sum < "$RUNNER_TEMP/never-scanned-input/recording" | cut -d ' ' -f 1)"
+          printf '%s:15:Harness.Never-Scanned\n' "$hash" > "$RUNNER_TEMP/never-scanned.hsb"
+          for told in nothing data; do
+            if [ "$told" = data ]; then type_option="--input-type CL_TYPE_BINARY_DATA"; else type_option=""; fi
+            docker run --rm --network none \
+              --volume "$RUNNER_TEMP/never-scanned-input:/input:ro" \
+              --volume "$RUNNER_TEMP/reports:/reports" \
+              --volume "$RUNNER_TEMP/never-scanned.hsb:/never-scanned.hsb:ro" \
+              "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" --trust-probe /never-scanned.hsb --disable-cache $type_option \
+              /input/recording "/reports/recording-told-$told.jsonl"
+          done
+          grep --quiet '"type":"CL_TYPE_IGNORED",.*"detections":\[\]' "$RUNNER_TEMP/reports/recording-told-nothing.jsonl"
+          grep --quiet '"type":"CL_TYPE_BINARY_DATA",.*"detections":\["Harness.Never-Scanned' "$RUNNER_TEMP/reports/recording-told-data.jsonl"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
       - name: Probe trust and list the signatures bound to their container, as a proof does
         run: |
           size="$(wc -c < "$RUNNER_TEMP/input/eicar.com" | tr -d ' ')"
@@ -1442,6 +1461,15 @@ jobs:
           test -f "$text/extraction.finished"
           test ! -e "$text/compressed-streams.opened"
           test ! -e "$text/compressed-streams.stopped"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Read NSIS installers with the image's own Python, zlib, libbz2 and liblzma, and hostile ones within bounds
+        run: |
+          docker run --rm --network none \
+            --volume "$PWD/observer/test-independent-nsis-files:/test-independent-nsis-files:ro" \
+            --volume "$PWD/fixtures:/fixtures:ro" \
+            --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+            -I /test-independent-nsis-files /usr/local/bin /fixtures
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - name: Log in to the GitHub container registry

@@ -15,8 +15,8 @@ use harness::inputs::Inputs;
 use harness::observer::ObserverError;
 use harness::proof::{
     AddedDetection, Confirmation, ExtractedLink, Extractor, FoundObject, ObjectRequest, Proof,
-    ProofError, ProofReference, ProofRequest, Proofs, ProvableIn, ReachedElsewhere, Unconfirmed,
-    find_objects, proof_requests, prove,
+    ProofError, ProofReference, ProofRequest, Proofs, ProvableIn, ReachedElsewhere, ScannedAlone,
+    Told, Unconfirmed, find_objects, proof_requests, prove,
 };
 use harness::ratchet::{Additions, KnownDifferences, judge};
 use harness::run::ComparedInput;
@@ -81,6 +81,19 @@ struct Seen {
     file_type: Option<&'static str>,
     verdict: Verdict,
     objects: Vec<(&'static [u8], Option<u64>, Vec<&'static str>)>,
+    never_scanned: Vec<usize>,
+}
+
+impl Seen {
+    fn never_scanning(mut self, objects: &[usize]) -> Self {
+        self.never_scanned = objects.to_vec();
+        self
+    }
+
+    fn typed(mut self, file_type: &'static str) -> Self {
+        self.file_type = Some(file_type);
+        self
+    }
 }
 
 fn sees(verdict: Verdict, objects: &[(&'static [u8], Option<u64>, &[&'static str])]) -> Seen {
@@ -91,12 +104,15 @@ fn sees(verdict: Verdict, objects: &[(&'static [u8], Option<u64>, &[&'static str
             .iter()
             .map(|(content, parent, names)| (*content, *parent, names.to_vec()))
             .collect(),
+        never_scanned: Vec::new(),
     }
 }
 
 struct ReferenceStandIn {
     scans: BTreeMap<Sha256, Seen>,
+    as_data: BTreeMap<Sha256, Seen>,
     extractions: BTreeMap<Sha256, Vec<(Extractor, &'static [u8])>>,
+    uninstallers: BTreeMap<Sha256, Vec<(Sha256, &'static [u8])>>,
     opened: BTreeSet<(Sha256, Extractor)>,
     refused_every_member: BTreeSet<Sha256>,
     uncredited_attachments: BTreeSet<Sha256>,
@@ -108,6 +124,7 @@ struct ReferenceStandIn {
     context_bound: BTreeSet<String>,
     extended_signatures: Option<Vec<String>>,
     scanned: RefCell<Vec<Sha256>>,
+    scanned_as_data: RefCell<Vec<Sha256>>,
     probed: RefCell<Vec<Sha256>>,
     extracted_from: RefCell<Vec<Sha256>>,
 }
@@ -116,7 +133,9 @@ impl Default for ReferenceStandIn {
     fn default() -> Self {
         Self {
             scans: BTreeMap::new(),
+            as_data: BTreeMap::new(),
             extractions: BTreeMap::new(),
+            uninstallers: BTreeMap::new(),
             opened: BTreeSet::new(),
             refused_every_member: BTreeSet::new(),
             uncredited_attachments: BTreeSet::new(),
@@ -128,6 +147,7 @@ impl Default for ReferenceStandIn {
             context_bound: BTreeSet::from(["Unrelated.InArchive-1".to_owned()]),
             extended_signatures: Some(Vec::new()),
             scanned: RefCell::default(),
+            scanned_as_data: RefCell::default(),
             probed: RefCell::default(),
             extracted_from: RefCell::default(),
         }
@@ -137,6 +157,11 @@ impl Default for ReferenceStandIn {
 impl ReferenceStandIn {
     fn scanning(mut self, content: &[u8], seen: Seen) -> Self {
         self.scans.insert(content_of(content), seen);
+        self
+    }
+
+    fn seeing_as_data(mut self, content: &[u8], seen: Seen) -> Self {
+        self.as_data.insert(content_of(content), seen);
         self
     }
 
@@ -159,6 +184,19 @@ impl ReferenceStandIn {
             .entry(content_of(content))
             .or_default()
             .extend(members.iter().map(|member| (extractor, *member)));
+        self
+    }
+
+    fn writing_an_uninstaller(
+        mut self,
+        program: &[u8],
+        installer: &[u8],
+        uninstaller: &'static [u8],
+    ) -> Self {
+        self.uninstallers
+            .entry(content_of(program))
+            .or_default()
+            .push((content_of(installer), uninstaller));
         self
     }
 
@@ -228,6 +266,10 @@ impl ReferenceStandIn {
         self
     }
 
+    fn scanned_as_data(&self) -> BTreeSet<Sha256> {
+        self.scanned_as_data.borrow().iter().copied().collect()
+    }
+
     fn scanned(&self) -> BTreeSet<Sha256> {
         self.scanned.borrow().iter().copied().collect()
     }
@@ -253,7 +295,7 @@ fn report_text(content: Sha256, size: usize, seen: Option<&Seen>) -> String {
             .iter()
             .zip(0..)
             .map(|((bytes, parent, names), id)| {
-                report_line(
+                let line = report_line(
                     id,
                     *parent,
                     depth_of(seen, *parent),
@@ -261,7 +303,17 @@ fn report_text(content: Sha256, size: usize, seen: Option<&Seen>) -> String {
                     bytes.len(),
                     names,
                     (id == 0).then_some((seen.verdict, seen.file_type)),
-                )
+                );
+                if seen
+                    .never_scanned
+                    .iter()
+                    .any(|index| u64::try_from(*index).unwrap() == id)
+                {
+                    let mut object: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    object["type"] = "CL_TYPE_IGNORED".into();
+                    return object.to_string();
+                }
+                line
             })
             .collect(),
     };
@@ -308,30 +360,52 @@ fn report_line(
     line.to_string()
 }
 
+fn reports_of(
+    objects: &Inputs,
+    reports: &Path,
+    seen: &BTreeMap<Sha256, Seen>,
+    scanned: &RefCell<Vec<Sha256>>,
+) -> Vec<PathBuf> {
+    fs::create_dir_all(reports).unwrap();
+    objects
+        .relative_paths()
+        .iter()
+        .enumerate()
+        .map(|(index, relative)| {
+            let bytes = fs::read(objects.root().join(relative)).unwrap();
+            let content = content_of(&bytes);
+            scanned.borrow_mut().push(content);
+            let report = reports.join(format!("{index}.jsonl"));
+            fs::write(
+                &report,
+                report_text(content, bytes.len(), seen.get(&content)),
+            )
+            .unwrap();
+            report
+        })
+        .collect()
+}
+
 impl ProofReference for ReferenceStandIn {
     fn scan_with_limits_raised(
         &self,
         objects: &Inputs,
         reports: &Path,
     ) -> Result<Vec<PathBuf>, ObserverError> {
-        fs::create_dir_all(reports).unwrap();
-        Ok(objects
-            .relative_paths()
-            .iter()
-            .enumerate()
-            .map(|(index, relative)| {
-                let bytes = fs::read(objects.root().join(relative)).unwrap();
-                let content = content_of(&bytes);
-                self.scanned.borrow_mut().push(content);
-                let report = reports.join(format!("{index}.jsonl"));
-                fs::write(
-                    &report,
-                    report_text(content, bytes.len(), self.scans.get(&content)),
-                )
-                .unwrap();
-                report
-            })
-            .collect())
+        Ok(reports_of(objects, reports, &self.scans, &self.scanned))
+    }
+
+    fn scan_as_data(
+        &self,
+        objects: &Inputs,
+        reports: &Path,
+    ) -> Result<Vec<PathBuf>, ObserverError> {
+        Ok(reports_of(
+            objects,
+            reports,
+            &self.as_data,
+            &self.scanned_as_data,
+        ))
     }
 
     fn probe_trust(
@@ -414,6 +488,19 @@ impl ProofReference for ReferenceStandIn {
                     let directory = members.join(extractor.name());
                     fs::create_dir_all(directory.join("nested")).unwrap();
                     fs::write(directory.join("nested").join(number.to_string()), member).unwrap();
+                }
+                for (number, (installer, uninstaller)) in self
+                    .uninstallers
+                    .get(&content)
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    let directory = members
+                        .join(Extractor::NsisUninstallers.name())
+                        .join(installer.to_string());
+                    fs::create_dir_all(&directory).unwrap();
+                    fs::write(directory.join(number.to_string()), uninstaller).unwrap();
                 }
                 for (opened, extractor) in &self.opened {
                     if *opened == content {
@@ -3256,6 +3343,526 @@ fn a_part_of_a_document_the_reference_leaves_out_is_proved_by_its_extractor_and_
     );
 }
 
+const PROGRAM: &[u8] = b"a program with two installers behind it";
+const INSTALLER: &[u8] = b"an installer that writes an uninstaller, to the end of the program";
+const OTHER_INSTALLER: &[u8] = b"another installer, to the end of the program";
+const UNINSTALLER: &[u8] =
+    b"the program ahead of the installer, changed, and the uninstaller's data";
+
+fn a_reference_that_detects_an_uninstaller_alone() -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .scanning(
+            PROGRAM,
+            sees(
+                Verdict::NothingFound,
+                &[
+                    (PROGRAM, None, &[]),
+                    (INSTALLER, Some(0), &[]),
+                    (OTHER_INSTALLER, Some(0), &[]),
+                ],
+            ),
+        )
+        .scanning(
+            INSTALLER,
+            sees(Verdict::NothingFound, &[(INSTALLER, None, &[])]),
+        )
+        .scanning(
+            OTHER_INSTALLER,
+            sees(Verdict::NothingFound, &[(OTHER_INSTALLER, None, &[])]),
+        )
+        .scanning(
+            UNINSTALLER,
+            sees(
+                Verdict::StrongIndicator,
+                &[(UNINSTALLER, None, &["Html.Big"])],
+            ),
+        )
+        .writing_an_uninstaller(PROGRAM, INSTALLER, UNINSTALLER)
+}
+
+#[test]
+fn an_uninstaller_is_proved_from_the_program_its_installer_lies_in() {
+    let scratch = Scratch::new("nsis-uninstaller");
+    scratch.export(INSTALLER);
+    let request = scratch.request(PROGRAM, &[INSTALLER, UNINSTALLER], "Html.Big");
+
+    assert_eq!(
+        proof_of(
+            &scratch,
+            &request,
+            &a_reference_that_detects_an_uninstaller_alone()
+        ),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(UNINSTALLER),
+            scanned_in: content_of(UNINSTALLER),
+            links: vec![link(Extractor::NsisUninstallers, &[INSTALLER, UNINSTALLER])],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+const DATA_OF_THE_UNINSTALLER: &[u8] = b"the installer of its own an uninstaller ends with";
+const FILE_IN_THE_UNINSTALLER: &[u8] = b"a file of the uninstaller";
+
+fn a_reference_that_reads_the_data_of_an_uninstaller_by_itself(
+    file_found_by: Extractor,
+    detected_there: &[&'static str],
+) -> ReferenceStandIn {
+    a_reference_that_detects_an_uninstaller_alone()
+        .scanning(
+            PROGRAM,
+            sees(
+                Verdict::StrongIndicator,
+                &[
+                    (PROGRAM, None, &[]),
+                    (INSTALLER, Some(0), &[]),
+                    (DATA_OF_THE_UNINSTALLER, Some(1), &[]),
+                    (FILE_IN_THE_UNINSTALLER, Some(2), detected_there),
+                ],
+            ),
+        )
+        .scanning(
+            UNINSTALLER,
+            sees(Verdict::NothingFound, &[(UNINSTALLER, None, &[])]),
+        )
+        .scanning(
+            DATA_OF_THE_UNINSTALLER,
+            sees(
+                Verdict::StrongIndicator,
+                &[
+                    (DATA_OF_THE_UNINSTALLER, None, &[]),
+                    (FILE_IN_THE_UNINSTALLER, Some(0), &["Html.Big"]),
+                ],
+            ),
+        )
+        .scanning(
+            FILE_IN_THE_UNINSTALLER,
+            sees(
+                Verdict::StrongIndicator,
+                &[(FILE_IN_THE_UNINSTALLER, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(
+            Extractor::NsisInstallers,
+            UNINSTALLER,
+            &[DATA_OF_THE_UNINSTALLER],
+        )
+        .extracting_with(
+            file_found_by,
+            DATA_OF_THE_UNINSTALLER,
+            &[FILE_IN_THE_UNINSTALLER],
+        )
+}
+
+#[test]
+fn a_file_of_an_uninstaller_is_proved_though_the_reference_reads_the_uninstallers_data_by_itself() {
+    let scratch = Scratch::new("nsis-file-in-an-uninstaller");
+    scratch.export(INSTALLER);
+    let request = scratch.request(
+        PROGRAM,
+        &[
+            INSTALLER,
+            UNINSTALLER,
+            DATA_OF_THE_UNINSTALLER,
+            FILE_IN_THE_UNINSTALLER,
+        ],
+        "Html.Big",
+    );
+
+    assert!(matches!(
+        proof_of(
+            &scratch,
+            &request,
+            &a_reference_that_reads_the_data_of_an_uninstaller_by_itself(
+                Extractor::NsisFiles,
+                &["Html.Big"]
+            )
+        ),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned { .. })
+    ));
+    assert!(matches!(
+        proof_of(
+            &scratch,
+            &request,
+            &a_reference_that_reads_the_data_of_an_uninstaller_by_itself(Extractor::NsisFiles, &[])
+        ),
+        Proof::NotConfirmed(Unconfirmed::ReachedElsewhereWithoutIt { .. })
+    ));
+}
+
+#[test]
+fn an_uninstaller_the_reference_reaches_elsewhere_is_not_proved_by_what_holds_below_one() {
+    let scratch = Scratch::new("nsis-uninstaller-elsewhere");
+    scratch.export(INSTALLER);
+    let request = scratch.request(PROGRAM, &[INSTALLER, UNINSTALLER], "Html.Big");
+    let reached_elsewhere = a_reference_that_detects_an_uninstaller_alone().scanning(
+        PROGRAM,
+        sees(
+            Verdict::StrongIndicator,
+            &[
+                (PROGRAM, None, &[]),
+                (INSTALLER, Some(0), &[]),
+                (UNINSTALLER, Some(0), &["Html.Big"]),
+            ],
+        ),
+    );
+
+    assert!(matches!(
+        proof_of(
+            &scratch,
+            &request,
+            &a_reference_that_detects_an_uninstaller_alone()
+        ),
+        Proof::Confirmed(_)
+    ));
+    assert!(matches!(
+        proof_of(&scratch, &request, &reached_elsewhere),
+        Proof::NotConfirmed(_)
+    ));
+}
+
+#[test]
+fn a_file_below_one_that_is_no_uninstaller_is_not_proved_where_the_reference_reaches_it_elsewhere()
+{
+    let scratch = Scratch::new("nsis-file-below-a-plain-file");
+    scratch.export(INSTALLER);
+    let request = scratch.request(
+        PROGRAM,
+        &[
+            INSTALLER,
+            UNINSTALLER,
+            DATA_OF_THE_UNINSTALLER,
+            FILE_IN_THE_UNINSTALLER,
+        ],
+        "Html.Big",
+    );
+    let below_a_plain_file = ReferenceStandIn {
+        uninstallers: BTreeMap::new(),
+        ..a_reference_that_reads_the_data_of_an_uninstaller_by_itself(
+            Extractor::NsisFiles,
+            &["Html.Big"],
+        )
+    }
+    .extracting_with(Extractor::NsisFiles, INSTALLER, &[UNINSTALLER]);
+
+    assert!(matches!(
+        proof_of(&scratch, &request, &below_a_plain_file),
+        Proof::NotConfirmed(_)
+    ));
+}
+
+const LEFT_OUT_EVEN_IN_AN_UNINSTALLER: [Extractor; 6] = [
+    Extractor::MailContent,
+    Extractor::EncodedBlocks,
+    Extractor::ObjectsBehindAnEnd,
+    Extractor::ZipDataProgramsExtract,
+    Extractor::ActiveMimeContent,
+    Extractor::FlashContent,
+];
+
+#[test]
+fn what_the_reference_leaves_out_wherever_it_lies_is_never_reached_with_an_uninstallers_data() {
+    for extractor in LEFT_OUT_EVEN_IN_AN_UNINSTALLER {
+        let scratch = Scratch::new(&format!("nsis-uninstaller-{}", extractor.name()));
+        scratch.export(INSTALLER);
+        let request = scratch.request(
+            PROGRAM,
+            &[
+                INSTALLER,
+                UNINSTALLER,
+                DATA_OF_THE_UNINSTALLER,
+                FILE_IN_THE_UNINSTALLER,
+            ],
+            "Html.Big",
+        );
+        let found_by_it_alone =
+            a_reference_that_reads_the_data_of_an_uninstaller_by_itself(extractor, &["Html.Big"]);
+        let found_by_both = a_reference_that_reads_the_data_of_an_uninstaller_by_itself(
+            Extractor::NsisFiles,
+            &["Html.Big"],
+        )
+        .extracting_with(
+            extractor,
+            DATA_OF_THE_UNINSTALLER,
+            &[FILE_IN_THE_UNINSTALLER],
+        );
+
+        for reference in [found_by_it_alone, found_by_both] {
+            assert!(
+                matches!(
+                    proof_of(&scratch, &request, &reference),
+                    Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { object, .. })
+                        if object == content_of(FILE_IN_THE_UNINSTALLER)
+                ),
+                "{extractor:?}"
+            );
+        }
+    }
+}
+
+const HELD_BY_THE_FILE_IN_THE_UNINSTALLER: &[u8] = b"what the file of the uninstaller holds";
+
+#[test]
+fn nothing_below_what_the_reference_leaves_out_is_reached_with_an_uninstallers_data() {
+    for (file_found_by, is_proved) in std::iter::once((Extractor::NsisFiles, true))
+        .chain(LEFT_OUT_EVEN_IN_AN_UNINSTALLER.map(|extractor| (extractor, false)))
+    {
+        let scratch = Scratch::new(&format!("nsis-uninstaller-below-{}", file_found_by.name()));
+        scratch.export(INSTALLER);
+        let request = scratch.request(
+            PROGRAM,
+            &[
+                INSTALLER,
+                UNINSTALLER,
+                DATA_OF_THE_UNINSTALLER,
+                FILE_IN_THE_UNINSTALLER,
+                HELD_BY_THE_FILE_IN_THE_UNINSTALLER,
+            ],
+            "Html.Big",
+        );
+        let nothing_in = |content| sees(Verdict::NothingFound, &[(content, None, &[])]);
+        let reference =
+            a_reference_that_reads_the_data_of_an_uninstaller_by_itself(file_found_by, &[])
+                .scanning(
+                    PROGRAM,
+                    sees(
+                        Verdict::StrongIndicator,
+                        &[
+                            (PROGRAM, None, &[]),
+                            (INSTALLER, Some(0), &[]),
+                            (DATA_OF_THE_UNINSTALLER, Some(1), &[]),
+                            (HELD_BY_THE_FILE_IN_THE_UNINSTALLER, Some(2), &["Html.Big"]),
+                        ],
+                    ),
+                )
+                .scanning(DATA_OF_THE_UNINSTALLER, nothing_in(DATA_OF_THE_UNINSTALLER))
+                .scanning(FILE_IN_THE_UNINSTALLER, nothing_in(FILE_IN_THE_UNINSTALLER))
+                .scanning(
+                    HELD_BY_THE_FILE_IN_THE_UNINSTALLER,
+                    sees(
+                        Verdict::StrongIndicator,
+                        &[(HELD_BY_THE_FILE_IN_THE_UNINSTALLER, None, &["Html.Big"])],
+                    ),
+                )
+                .extracting(
+                    FILE_IN_THE_UNINSTALLER,
+                    &[HELD_BY_THE_FILE_IN_THE_UNINSTALLER],
+                );
+
+        let proof = proof_of(&scratch, &request, &reference);
+        let stopped_there = matches!(
+            &proof,
+            Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { object, .. })
+                if *object == content_of(HELD_BY_THE_FILE_IN_THE_UNINSTALLER)
+        );
+        assert_eq!(
+            matches!(proof, Proof::Confirmed(_)),
+            is_proved,
+            "{file_found_by:?}"
+        );
+        assert_eq!(stopped_there, !is_proved, "{file_found_by:?}");
+    }
+}
+
+const UNPACKED_IN_THE_UNINSTALLER: &[u8] = b"what the packed data in the uninstaller unpacks to";
+
+#[test]
+fn nothing_below_the_content_of_packed_data_is_reached_with_an_uninstallers_data() {
+    let scratch = Scratch::new("nsis-uninstaller-below-packed-data");
+    scratch.export(INSTALLER);
+    let request = scratch.request(
+        PROGRAM,
+        &[
+            INSTALLER,
+            UNINSTALLER,
+            DATA_OF_THE_UNINSTALLER,
+            FILE_IN_THE_UNINSTALLER,
+            UNPACKED_IN_THE_UNINSTALLER,
+            HELD_BY_THE_FILE_IN_THE_UNINSTALLER,
+        ],
+        "Html.Big",
+    );
+    let nothing_in = |content| sees(Verdict::NothingFound, &[(content, None, &[])]);
+    let reference = a_reference_that_reads_the_data_of_an_uninstaller_by_itself(
+        Extractor::ZipDataProgramsExtract,
+        &[],
+    )
+    .scanning(
+        PROGRAM,
+        sees(
+            Verdict::StrongIndicator,
+            &[
+                (PROGRAM, None, &[]),
+                (INSTALLER, Some(0), &[]),
+                (HELD_BY_THE_FILE_IN_THE_UNINSTALLER, Some(1), &["Html.Big"]),
+            ],
+        ),
+    )
+    .scanning(DATA_OF_THE_UNINSTALLER, nothing_in(DATA_OF_THE_UNINSTALLER))
+    .scanning(FILE_IN_THE_UNINSTALLER, nothing_in(FILE_IN_THE_UNINSTALLER))
+    .scanning(
+        UNPACKED_IN_THE_UNINSTALLER,
+        nothing_in(UNPACKED_IN_THE_UNINSTALLER),
+    )
+    .scanning(
+        HELD_BY_THE_FILE_IN_THE_UNINSTALLER,
+        sees(
+            Verdict::StrongIndicator,
+            &[(HELD_BY_THE_FILE_IN_THE_UNINSTALLER, None, &["Html.Big"])],
+        ),
+    )
+    .extracting_with(
+        Extractor::ZipPackedData,
+        FILE_IN_THE_UNINSTALLER,
+        &[UNPACKED_IN_THE_UNINSTALLER],
+    )
+    .extracting(
+        UNPACKED_IN_THE_UNINSTALLER,
+        &[HELD_BY_THE_FILE_IN_THE_UNINSTALLER],
+    );
+
+    let proof = proof_of(&scratch, &request, &reference);
+    assert!(
+        matches!(
+            &proof,
+            Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { object, .. })
+                if *object == content_of(HELD_BY_THE_FILE_IN_THE_UNINSTALLER)
+        ),
+        "{proof:?}"
+    );
+}
+
+const FILE_AROUND_THE_PROGRAM: &[u8] =
+    b"a file that holds the program where the reference never reads";
+
+#[test]
+fn an_uninstaller_below_what_the_reference_leaves_out_brings_no_allowance_back() {
+    for (program_found_by, is_proved) in std::iter::once((Extractor::DiskImageFiles, true))
+        .chain(LEFT_OUT_EVEN_IN_AN_UNINSTALLER.map(|extractor| (extractor, false)))
+    {
+        let scratch = Scratch::new(&format!("nsis-uninstaller-in-{}", program_found_by.name()));
+        let request = scratch.request(
+            FILE_AROUND_THE_PROGRAM,
+            &[
+                PROGRAM,
+                INSTALLER,
+                UNINSTALLER,
+                DATA_OF_THE_UNINSTALLER,
+                FILE_IN_THE_UNINSTALLER,
+            ],
+            "Html.Big",
+        );
+        let reference = a_reference_that_reads_the_data_of_an_uninstaller_by_itself(
+            Extractor::NsisFiles,
+            &["Html.Big"],
+        )
+        .scanning(
+            FILE_AROUND_THE_PROGRAM,
+            sees(
+                Verdict::StrongIndicator,
+                &[
+                    (FILE_AROUND_THE_PROGRAM, None, &[]),
+                    (FILE_IN_THE_UNINSTALLER, Some(0), &["Html.Big"]),
+                ],
+            ),
+        )
+        .extracting_with(program_found_by, FILE_AROUND_THE_PROGRAM, &[PROGRAM])
+        .extracting_with(Extractor::NsisInstallers, PROGRAM, &[INSTALLER]);
+
+        assert_is_proved_or_reached_elsewhere(
+            &proof_of(&scratch, &request, &reference),
+            FILE_IN_THE_UNINSTALLER,
+            is_proved,
+        );
+    }
+}
+
+#[test]
+fn an_uninstaller_the_reference_leaves_out_for_another_reason_too_brings_no_allowance() {
+    for extractor in LEFT_OUT_EVEN_IN_AN_UNINSTALLER {
+        let scratch = Scratch::new(&format!("nsis-uninstaller-also-{}", extractor.name()));
+        scratch.export(INSTALLER);
+        let request = scratch.request(
+            PROGRAM,
+            &[
+                INSTALLER,
+                UNINSTALLER,
+                DATA_OF_THE_UNINSTALLER,
+                FILE_IN_THE_UNINSTALLER,
+            ],
+            "Html.Big",
+        );
+        let reference = a_reference_that_reads_the_data_of_an_uninstaller_by_itself(
+            Extractor::NsisFiles,
+            &["Html.Big"],
+        )
+        .extracting_with(extractor, INSTALLER, &[UNINSTALLER]);
+
+        assert_is_proved_or_reached_elsewhere(
+            &proof_of(&scratch, &request, &reference),
+            DATA_OF_THE_UNINSTALLER,
+            false,
+        );
+    }
+}
+
+fn assert_is_proved_or_reached_elsewhere(proof: &Proof, content: &[u8], is_proved: bool) {
+    if is_proved {
+        assert!(matches!(proof, Proof::Confirmed(_)), "{proof:?}");
+    } else {
+        assert!(
+            matches!(
+                proof,
+                Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { object, .. })
+                    if *object == content_of(content)
+            ),
+            "{proof:?}"
+        );
+    }
+}
+
+#[test]
+fn an_uninstaller_is_never_found_as_an_object_of_the_program_that_only_helps_to_write_it() {
+    let scratch = Scratch::new("nsis-uninstaller-found");
+    let exported = scratch.request(PROGRAM, &[UNINSTALLER], "Html.Big");
+    let request = ObjectRequest {
+        input: content_of(PROGRAM),
+        debar_path: ObjectPath(vec![content_of(UNINSTALLER)]),
+        container_type: None,
+        input_file: exported.input_file.clone(),
+        exported_objects: exported.exported_objects.clone(),
+    };
+
+    assert_eq!(
+        find_objects(
+            &[request],
+            &scratch.0.join("found"),
+            &a_reference_that_detects_an_uninstaller_alone()
+        )
+        .unwrap(),
+        BTreeSet::new()
+    );
+}
+
+#[test]
+fn an_uninstaller_is_not_proved_below_an_installer_that_does_not_write_it() {
+    let scratch = Scratch::new("nsis-uninstaller-of-another");
+    scratch.export(OTHER_INSTALLER);
+    let below_another: [&[&[u8]]; 2] = [&[OTHER_INSTALLER, UNINSTALLER], &[UNINSTALLER]];
+    for chain in below_another {
+        let request = scratch.request(PROGRAM, chain, "Html.Big");
+
+        assert!(matches!(
+            proof_of(
+                &scratch,
+                &request,
+                &a_reference_that_detects_an_uninstaller_alone()
+            ),
+            Proof::NotConfirmed(Unconfirmed::NotIndependentlyExtracted { .. })
+        ));
+    }
+}
+
 const FILE_THAT_GOES_ON: &[u8] = b"an archive, its end, zeros and an object behind them";
 const OBJECT_BEHIND_THE_END: &[u8] = b"an object behind the end";
 
@@ -3686,8 +4293,12 @@ fn bytes_that_unpack_count_for_nothing_below_a_link_that_does_not_show_a_program
             ARCHIVE,
             &[VERIFIED_ENTRY],
         )
-        .extracting_with(Extractor::ZipPackedData, VERIFIED_ENTRY, &[VERIFIED_ENTRY])
-        .extracting_with(another, VERIFIED_ENTRY, &[PACKED_BYTES]);
+        .extracting_with(Extractor::ZipPackedData, VERIFIED_ENTRY, &[VERIFIED_ENTRY]);
+        let reference = if another == Extractor::NsisUninstallers {
+            reference.writing_an_uninstaller(ARCHIVE, VERIFIED_ENTRY, PACKED_BYTES)
+        } else {
+            reference.extracting_with(another, VERIFIED_ENTRY, &[PACKED_BYTES])
+        };
 
         assert_eq!(
             proof_of(&scratch, &request, &reference),
@@ -3782,6 +4393,7 @@ fn the_rest_of_an_archive_in_a_part_only_debar_reads_is_never_the_one_member_of_
             extractor,
             Extractor::ZipMembersListedBehindBytes
                 | Extractor::ZipMemberRecord
+                | Extractor::NsisUninstallers
                 | Extractor::ZipPackedData
         )
     });
@@ -4292,4 +4904,411 @@ fn an_input_that_holds_the_parts_never_proves_the_detection_on_an_object_inside_
         ),
         missed_on_the_input(ENTRY)
     );
+}
+
+const RECORDING: &[u8] = b"ID3 a recording the reference reaches and never scans";
+const GENERIC: &str = "Win.Generic";
+
+fn as_data(verdict: Verdict, names: &[&'static str]) -> Seen {
+    sees(verdict, &[(RECORDING, None, names)]).typed("CL_TYPE_BINARY_DATA")
+}
+
+fn a_recording_never_scanned() -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .scanning(
+            RECORDING,
+            sees(Verdict::NothingFound, &[(RECORDING, None, &[])]).never_scanning(&[0]),
+        )
+        .scanning(
+            ARCHIVE,
+            sees(
+                Verdict::NothingFound,
+                &[(ARCHIVE, None, &[]), (RECORDING, Some(0), &[])],
+            )
+            .never_scanning(&[1]),
+        )
+        .seeing_as_data(RECORDING, as_data(Verdict::StrongIndicator, &[GENERIC]))
+}
+
+fn proof_on_the_recording(name: &str, reference: &ReferenceStandIn) -> Proof {
+    let scratch = Scratch::new(&format!("never-scanned-{name}"));
+    proof_of(
+        &scratch,
+        &scratch.request(RECORDING, &[], GENERIC),
+        reference,
+    )
+}
+
+fn proof_on_the_recording_in_an_archive(name: &str, reference: &ReferenceStandIn) -> Proof {
+    let scratch = Scratch::new(&format!("never-scanned-in-an-archive-{name}"));
+    scratch.export(RECORDING);
+    proof_of(
+        &scratch,
+        &scratch.request(ARCHIVE, &[RECORDING], GENERIC),
+        reference,
+    )
+}
+
+fn proved_as_data() -> Proof {
+    Proof::Confirmed(Confirmation::ScannedAsData {
+        object: content_of(RECORDING),
+    })
+}
+
+fn not_kept_back_by_its_type(told: Told, file_type: Option<&str>, reported: &[&str]) -> Proof {
+    Proof::NotConfirmed(Unconfirmed::NotKeptBackByItsType {
+        object: content_of(RECORDING),
+        alone: ScannedAlone {
+            told,
+            file_type: file_type.map(str::to_owned),
+            reported: reported.iter().map(|name| (*name).to_owned()).collect(),
+        },
+    })
+}
+
+#[test]
+fn a_detection_in_a_file_typed_as_never_scanned_is_proved_by_telling_the_reference_that_it_is_data()
+{
+    let reference = a_recording_never_scanned();
+    assert_eq!(
+        proof_on_the_recording("proved", &reference),
+        proved_as_data()
+    );
+    assert_eq!(
+        reference.scanned_as_data(),
+        BTreeSet::from([content_of(RECORDING)])
+    );
+
+    let reference = a_recording_never_scanned();
+    assert_eq!(
+        proof_on_the_recording_in_an_archive("proved", &reference),
+        proved_as_data()
+    );
+    assert_eq!(
+        reference.scanned(),
+        BTreeSet::from([content_of(ARCHIVE), content_of(RECORDING)])
+    );
+    assert_eq!(reference.probed(), BTreeSet::from([content_of(ARCHIVE)]));
+}
+
+#[test]
+fn a_file_the_reference_scans_as_another_type_is_never_told_to_be_data() {
+    for file_type in [None, Some("CL_TYPE_HTML"), Some("CL_TYPE_BINARY_DATA")] {
+        let mut on_it = sees(Verdict::NothingFound, &[(RECORDING, None, &[])]);
+        on_it.file_type = file_type;
+        let reference = a_recording_never_scanned().scanning(RECORDING, on_it);
+        assert_eq!(
+            proof_on_the_recording("another-type", &reference),
+            Proof::NotConfirmed(Unconfirmed::NotReportedInWholeInput {
+                object: content_of(RECORDING),
+                reported: BTreeSet::new(),
+            })
+        );
+        assert_eq!(reference.scanned_as_data(), BTreeSet::new());
+    }
+}
+
+#[test]
+fn a_file_typed_as_never_scanned_that_the_reference_reports_something_on_is_never_told_to_be_data()
+{
+    let reference = a_recording_never_scanned().scanning(
+        RECORDING,
+        sees(
+            Verdict::StrongIndicator,
+            &[(RECORDING, None, &["Win.Other"])],
+        )
+        .never_scanning(&[0]),
+    );
+    assert_eq!(
+        proof_on_the_recording("reported-on", &reference),
+        Proof::NotConfirmed(Unconfirmed::NotReportedInWholeInput {
+            object: content_of(RECORDING),
+            reported: BTreeSet::from(["Win.Other".to_owned()]),
+        })
+    );
+    assert_eq!(reference.scanned_as_data(), BTreeSet::new());
+}
+
+#[test]
+fn a_trusted_input_and_a_limit_reached_on_it_are_never_blamed_on_its_type() {
+    let limit = "Heuristics.Limits.Exceeded.MaxFiles";
+    for (on_it, expected) in [
+        (
+            sees(Verdict::Trusted, &[(RECORDING, None, &[])]),
+            Unconfirmed::InputTrusted {
+                input: content_of(RECORDING),
+            },
+        ),
+        (
+            sees(Verdict::PotentiallyUnwanted, &[(RECORDING, None, &[limit])]),
+            Unconfirmed::ProofScanReachedALimit {
+                scanned: content_of(RECORDING),
+                limits: BTreeSet::from([limit.to_owned()]),
+            },
+        ),
+    ] {
+        let reference = a_recording_never_scanned().scanning(RECORDING, on_it.never_scanning(&[0]));
+        assert_eq!(
+            proof_on_the_recording("in-the-input", &reference),
+            Proof::NotConfirmed(expected)
+        );
+        assert_eq!(reference.scanned_as_data(), BTreeSet::new());
+    }
+}
+
+#[test]
+fn a_detection_the_reference_does_not_make_on_the_file_as_data_is_not_proved() {
+    let object = content_of(RECORDING);
+    let limit = "Heuristics.Limits.Exceeded.MaxRecursion";
+    for (name, seen, expected) in [
+        (
+            "ignored-name",
+            as_data(Verdict::NothingFound, &[]),
+            not_kept_back_by_its_type(Told::ItIsData, Some("CL_TYPE_BINARY_DATA"), &[]),
+        ),
+        (
+            "another-name",
+            as_data(Verdict::StrongIndicator, &["Win.Other"]),
+            not_kept_back_by_its_type(Told::ItIsData, Some("CL_TYPE_BINARY_DATA"), &["Win.Other"]),
+        ),
+        (
+            "inside-it",
+            sees(
+                Verdict::StrongIndicator,
+                &[(RECORDING, None, &[]), (ENTRY, Some(0), &[GENERIC])],
+            )
+            .typed("CL_TYPE_BINARY_DATA"),
+            not_kept_back_by_its_type(Told::ItIsData, Some("CL_TYPE_BINARY_DATA"), &[]),
+        ),
+        (
+            "scanned-as-another-type",
+            as_data(Verdict::StrongIndicator, &[GENERIC]).typed("CL_TYPE_HTML"),
+            not_kept_back_by_its_type(Told::ItIsData, Some("CL_TYPE_HTML"), &[GENERIC]),
+        ),
+        (
+            "trusted",
+            as_data(Verdict::Trusted, &[GENERIC]),
+            Proof::NotConfirmed(Unconfirmed::ObjectTrusted { object }),
+        ),
+        (
+            "limit",
+            as_data(Verdict::StrongIndicator, &[GENERIC, limit]),
+            Proof::NotConfirmed(Unconfirmed::ProofScanReachedALimit {
+                scanned: object,
+                limits: BTreeSet::from([limit.to_owned()]),
+            }),
+        ),
+    ] {
+        let reference = a_recording_never_scanned().seeing_as_data(RECORDING, seen);
+        assert_eq!(proof_on_the_recording(name, &reference), expected, "{name}");
+        assert_eq!(
+            proof_on_the_recording_in_an_archive(name, &reference),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_detection_is_not_blamed_on_the_type_of_an_object_the_reference_alone_scans_trusts_or_limits() {
+    let object = content_of(RECORDING);
+    let limit = "Heuristics.Limits.Exceeded.MaxFiles";
+    let alone = |verdict, names| sees(verdict, &[(RECORDING, None, names)]);
+    for (name, seen, expected) in [
+        (
+            "of-another-type",
+            alone(Verdict::NothingFound, &[]).typed("CL_TYPE_MP3"),
+            not_kept_back_by_its_type(Told::Nothing, Some("CL_TYPE_MP3"), &[]),
+        ),
+        (
+            "detected",
+            alone(Verdict::StrongIndicator, &[GENERIC]).never_scanning(&[0]),
+            not_kept_back_by_its_type(Told::Nothing, Some("CL_TYPE_IGNORED"), &[GENERIC]),
+        ),
+        (
+            "trusted",
+            alone(Verdict::Trusted, &[]).never_scanning(&[0]),
+            Proof::NotConfirmed(Unconfirmed::ObjectTrusted { object }),
+        ),
+        (
+            "limit",
+            alone(Verdict::PotentiallyUnwanted, &[limit]).never_scanning(&[0]),
+            Proof::NotConfirmed(Unconfirmed::ProofScanReachedALimit {
+                scanned: object,
+                limits: BTreeSet::from([limit.to_owned()]),
+            }),
+        ),
+    ] {
+        let reference = a_recording_never_scanned().scanning(RECORDING, seen);
+        assert_eq!(
+            proof_on_the_recording_in_an_archive(&format!("alone-{name}"), &reference),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_detection_in_a_file_never_scanned_is_not_proved_below_a_trusted_ancestor_or_one_not_probed() {
+    let ancestor = content_of(ARCHIVE);
+    for (name, reference, expected) in [
+        (
+            "trusted",
+            a_recording_never_scanned().trusting(ARCHIVE),
+            Unconfirmed::AncestorTrusted { ancestor },
+        ),
+        (
+            "limit",
+            a_recording_never_scanned().probing_into_a_limit(ARCHIVE),
+            Unconfirmed::ProofScanReachedALimit {
+                scanned: ancestor,
+                limits: BTreeSet::from(["Heuristics.Limits.Exceeded.MaxFiles".to_owned()]),
+            },
+        ),
+    ] {
+        assert_eq!(
+            proof_on_the_recording_in_an_archive(&format!("above-{name}"), &reference),
+            Proof::NotConfirmed(expected)
+        );
+    }
+}
+
+#[test]
+fn a_signature_that_may_need_its_container_is_proved_as_data_only_on_the_input_itself() {
+    let object = content_of(RECORDING);
+    for (name, reference, expected) in [
+        (
+            "bound",
+            a_recording_never_scanned().bound_to_context(GENERIC),
+            Unconfirmed::NeedsItsContext {
+                object,
+                signature: GENERIC.to_owned(),
+            },
+        ),
+        (
+            "unreviewed",
+            a_recording_never_scanned().bound_to_context("{}"),
+            Unconfirmed::ContextBoundSignaturesUnreviewed,
+        ),
+        (
+            "unknown",
+            a_recording_never_scanned().knowing_no_context_bound_signatures(),
+            Unconfirmed::ContextBoundSignaturesUnknown,
+        ),
+    ] {
+        assert_eq!(
+            proof_on_the_recording_in_an_archive(name, &reference),
+            Proof::NotConfirmed(expected)
+        );
+        assert_eq!(proof_on_the_recording(name, &reference), proved_as_data());
+    }
+}
+
+#[test]
+fn the_same_content_scanned_elsewhere_in_the_input_without_the_detection_contradicts_its_type() {
+    let twice = |never_scanned: &[usize], elsewhere: &[&'static str]| {
+        a_recording_never_scanned().scanning(
+            ARCHIVE,
+            sees(
+                Verdict::NothingFound,
+                &[
+                    (ARCHIVE, None, &[]),
+                    (RECORDING, Some(0), &[]),
+                    (NESTED, Some(0), &[]),
+                    (RECORDING, Some(2), elsewhere),
+                ],
+            )
+            .never_scanning(never_scanned),
+        )
+    };
+    assert_eq!(
+        proof_on_the_recording_in_an_archive("elsewhere-too", &twice(&[1, 3], &[])),
+        proved_as_data()
+    );
+    assert_eq!(
+        proof_on_the_recording_in_an_archive("elsewhere-detected", &twice(&[1], &[GENERIC])),
+        proved_as_data()
+    );
+    for reported in [&[][..], &["Win.Other"][..]] {
+        assert_eq!(
+            proof_on_the_recording_in_an_archive("elsewhere-scanned", &twice(&[1], reported)),
+            Proof::NotConfirmed(Unconfirmed::ReachedElsewhereWithoutIt {
+                object: content_of(RECORDING),
+                elsewhere: vec![ReachedElsewhere {
+                    reference_path: ObjectPath(vec![content_of(NESTED), content_of(RECORDING)]),
+                    reported: reported.iter().map(|name| (*name).to_owned()).collect(),
+                }],
+            })
+        );
+    }
+}
+
+#[test]
+fn a_file_never_scanned_is_told_to_be_data_only_where_debar_exported_its_very_bytes() {
+    let scratch = Scratch::new("never-scanned-not-exported");
+    let request = scratch.request(ARCHIVE, &[RECORDING], GENERIC);
+    let object = content_of(RECORDING);
+    assert_eq!(
+        proof_of(&scratch, &request, &a_recording_never_scanned()),
+        Proof::NotConfirmed(Unconfirmed::ObjectNotExported { object })
+    );
+    scratch.file(&format!("objects/{object}"), CARVED);
+    assert_eq!(
+        proof_of(&scratch, &request, &a_recording_never_scanned()),
+        Proof::NotConfirmed(Unconfirmed::ExportedContentDiffers {
+            object,
+            exported: content_of(CARVED),
+        })
+    );
+}
+
+#[test]
+fn another_name_than_the_reference_reported_without_every_match_is_never_proved_as_data() {
+    let scratch = Scratch::new("never-scanned-first-match");
+    let reference = a_recording_never_scanned();
+    assert_eq!(
+        proof_of(
+            &scratch,
+            &scratch.first_match_request(RECORDING, &[], GENERIC),
+            &reference,
+        ),
+        Proof::NotConfirmed(Unconfirmed::NotReportedInWholeInput {
+            object: content_of(RECORDING),
+            reported: BTreeSet::new(),
+        })
+    );
+    assert_eq!(reference.scanned_as_data(), BTreeSet::new());
+}
+
+#[test]
+fn the_type_explains_a_miss_only_where_every_identical_sibling_is_left_out_for_it() {
+    let siblings = |never_scanned: &[usize], second: &[&'static str]| {
+        a_recording_never_scanned().scanning(
+            ARCHIVE,
+            sees(
+                Verdict::StrongIndicator,
+                &[
+                    (ARCHIVE, None, &[]),
+                    (RECORDING, Some(0), &[]),
+                    (RECORDING, Some(0), second),
+                ],
+            )
+            .never_scanning(never_scanned),
+        )
+    };
+    assert_eq!(
+        proof_on_the_recording_in_an_archive("siblings", &siblings(&[1, 2], &[])),
+        proved_as_data()
+    );
+    for (never_scanned, second) in [(&[1][..], &[][..]), (&[1][..], &[GENERIC][..])] {
+        let reference = siblings(never_scanned, second);
+        assert_eq!(
+            proof_on_the_recording_in_an_archive("a-sibling-scanned", &reference),
+            Proof::NotConfirmed(Unconfirmed::NotReportedInWholeInput {
+                object: content_of(RECORDING),
+                reported: BTreeSet::new(),
+            })
+        );
+        assert_eq!(reference.scanned_as_data(), BTreeSet::new());
+    }
 }

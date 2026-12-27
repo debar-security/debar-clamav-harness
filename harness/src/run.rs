@@ -21,8 +21,8 @@ use crate::no_follow;
 use crate::observer::{Observed, Observer, ObserverError, WayToMatch, observer_error_log};
 use crate::printable_name::printable;
 use crate::proof::{
-    ObjectRequest, ProofError, ProofReference, ProofRequest, Proofs, Unconfirmed, find_objects,
-    object_requests, proof_requests, prove, unprovable,
+    ObjectRequest, ProofError, ProofReference, ProofRequest, Proofs, TYPE_OF_DATA, Unconfirmed,
+    find_objects, object_requests, proof_requests, prove, unprovable,
 };
 use crate::question::Databases;
 use crate::ratchet;
@@ -401,6 +401,8 @@ fn prove_with_reference(
     Ok(proofs.with_objects_found(found))
 }
 
+const TOLD_IT_IS_DATA: [&str; 2] = ["--input-type", TYPE_OF_DATA];
+
 struct ReferenceWithLimitsRaised<'settings> {
     observer: &'settings Observer,
     databases: &'settings Databases,
@@ -431,6 +433,22 @@ impl ProofReference for ReferenceWithLimitsRaised<'_> {
     ) -> Result<Vec<PathBuf>, ObserverError> {
         self.observer
             .observe_probing_trust(objects, reports, self.databases, &self.raised, probe)
+    }
+
+    fn scan_as_data(
+        &self,
+        objects: &Inputs,
+        reports: &Path,
+    ) -> Result<Vec<PathBuf>, ObserverError> {
+        let mut words = self.raised.clone();
+        words.extend(TOLD_IT_IS_DATA.map(str::to_owned));
+        self.observer.observe_with(
+            objects,
+            reports,
+            self.databases,
+            Matching::EveryMatch,
+            &words,
+        )
     }
 
     fn context_bound_signatures(&self) -> Result<BTreeSet<String>, ObserverError> {
