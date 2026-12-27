@@ -155,6 +155,7 @@ on:
           are long, and look-alikes with nothing to find),
           randomised-bzip2 (bzip2 files whose blocks are randomised, alone, in a tar and in a ZIP
           archive, and with a wrong block checksum),
+          7z-ppmd (7z archives packed with PPMd that declare the model memory of 7-Zip's levels),
           behind-an-end (archives and documents with an object directly behind their end, and the
           look-alikes that hold none), wide-pages (web pages in each order of UTF-16 and UTF-32, with and
            without a byte-order mark, to scan with the databases fixtures/wide-pages-databases or

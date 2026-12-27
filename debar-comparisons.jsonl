@@ -42,6 +42,7 @@
 {"name": "web pages whose regular expression searches are long", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "long-searches"}
 {"name": "randomised bzip2 blocks", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "randomised-bzip2"}
 {"name": "randomised bzip2 blocks, without every match", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "randomised-bzip2", "matching": "first"}
+{"name": "7z archives packed with PPMd at 7-Zip's highest levels", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "7z-ppmd"}
 {"name": "the CPIO fixtures", "known-differences": "debar-known-differences-cpio.jsonl", "fixture-sets": "cpio"}
 {"name": "the CPIO fixtures, without every match", "known-differences": "debar-known-differences-cpio.jsonl", "fixture-sets": "cpio", "matching": "first"}
 {"name": "the compiled AutoIt scripts", "known-differences": "debar-known-differences-autoit.jsonl", "fixture-sets": "autoit"}
