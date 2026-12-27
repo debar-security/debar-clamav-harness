@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 EXTRACTOR, FIXTURES = sys.argv[1:]
 sys.dont_write_bytecode = True
@@ -131,8 +132,8 @@ class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
     def test_a_file_or_what_it_packs_larger_than_the_bound_stops_the_extractor(self):
         large = bytes(LARGEST_FILE + 1)
         self.assert_stopped(active_mime_file(packed_macros(FIRST)) + large)
-        self.assert_stopped(active_mime_file(packed_macros(large)))
-        self.assert_stopped(active_mime_file(*[packed_macros(large[:-9])] * 3))
+        self.assert_stopped(active_mime_file(macros(zlib.compress(large))))
+        self.assert_stopped(active_mime_file(*[macros(zlib.compress(large[:-9]))] * 3))
 
 
 unittest.main(argv=sys.argv[:1])

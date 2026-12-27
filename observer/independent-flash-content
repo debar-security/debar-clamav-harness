@@ -8,7 +8,6 @@ import zlib
 NOT_A_FLASH_FILE = 3
 STOPPED_BY_A_LIMIT = 4
 MOST_PARTS = 100000
-MOST_WRITTEN_FOR_THE_LARGEST_FILE = 2
 MOST_MEMORY = 4 << 30
 HEADER = struct.Struct("<3sBI")
 PLAIN, DEFLATED, PACKED_BY_LZMA = b"FWS", b"CWS", b"ZWS"
@@ -133,10 +132,8 @@ def main():
     if len(content) > largest:
         return STOPPED_BY_A_LIMIT
     file = FlashFile(content, largest)
-    left = MOST_WRITTEN_FOR_THE_LARGEST_FILE * largest
     for number, part in enumerate(filter(None, file.parts()), 1):
-        left -= len(part)
-        if number > MOST_PARTS or left < 0:
+        if number > MOST_PARTS:
             raise TooLarge
         with open(f"{directory}/{number}", "xb") as written:
             written.write(part)

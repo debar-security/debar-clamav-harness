@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 EXTRACTOR, FIXTURES = sys.argv[1:]
 sys.dont_write_bytecode = True
@@ -28,18 +29,18 @@ NOT_A_FLASH_FILE = 3
 STOPPED_BY_A_LIMIT = 4
 FIRST, SECOND, OTHER = filler(900, "the first file"), filler(500, "the second file"), filler(700, "something else")
 MAIN_CLASS_TAG = 76
-MOST_SPRITES = 64
+MOST_SPRITES, MOST_PARTS = 64, 100000
 
 
 class Extraction:
-    def __init__(self, file):
+    def __init__(self, file, largest_file=LARGEST_FILE):
         with tempfile.TemporaryDirectory() as scratch:
             source = pathlib.Path(scratch, "file")
             source.write_bytes(file)
             found = pathlib.Path(scratch, "found")
             found.mkdir()
             run = subprocess.run(
-                [sys.executable, "-I", EXTRACTOR, source, found, str(LARGEST_FILE)],
+                [sys.executable, "-I", EXTRACTOR, source, found, str(largest_file)],
                 stderr=subprocess.PIPE,
                 timeout=60,
             )
@@ -64,8 +65,8 @@ class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
         self.assertEqual(extraction.status, NOT_A_FLASH_FILE, extraction.errors)
         self.assertEqual(extraction.credited, [])
 
-    def assert_stopped(self, file):
-        extraction = Extraction(file)
+    def assert_stopped(self, file, largest_file=LARGEST_FILE):
+        extraction = Extraction(file, largest_file)
         self.assertEqual(extraction.status, STOPPED_BY_A_LIMIT, extraction.errors)
 
     def test_each_file_an_uncompressed_movie_carries_is_credited(self):
@@ -88,6 +89,10 @@ class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
 
     def test_a_carried_file_cut_short_is_credited_up_to_the_cut(self):
         self.assert_credited(flash_file(binary_data(FIRST))[:500], [FIRST[: 500 - len(flash_file(binary_data(b""), ended=False))]], ["cut-short"])
+
+    def test_a_tag_longer_than_its_sprite_is_credited_up_to_the_end_of_the_sprite(self):
+        longer = tag(39, b"\1\0\1\0" + binary_data(FIRST, length=len(FIRST) + 100))
+        self.assert_credited(flash_file(longer, binary_data(SECOND)), [FIRST, SECOND], ["cut-short"])
 
     def test_a_tag_too_short_to_carry_a_file_carries_none(self):
         self.assert_credited(flash_file(tag(BINARY_DATA_TAG, b"\1\0\0"), binary_data(FIRST)), [FIRST])
@@ -144,8 +149,13 @@ class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
     def test_a_movie_or_what_it_holds_larger_than_the_bound_stops_the_extractor(self):
         large = bytes(LARGEST_FILE + 1)
         self.assert_stopped(flash_file(binary_data(large)))
-        for form in ("CWS", "ZWS"):
-            self.assert_stopped(flash_file(binary_data(large), form=form))
+        movie = FRAME_SIZE_RATE_AND_COUNT + binary_data(large) + tag(0)
+        self.assert_stopped(HEADER.pack(b"CWS", 13, HEADER.size + len(movie)) + zlib.compress(movie))
+        self.assert_stopped(flash_file(binary_data(large), form="ZWS"))
+
+    def test_a_movie_that_carries_more_files_than_the_bound_stops_the_extractor(self):
+        carried = binary_data(b"x")
+        self.assert_stopped(flash_file(carried * (MOST_PARTS + 1)), len(carried) * (MOST_PARTS + 2))
 
 
 unittest.main(argv=sys.argv[:1])
