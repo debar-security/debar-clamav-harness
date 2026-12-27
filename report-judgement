@@ -3,7 +3,8 @@ set -euo pipefail
 
 usage="usage: report-judgement [--clean-files|--attributing] passed|failed|error DEBAR_SHA RUN_URL [DEBAR_ISSUES] (error only with --clean-files)
        DEBAR_ISSUES lists the issues the commit closed, as '#1, #2'; --attributing marks a judgement made only to find which of several waiting commits introduced a difference
-       report-judgement --live-databases passed|failed DEBAR_SHA RUN_URL DATABASE_VERSIONS FAILED_STEP"
+       report-judgement --live-databases passed|failed DEBAR_SHA RUN_URL DATABASE_VERSIONS FAILED_STEPS [NOT_RUN]
+       FAILED_STEPS lists the steps that failed, as 'account, compare'; NOT_RUN holds the lines signatures-not-run printed"
 judged_on=differences
 attributing=false
 case "${1:-}" in
@@ -25,10 +26,12 @@ debar_sha="${2:?$usage}"
 run_url="${3:?$usage}"
 debar_issues=
 database_versions=
-failed_step=
+failed_steps=
+not_run=
 if [ "$judged_on" = live-databases ]; then
     database_versions="${4:?$usage}"
-    failed_step="${5:?$usage}"
+    failed_steps="${5:?$usage}"
+    not_run="${6:-}"
 else
     debar_issues="${4:-}"
 fi
@@ -55,13 +58,21 @@ case "$judged_on" in
 **Done when.** The judgement of Debar's main on the clean files passes: Debar reports no detection on a clean file that the reference does not also report there. While this issue is open, every admitted kind of object only Debar reached that a false positive lies under is withdrawn: remove its line from \`debar-additions.jsonl\` (or the \`debar-additions-\` file of a job of its own) until its proof is fixed. This issue closes by itself when a later commit passes."
         ;;
     live-databases)
+        not_run_said=
+        if [ -n "$not_run" ]; then
+            not_run_said="
+
+Of these databases, Debar's compiler says at the step \`account\`:
+
+$not_run"
+        fi
         issue_title="Debar fails on the databases the publisher ships now"
-        issue_body="**Problem.** Debar's main, given the databases the publisher ships now, fails at a step an operator running \`debar update\` and scanning would reach: fetching them, verifying, compiling and publishing them, or scanning the harness's fixtures with the published image and getting the detections the reference scanner gives on the same databases. Debar's own tests use only the pinned databases, so they cannot show this.
+        issue_body="**Problem.** Debar's main, given the databases the publisher ships now, fails at a step an operator running \`debar update\` and scanning would reach: fetching them, verifying, compiling and publishing them, running every signature program and every signature in them, or scanning the harness's fixtures with the published image and getting the detections the reference scanner gives on the same databases. Debar's own tests use only the pinned databases, so they cannot show this.
 
-**Evidence.** $judged, on the databases $database_versions, failed at the step: $failed_step. The run is $run_url; its log shows the step's output.
+**Evidence.** $judged, on the databases $database_versions, failed at: $failed_steps. The run is $run_url; its log shows each step's output.$not_run_said
 
-**Done when.** The nightly run on the publisher's current databases passes: the step above succeeds in Debar, or, for a difference from the reference, a person accepts it with the evidence that no detection depends on it. This issue closes by itself when a later run passes."
-        still_failing="Still failing at $judged, on the databases $database_versions, at the step: $failed_step, in $run_url"
+**Done when.** The nightly run on the publisher's current databases passes: every step above succeeds in Debar, with no signature program or signature of the publisher's left out, or, for a difference from the reference, a person accepts it with the evidence that no detection depends on it. This issue closes by itself when a later run passes."
+        still_failing="Still failing at $judged, on the databases $database_versions, at: $failed_steps, in $run_url$not_run_said"
         passes_again="The nightly run passes again at $judged, on the databases $database_versions, in $run_url"
         ;;
 esac
