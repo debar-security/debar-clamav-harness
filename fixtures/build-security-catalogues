@@ -207,6 +207,7 @@ FILES = {
         "listed-in-a-catalogue-cut-short",
         "listed-before-another-digest",
         "listed-behind-another-digest",
+        "listed-by-a-signer-a-rule-file-named-later-trusts",
     )
 }
 listed = FILES["listed-by-sha-256.exe"]
@@ -232,6 +233,8 @@ if databases:
     blocked = Certificate("Fixture Blocked Signer", root, serial=6)
     stranger = Certificate("Fixture Stranger", signs_certificates=True)
     of_the_stranger = Certificate("Fixture Signer Of The Stranger", stranger, serial=7)
+
+    trusted_later = Certificate("Fixture Signer Trusted Later", serial=8)
 
     def entry_of(name, *digest):
         return entry(FILES[name + ".exe"], *digest)
@@ -259,6 +262,8 @@ if databases:
         "own-stranger.cat": catalogue([entry_of("listed-by-a-signer-no-rule-trusts")], of_the_stranger, stranger),
         "own-expired.cat": catalogue([entry_of("listed-by-an-expired-signer")], expired),
         "own-blocked.cat": catalogue([entry_of("listed-by-a-blocked-signer")], blocked),
+        "own-later.cat": catalogue([entry_of("listed-by-a-signer-a-rule-file-named-later-trusts")], trusted_later),
+        "own-rule-named-later.crb": trusted_later.rule("Own.Named.Later", True).encode(),
         "own-changed.cat": bytes(changed),
         "own-cut-short.cat": between("listed-in-a-catalogue-cut-short")[:-40],
         "own-another-digest.cat": catalogue(
