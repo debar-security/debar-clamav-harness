@@ -1,0 +1,107 @@
+#!/usr/bin/python3 -I
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+EXTRACTOR, FIXTURES = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, FIXTURES)
+from szdd_files import COMMON_METHOD, EARLY_METHOD, LONGEST_COPY, Copy, packed, shortened, szdd_file, szdd_header
+
+LARGEST_CONTENT = 1 << 20
+OPENED = 0
+NOT_AN_SZDD_FILE = 3
+STOPPED_BY_A_LIMIT = 4
+CONTENT = b"".join(b"line %d of a program's text\r\n" % number for number in range(500))
+
+
+class Extraction:
+    def __init__(self, file):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "file")
+            source.write_bytes(file)
+            found = pathlib.Path(scratch, "found")
+            found.mkdir()
+            run = subprocess.run(
+                [sys.executable, "-I", EXTRACTOR, source, found, str(LARGEST_CONTENT)],
+                stderr=subprocess.PIPE,
+                timeout=60,
+            )
+            self.status = run.returncode
+            self.errors = run.stderr.decode()
+            self.credited = [content.read_bytes() for content in found.iterdir()]
+            failed = pathlib.Path(scratch, "found.failed")
+            self.refused = failed.read_text().splitlines() if failed.exists() else []
+
+
+class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
+    def assert_credited(self, file, content):
+        extraction = Extraction(file)
+        self.assertEqual(extraction.status, OPENED, extraction.errors)
+        self.assertEqual(extraction.credited, [content])
+        self.assertEqual(extraction.refused, [])
+
+    def assert_refused(self, file):
+        extraction = Extraction(file)
+        self.assertEqual(extraction.status, OPENED, extraction.errors)
+        self.assertEqual(extraction.credited, [])
+        self.assertEqual(extraction.refused, ["0\tdamaged-content"])
+
+    def assert_not_opened(self, file):
+        extraction = Extraction(file)
+        self.assertEqual(extraction.status, NOT_AN_SZDD_FILE, extraction.errors)
+        self.assertEqual(extraction.credited, [])
+
+    def test_the_content_is_credited_whether_or_not_the_file_keeps_a_letter(self):
+        for letter in (b"\x00", b"e", b"_", b"\xff"):
+            with self.subTest(letter=letter):
+                self.assert_credited(szdd_file(CONTENT, letter), CONTENT)
+
+    def test_a_copy_from_before_the_start_gives_spaces(self):
+        file = szdd_header(12 + len(CONTENT), b"e") + packed(b"x", Copy(10, 10), b"y", CONTENT)
+        self.assert_credited(file, b"x" + b" " * 9 + b"x" + b"y" + CONTENT)
+
+    def test_the_content_has_the_length_the_header_declares_whatever_follows_it(self):
+        for follows in (b"other bytes", bytes(300), packed(b"more content")):
+            with self.subTest(follows=follows[:12]):
+                self.assert_credited(szdd_file(CONTENT, b"e") + follows, CONTENT)
+
+    def test_a_declared_length_reached_inside_a_copy_credits_nothing(self):
+        self.assert_refused(szdd_header(12, b"e") + packed(b"abcdefgh", Copy(8, 8), CONTENT))
+
+    def test_a_file_that_ends_before_its_declared_length_credits_nothing(self):
+        whole = szdd_file(CONTENT, b"e")
+        for file in (whole[:-3], whole[:200], whole[:14], szdd_file(CONTENT, b"e", declared=len(CONTENT) + 1)):
+            with self.subTest(length=len(file)):
+                self.assert_refused(file)
+
+    def test_a_copy_longer_than_seven_zip_reads_credits_nothing(self):
+        steps = shortened(CONTENT, longest=LONGEST_COPY)
+        self.assertTrue(any(isinstance(step, Copy) and step.length > 16 for step in steps))
+        self.assert_refused(szdd_header(len(CONTENT), b"e") + packed(*steps))
+
+    def test_a_file_of_another_method_is_not_opened(self):
+        self.assert_not_opened(szdd_file(CONTENT, b"e", method=EARLY_METHOD))
+        self.assert_not_opened(szdd_header(len(CONTENT), b"e", method=b"C") + packed(*shortened(CONTENT)))
+
+    def test_a_file_without_a_whole_header_is_not_opened(self):
+        whole = szdd_file(CONTENT, method=COMMON_METHOD)
+        for file in (b"", b"SZDD is a word", whole[:13], whole[1:], b"MZ" + whole):
+            with self.subTest(file=file[:14]):
+                self.assert_not_opened(file)
+
+    def test_content_that_only_the_header_says_is_empty_credits_nothing(self):
+        self.assert_refused(szdd_file(CONTENT, b"e", declared=0))
+
+    def test_a_file_or_a_content_larger_than_the_bound_stops_the_extractor(self):
+        large = bytes(LARGEST_CONTENT + 1)
+        for file in (szdd_file(large, b"e"), szdd_file(CONTENT, b"e") + large):
+            with self.subTest(length=len(file)):
+                extraction = Extraction(file)
+                self.assertEqual(extraction.status, STOPPED_BY_A_LIMIT)
+                self.assertEqual(extraction.credited, [])
+
+
+unittest.main(argv=sys.argv[:1])

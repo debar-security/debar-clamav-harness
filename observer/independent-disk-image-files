@@ -1,0 +1,126 @@
+#!/usr/bin/python3 -I
+import os
+import subprocess
+import sys
+
+NOT_A_DISK_IMAGE = 3
+STOPPED_BY_A_LIMIT = 4
+FIRST_DESCRIPTOR_AT = 32768
+MARKS = (b"CD001", b"BEA01")
+MOST_FILES = 100000
+MOST_LISTING_BYTES = 256 << 20
+MOST_BYTES_AT_ONCE = 1 << 20
+BEFORE_THE_ENTRIES = "\n----------\n"
+
+
+class NotSureOfTheVolume(Exception):
+    pass
+
+
+class NotSuchAVolume(Exception):
+    pass
+
+
+class TooLarge(Exception):
+    pass
+
+
+def seven_zip(command, volume, source, *options):
+    return ["7z", command, f"-t{volume}", "-bd", *options, "--", source]
+
+
+def listed(volume, source, largest):
+    listing = subprocess.run(
+        seven_zip("l", volume, source, "-slt"), stdin=subprocess.DEVNULL, capture_output=True
+    )
+    if listing.returncode < 0 or len(listing.stdout) > MOST_LISTING_BYTES:
+        raise TooLarge
+    text = listing.stdout.decode("utf-8", "surrogateescape")
+    if BEFORE_THE_ENTRIES not in text:
+        raise NotSuchAVolume
+    if listing.returncode != 0 or listing.stderr:
+        raise NotSureOfTheVolume
+    sizes = []
+    keys_of_every_entry = None
+    for entry in text.split(BEFORE_THE_ENTRIES, 1)[1].strip("\n").split("\n\n"):
+        if not entry:
+            continue
+        fields = [line.partition(" = ")[::2] for line in entry.split("\n")]
+        keys = [key.rstrip(" =") for key, _ in fields]
+        keys_of_every_entry = keys_of_every_entry or keys
+        stated = dict(zip(keys, (value for _, value in fields)))
+        if keys != keys_of_every_entry or len(stated) != len(keys) or "Folder" not in stated:
+            raise NotSureOfTheVolume
+        if stated["Folder"] == "+":
+            continue
+        if not stated.get("Size", "").isdecimal():
+            raise NotSureOfTheVolume
+        sizes.append(int(stated["Size"]))
+    if len(sizes) > MOST_FILES or sum(sizes) > largest:
+        raise TooLarge
+    return sizes
+
+
+def keep(contents, path, length):
+    with open(path, "wb") as file:
+        while length > 0:
+            piece = contents.read(min(length, MOST_BYTES_AT_ONCE))
+            if not piece:
+                raise NotSureOfTheVolume
+            file.write(piece)
+            length -= len(piece)
+
+
+def extract(volume, source, directory, sizes):
+    written = []
+    with open(f"{directory}.errors", "w+b") as errors:
+        extraction = subprocess.Popen(
+            seven_zip("x", volume, source, "-so"),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=errors,
+        )
+        try:
+            for number, length in enumerate(sizes, 1):
+                if length > 0:
+                    written.append(f"{directory}/{volume}-{number}")
+                    keep(extraction.stdout, written[-1], length)
+            if extraction.stdout.read(1):
+                raise NotSureOfTheVolume
+            if extraction.wait() != 0 or errors.tell() or os.path.getsize(errors.name):
+                raise NotSureOfTheVolume
+        except NotSureOfTheVolume:
+            for path in written:
+                os.unlink(path)
+            raise
+        finally:
+            extraction.kill()
+            extraction.wait()
+            os.unlink(errors.name)
+
+
+def main():
+    source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as file:
+        file.seek(FIRST_DESCRIPTOR_AT)
+        mark = file.read(6)[1:]
+    if mark not in MARKS:
+        return NOT_A_DISK_IMAGE
+    if os.path.getsize(source) > largest:
+        return STOPPED_BY_A_LIMIT
+    with open(directory + ".failed", "w", encoding="ascii") as not_sure:
+        for volume, its_mark in zip(("iso", "udf"), MARKS):
+            try:
+                extract(volume, source, directory, listed(volume, source, largest))
+            except NotSureOfTheVolume:
+                not_sure.write(f"{volume}\twarned-about\n")
+            except NotSuchAVolume:
+                if mark == its_mark:
+                    not_sure.write(f"{volume}\twarned-about\n")
+    return 0
+
+
+try:
+    sys.exit(main())
+except (MemoryError, TooLarge):
+    sys.exit(STOPPED_BY_A_LIMIT)

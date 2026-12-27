@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+
+here="$(cd "$(dirname "$0")" && pwd)"
+"$here/test-compare-debar"
+"$here/test-comparison-job"
+"$here/test-debar-comparison-report"
+"$here/test-fetch-reference-answers"
+"$here/test-publish-reference-answers"

@@ -1,0 +1,144 @@
+#!/usr/bin/python3 -I
+import bz2
+import os
+import struct
+import sys
+import zlib
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from old_archive_parts import NotSureOfThePart, extract, unpacked_whole
+
+ARCHIVE, FILE = b"ALZ\x01", b"BLZ\x01"
+DIRECTORY, ENCRYPTED, CHECK_FOLLOWS = 0x10, 0x01, 0x08
+STORED, BZIP2, DEFLATE = 0, 1, 2
+BLOCK_START, LAST_BLOCK_END = b"DLZ\x01", int.from_bytes(b"DLZ\x02", "big")
+BZIP2_BLOCK_HEAD, BZIP2_END = b"BZh9\x31\x41\x59\x26\x53\x59", 0x177245385090
+BITS_REVERSED = bytes(int(f"{byte:08b}"[::-1], 2) for byte in range(256))
+
+
+class DamagedHeader(Exception):
+    pass
+
+
+class Header:
+    def __init__(self, content, at):
+        try:
+            name_length, self.attributes, _, self.flags, _ = struct.unpack_from("<HBIBB", content, at + 4)
+            width = self.flags >> 4
+            if name_length == 0 or width not in (0, 1, 2, 4, 8):
+                raise DamagedHeader
+            self.packed_size = self.size = self.crc = self.method = 0
+            at += 13
+            if width:
+                self.method, _, self.crc = struct.unpack_from("<BBI", content, at)
+                at += 6
+                self.packed_size = int.from_bytes(content[at : at + width], "little")
+                self.size = int.from_bytes(content[at + width : at + 2 * width], "little")
+                at += 2 * width
+            self.end = at + name_length + 12 * (self.flags & ENCRYPTED)
+        except struct.error as error:
+            raise DamagedHeader from error
+
+
+def without_a_leading_bit(content):
+    shifted = int.from_bytes(content, "big") << 7
+    return shifted.to_bytes(len(content) + 1, "big")
+
+
+def bits_after_the_last_block(packed):
+    end = int.from_bytes(packed[-5:], "big")
+    shift = next((shift for shift in range(8) if end >> shift & 0xFFFFFFFF == LAST_BLOCK_END), None)
+    if shift is None:
+        raise NotSureOfThePart("damaged-data")
+    return shift + 32
+
+
+def bzip2_checksum(content):
+    return int(f"{zlib.crc32(content.translate(BITS_REVERSED)):032b}"[::-1], 2)
+
+
+def as_a_whole_bzip2_stream(block, bits_after, checksum):
+    bits = 8 * len(block) + 1 - bits_after
+    stream = int.from_bytes(BZIP2_BLOCK_HEAD, "big") << 32 | checksum
+    stream = stream << bits | int.from_bytes(block, "big") >> bits_after
+    stream = (stream << 48 | BZIP2_END) << 32 | checksum
+    past_a_byte = -(bits + 48) % 8
+    return (stream << past_a_byte).to_bytes(len(BZIP2_BLOCK_HEAD) + 8 + (bits + 48 + past_a_byte) // 8, "big")
+
+
+def content_of_an_alz_block(packed, size, crc):
+    if size == 0:
+        raise NotSureOfThePart("damaged-data")
+    block, bits_after = packed[len(BLOCK_START) :], bits_after_the_last_block(packed)
+    decoder = bz2.BZ2Decompressor()
+    try:
+        content = decoder.decompress(BZIP2_BLOCK_HEAD + bytes(4) + without_a_leading_bit(block), size - 1)
+    except (OSError, EOFError) as error:
+        raise NotSureOfThePart("damaged-data") from error
+    if len(content) != size - 1:
+        raise NotSureOfThePart("damaged-data")
+    try:
+        decoder.decompress(b"", 1)
+    except OSError:
+        pass
+    else:
+        raise NotSureOfThePart("damaged-data")
+    before_the_last = zlib.crc32(content)
+    last = next((bytes([byte]) for byte in range(256) if zlib.crc32(bytes([byte]), before_the_last) == crc), None)
+    if last is None:
+        raise NotSureOfThePart("fails-its-check")
+    whole = content + last
+    stream = as_a_whole_bzip2_stream(block, bits_after, bzip2_checksum(whole))
+    try:
+        is_what_the_block_holds = bz2.decompress(stream) == whole
+    except (OSError, ValueError):
+        is_what_the_block_holds = False
+    if not is_what_the_block_holds:
+        raise NotSureOfThePart("fails-its-check")
+    return whole
+
+
+def content_of(header, packed, parts):
+    if header.flags & ENCRYPTED:
+        raise NotSureOfThePart("encrypted")
+    if header.flags & CHECK_FOLLOWS:
+        raise NotSureOfThePart("no-size-or-crc")
+    if len(packed) != header.packed_size:
+        raise NotSureOfThePart("cut-short")
+    parts.spend(header.size)
+    if header.method == STORED:
+        content = packed
+    elif header.method == DEFLATE:
+        content = unpacked_whole(zlib.decompressobj(-zlib.MAX_WBITS), packed, header.size)
+    elif header.method == BZIP2 and packed.startswith(BLOCK_START):
+        content = content_of_an_alz_block(packed, header.size, header.crc)
+    elif header.method == BZIP2:
+        content = unpacked_whole(bz2.BZ2Decompressor(), packed, header.size)
+    else:
+        raise NotSureOfThePart("no-reader-for-its-method")
+    if len(content) != header.size or zlib.crc32(content) != header.crc:
+        raise NotSureOfThePart("fails-its-check")
+    return content
+
+
+def read_parts(content, parts):
+    at = 0
+    while (at := content.find(FILE, at)) >= 0:
+        try:
+            header = Header(content, at)
+        except DamagedHeader:
+            parts.refuse("header", "damaged-header")
+            at += 1
+            continue
+        packed = content[header.end : header.end + header.packed_size]
+        at = header.end + header.packed_size
+        if header.attributes & DIRECTORY:
+            continue
+        try:
+            parts.keep("file", content_of(header, packed, parts))
+        except NotSureOfThePart as reason:
+            parts.refuse("file", reason)
+
+
+sys.exit(extract(lambda content: content.startswith(ARCHIVE), read_parts))

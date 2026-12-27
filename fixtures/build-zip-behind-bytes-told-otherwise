@@ -1,0 +1,47 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from zip_archives import Member, archive, end_record, filler
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+JAVA_MODULE_MARK = b"JM\x01\x00"
+
+
+def detected(seed):
+    return filler(600, seed) + GENERIC + filler(200, f"what follows in {seed}")
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+members = [
+    Member("classes/A.class", detected("a class two end records tell of")),
+    Member("classes/words.txt", filler(300, "another member")),
+]
+settled = archive(*members, before=JAVA_MODULE_MARK)
+directory_at = settled.index(b"PK\x01\x02")
+only_the_first = members[0].listing(len(JAVA_MODULE_MARK))
+
+write(
+    "zip-behind-bytes-end-records-that-disagree.jmod",
+    settled + end_record(1, len(only_the_first), directory_at),
+)
+
+end_record_at = settled.rindex(b"PK\x05\x06")
+directory_length = end_record_at - directory_at
+write(
+    "zip-behind-bytes-two-counts-of-members.jmod",
+    settled[:end_record_at] + end_record(len(members) + 1, directory_length, directory_at),
+)
+PYTHON

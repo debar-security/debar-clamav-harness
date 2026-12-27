@@ -1,0 +1,325 @@
+#!/usr/bin/python3 -I
+import binascii
+import itertools
+import struct
+import sys
+
+NOT_A_TNEF_FILE = 3
+STOPPED_BY_A_LIMIT = 4
+MOST_PARTS = 100000
+MOST_WRITTEN_FOR_THE_LARGEST_FILE = 2
+SIGNATURE = bytes.fromhex("789f3e22")
+FILE_HEADER_BYTES = 6
+ATTRIBUTE_HEADER, CHECKSUM_BYTES = struct.Struct("<BHHI"), 2
+OF_THE_MESSAGE, OF_AN_ATTACHMENT = 1, 2
+DATA_OF_AN_ATTACHMENT = 0x800F
+PROPERTIES, PROPERTIES_OF_EACH_RECIPIENT = (0x9003, 0x9005), 0x9004
+BYTES_OF_A_FIXED_VALUE = {
+    0x0002: 2,
+    0x0003: 4,
+    0x0004: 4,
+    0x0005: 8,
+    0x0006: 8,
+    0x0007: 8,
+    0x000A: 4,
+    0x000B: 2,
+    0x0014: 8,
+    0x0040: 8,
+    0x0048: 16,
+}
+OBJECT, BINARY = 0x000D, 0x0102
+MEASURED_VALUES = (OBJECT, 0x001E, 0x001F, BINARY)
+SEVERAL_VALUES = 0x1000
+FIRST_NAMED_PROPERTY = 0x8000
+SET_OF_NAMES_BYTES = 16
+NAMED_BY_A_NUMBER, NAMED_BY_A_TEXT = 0, 1
+RICH_TEXT = 0x1009
+EMBEDDED_MESSAGE = bytes.fromhex("0703020000000000c000000000000046")
+EMBEDDED_STORAGE = bytes.fromhex("0b00000000000000c000000000000046")
+EMBEDDED_STREAM = bytes.fromhex("0c00000000000000c000000000000046")
+INTERFACES, INTERFACE_BYTES = (EMBEDDED_MESSAGE, EMBEDDED_STORAGE, EMBEDDED_STREAM), 16
+RICH_TEXT_HEADER, BYTES_BEFORE_THE_STATED_LENGTH = struct.Struct("<II4sI"), 4
+PACKED, STORED = b"LZFu", b"MELA"
+STARTING_HISTORY = (
+    rb"{\rtf1\ansi\mac\deff0\deftab720{\fonttbl;}{\f0\fnil \froman \fswiss \fmodern \fscript "
+    rb"\fdecor MS Sans SerifSymbolArialTimes New RomanCourier{\colortbl\red0\green0\blue0"
+    b"\r\n"
+    rb"\par \pard\plain\f0\fs20\b\i\u\tab\tx"
+)
+HISTORY_BYTES, SHORTEST_COPY = 4096, 2
+STEPS_IN_A_GROUP = 8
+LINE_ENDS = (b"", b"\r", b"\n", b"\r\n")
+MAC_BINARY_BLOCK_BYTES, LONGEST_MAC_NAME = 128, 63
+ALWAYS_ZERO_IN_MAC_BINARY = (0, 74, 82)
+FORK_LENGTHS, FORK_LENGTHS_AT = struct.Struct(">II"), 83
+WHAT_LATER_VERSIONS_ADD = slice(101, 126)
+SECOND_HEADER_LENGTH_AT, MAC_CHECKSUM_AT = 120, 124
+
+
+class NotAsDefined(Exception):
+    pass
+
+
+class TooLarge(Exception):
+    pass
+
+
+class Properties:
+    def __init__(self, value):
+        self.value = value
+        self.at = 0
+        self.fields_read_from = []
+
+    def take(self, length):
+        self.fields_read_from.append(self.at)
+        end = self.at + length
+        if end > len(self.value):
+            raise NotAsDefined
+        taken = self.value[self.at : end]
+        self.at = end + -length % 4
+        return taken
+
+    def number(self):
+        return struct.unpack("<I", self.take(4))[0]
+
+    def measured(self):
+        return self.take(self.number())
+
+    def list(self):
+        for _ in range(self.number()):
+            self.fields_read_from = []
+            yield from self.property()
+
+    def list_of_each_recipient(self):
+        for _ in range(self.number()):
+            self.fields_read_from = []
+            yield from self.list()
+
+    def property(self):
+        kind, number = struct.unpack("<HH", self.take(4))
+        if number >= FIRST_NAMED_PROPERTY:
+            self.take(SET_OF_NAMES_BYTES)
+            named_by = self.number()
+            if named_by == NAMED_BY_A_TEXT:
+                yield self.measured(), (None, False)
+            elif named_by == NAMED_BY_A_NUMBER:
+                self.number()
+            else:
+                raise NotAsDefined
+        several, kind = kind & SEVERAL_VALUES, kind & ~SEVERAL_VALUES
+        if kind in BYTES_OF_A_FIXED_VALUE:
+            yield self.fixed(BYTES_OF_A_FIXED_VALUE[kind], several), (None, False)
+        elif kind in MEASURED_VALUES:
+            count = self.number()
+            if not several and count != 1:
+                raise NotAsDefined
+            for _ in range(count):
+                yield self.measured(), (kind, number == RICH_TEXT)
+        else:
+            raise NotAsDefined
+
+    def fixed(self, length, several):
+        if several:
+            return self.take(self.number() * (length + -length % 4))
+        self.take(length)
+        return b""
+
+    def starts_that_could_not_be_read(self):
+        return dict.fromkeys([*self.fields_read_from, self.at])
+
+    def starts_of_a_rest(self, starts):
+        return [start for start in starts if start < len(self.value)]
+
+
+class Contents:
+    def __init__(self, file):
+        self.file = file
+        self.not_sure_of = []
+
+    def parts(self):
+        self.joined = []
+        at = FILE_HEADER_BYTES
+        while at < len(self.file):
+            end = yield from self.attribute(at)
+            if end is None:
+                break
+            at = end
+        yield from self.files_joined()
+
+    def attribute(self, at):
+        header = self.file[at : at + ATTRIBUTE_HEADER.size]
+        if len(header) < ATTRIBUTE_HEADER.size or header[0] not in (OF_THE_MESSAGE, OF_AN_ATTACHMENT):
+            rest = self.file[at:]
+            if rest.lstrip(b"\x00") not in LINE_ENDS:
+                self.not_sure_of.append("damaged-structure")
+                yield rest
+            return None
+        level, number, _, length = ATTRIBUTE_HEADER.unpack(header)
+        value_at = at + ATTRIBUTE_HEADER.size
+        value = self.file[value_at : value_at + length]
+        end = value_at + length + CHECKSUM_BYTES
+        cut_short = end > len(self.file)
+        if cut_short:
+            self.not_sure_of.append("damaged-structure")
+            yield self.file[at:]
+            yield self.file[value_at:]
+        if level == OF_THE_MESSAGE:
+            yield from self.files_joined()
+        elif number == DATA_OF_AN_ATTACHMENT and len(value) == length:
+            self.joined.append(value)
+        if number in PROPERTIES:
+            yield from self.values(Properties(value), Properties.list)
+        elif number == PROPERTIES_OF_EACH_RECIPIENT:
+            yield from self.values(Properties(value), Properties.list_of_each_recipient)
+        else:
+            yield value
+            if number == DATA_OF_AN_ATTACHMENT:
+                yield from self.forks(value)
+        return None if cut_short else end
+
+    def forks(self, value):
+        header = value[:MAC_BINARY_BLOCK_BYTES]
+        if len(header) < MAC_BINARY_BLOCK_BYTES or any(header[place] for place in ALWAYS_ZERO_IN_MAC_BINARY):
+            return
+        data, resources = FORK_LENGTHS.unpack_from(header, FORK_LENGTHS_AT)
+        second_header = struct.unpack_from(">H", header, SECOND_HEADER_LENGTH_AT)[0]
+        data_at = MAC_BINARY_BLOCK_BYTES + in_whole_blocks(second_header)
+        resources_at = data_at + in_whole_blocks(data)
+        end = resources_at + resources if resources else data_at + data
+        if not 1 <= header[1] <= LONGEST_MAC_NAME or end > len(value):
+            return
+        checksum = struct.unpack_from(">H", header, MAC_CHECKSUM_AT)[0]
+        if any(header[WHAT_LATER_VERSIONS_ADD]) and checksum != binascii.crc_hqx(header[:MAC_CHECKSUM_AT], 0):
+            self.not_sure_of.append("damaged-mac-binary")
+            return
+        yield value[data_at : data_at + data]
+        yield value[resources_at : resources_at + resources]
+
+    def files_joined(self):
+        if len(self.joined) > 1:
+            yield b"".join(self.joined)
+        self.joined = []
+
+    def values(self, properties, read):
+        try:
+            for value, (kind, is_rich_text) in read(properties):
+                yield from self.contents_of(value, kind, is_rich_text)
+            starts = [properties.at]
+        except NotAsDefined:
+            starts = properties.starts_that_could_not_be_read()
+        starts = properties.starts_of_a_rest(starts)
+        if starts:
+            self.not_sure_of.append("damaged-properties")
+        for start in starts:
+            rest = properties.value[start:]
+            yield rest
+            if rest.startswith(INTERFACES):
+                yield rest[INTERFACE_BYTES:]
+
+    def contents_of(self, value, kind, is_rich_text):
+        if kind == OBJECT and value.startswith(INTERFACES):
+            value, kind = value[INTERFACE_BYTES:], None
+        if is_rich_text:
+            yield from self.rich_text(value)
+            return
+        yield value
+        if kind == OBJECT:
+            self.not_sure_of.append("unknown-interface")
+            yield value[INTERFACE_BYTES:]
+
+    def rich_text(self, value):
+        way = RICH_TEXT_HEADER.unpack_from(value)[2] if len(value) >= RICH_TEXT_HEADER.size else None
+        if way not in (PACKED, STORED):
+            self.not_sure_of.append("unknown-rich-text")
+            yield value
+            return
+        try:
+            yield unpacked(value)
+        except NotAsDefined:
+            self.not_sure_of.append("damaged-rich-text")
+
+
+def in_whole_blocks(length):
+    return length + -length % MAC_BINARY_BLOCK_BYTES
+
+
+def unpacked(value):
+    stated, length, way, checksum = RICH_TEXT_HEADER.unpack_from(value)
+    held = value[RICH_TEXT_HEADER.size :]
+    if stated + BYTES_BEFORE_THE_STATED_LENGTH != len(value):
+        raise NotAsDefined
+    text = held if way == STORED else unpacked_text(held, length)
+    if len(text) != length or checksum != (0 if way == STORED else checksum_of(held)):
+        raise NotAsDefined
+    return text
+
+
+def checksum_of(held):
+    return binascii.crc32(held, 0xFFFFFFFF) ^ 0xFFFFFFFF
+
+
+def unpacked_text(held, length):
+    written = bytearray(STARTING_HISTORY)
+    end = len(STARTING_HISTORY) + length
+    steps = steps_of(held)
+    for step in steps:
+        if isinstance(step, bytes):
+            written += step
+        else:
+            place, copied = step >> 4, (step & 0xF) + SHORTEST_COPY
+            back = (len(written) - place) % HISTORY_BYTES
+            if back == 0:
+                if next(steps, None) is not None:
+                    raise NotAsDefined
+                return bytes(written[len(STARTING_HISTORY) :])
+            if back > len(written):
+                raise NotAsDefined
+            for _ in range(copied):
+                written.append(written[-back])
+        if len(written) > end:
+            raise NotAsDefined
+    raise NotAsDefined
+
+
+def steps_of(held):
+    at = 0
+    while at < len(held):
+        copies = held[at]
+        at += 1
+        for place in range(STEPS_IN_A_GROUP):
+            length = 2 if copies >> place & 1 else 1
+            step = held[at : at + length]
+            if len(step) < length:
+                break
+            at += length
+            yield step if length == 1 else int.from_bytes(step, "big")
+
+
+def main():
+    source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as file:
+        content = file.read(largest + 1)
+    if len(content) < FILE_HEADER_BYTES or not content.startswith(SIGNATURE):
+        return NOT_A_TNEF_FILE
+    if len(content) > largest:
+        return STOPPED_BY_A_LIMIT
+    contents = Contents(content)
+    left = MOST_WRITTEN_FOR_THE_LARGEST_FILE * largest
+    numbers = itertools.count(1)
+    for part in filter(None, contents.parts()):
+        number = next(numbers)
+        left -= len(part)
+        if number > MOST_PARTS or len(part) > largest or left < 0:
+            raise TooLarge
+        with open(f"{directory}/{number}", "xb") as file:
+            file.write(part)
+    with open(directory + ".failed", "w", encoding="ascii") as not_sure:
+        for why in dict.fromkeys(contents.not_sure_of):
+            not_sure.write(f"0\t{why}\n")
+    return 0
+
+
+try:
+    sys.exit(main())
+except (MemoryError, TooLarge):
+    sys.exit(STOPPED_BY_A_LIMIT)

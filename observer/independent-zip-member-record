@@ -1,0 +1,93 @@
+#!/usr/bin/python3 -I
+import struct
+import sys
+import zlib
+
+NOT_ONE_MEMBER_S_RECORD = 3
+STOPPED_BY_A_LIMIT = 4
+LOCAL_HEADER = struct.Struct("<4sHHHHHIIIHH")
+LOCAL_HEADER_MARK = b"PK\x03\x04"
+DATA_DESCRIPTOR = struct.Struct("<4sIII")
+DATA_DESCRIPTOR_MARK = b"PK\x07\x08"
+STORED = 0
+DEFLATED = 8
+ENCRYPTED = 0x1 | 0x40 | 0x2000
+SIZES_FOLLOW_THE_DATA = 0x8
+RAW_DEFLATE = -15
+
+
+class NotSure(Exception):
+    pass
+
+
+class TooLarge(Exception):
+    pass
+
+
+def decoded(method, data, largest):
+    if method == STORED:
+        return data
+    if method != DEFLATED:
+        raise NotSure
+    inflating = zlib.decompressobj(RAW_DEFLATE)
+    try:
+        content = inflating.decompress(data, largest + 1)
+    except zlib.error as error:
+        raise NotSure from error
+    if len(content) > largest:
+        raise TooLarge
+    if not inflating.eof or inflating.unused_data:
+        raise NotSure
+    return content
+
+
+def is_ended_by_a_descriptor_inside(data):
+    at = data.find(DATA_DESCRIPTOR_MARK)
+    while at != -1 and at + DATA_DESCRIPTOR.size <= len(data):
+        if DATA_DESCRIPTOR.unpack_from(data, at)[2] == at:
+            return True
+        at = data.find(DATA_DESCRIPTOR_MARK, at + 1)
+    return False
+
+
+def content_of_the_one_member_in(record, largest):
+    if len(record) < LOCAL_HEADER.size:
+        raise NotSure
+    _, _, flags, method, _, _, checksum, compressed, size, name_length, extra_length = LOCAL_HEADER.unpack_from(record)
+    data = record[LOCAL_HEADER.size + name_length + extra_length :]
+    if flags & ENCRYPTED:
+        raise NotSure
+    content = decoded(method, data, largest)
+    if not content:
+        raise NotSure
+    true = (zlib.crc32(content), len(data), len(content))
+    follow = flags & SIZES_FOLLOW_THE_DATA
+    if any(told != value and not (follow and told == 0) for told, value in zip((checksum, compressed, size), true)):
+        raise NotSure
+    if follow and is_ended_by_a_descriptor_inside(data):
+        raise NotSure
+    return content
+
+
+def main():
+    source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as file:
+        record = file.read(largest + 1)
+    if not record.startswith(LOCAL_HEADER_MARK):
+        return NOT_ONE_MEMBER_S_RECORD
+    if len(record) > largest:
+        return STOPPED_BY_A_LIMIT
+    try:
+        content = content_of_the_one_member_in(record, largest)
+    except NotSure:
+        return NOT_ONE_MEMBER_S_RECORD
+    with open(f"{directory}/1", "xb") as file:
+        file.write(content)
+    open(directory + ".failed", "x", encoding="ascii").close()
+    return 0
+
+
+try:
+    sys.exit(main())
+except (MemoryError, RecursionError, TooLarge):
+    sys.exit(STOPPED_BY_A_LIMIT)

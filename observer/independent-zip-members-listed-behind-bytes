@@ -1,0 +1,255 @@
+#!/usr/bin/python3 -I
+import io
+import struct
+import sys
+import zipfile
+import zlib
+
+NOT_AN_ARCHIVE_BEHIND_BYTES = 3
+STOPPED_BY_A_LIMIT = 4
+MOST_MEMBERS = 100000
+LOCAL_HEADER = struct.Struct("<4sHHHHHIIIHH")
+CENTRAL_RECORD_LENGTH = 46
+LENGTHS_IN_A_CENTRAL_RECORD = 28
+END_RECORD = struct.Struct("<4sHHHHIIH")
+ZIP64_LOCATOR_LENGTH = 20
+LOCAL_HEADER_MARK = b"PK\x03\x04"
+CENTRAL_RECORD_MARK = b"PK\x01\x02"
+END_RECORD_MARK = b"PK\x05\x06"
+ZIP64_LOCATOR_MARK = b"PK\x06\x07"
+STORED = 0
+DEFLATED = 8
+ENCRYPTED = 0x1 | 0x40 | 0x2000
+SIZES_FOLLOW_THE_DATA = 0x8
+NAME_IN_UTF_8 = 0x800
+ZIP64_EXTRA_FIELD = 1
+SIZE_IN_A_ZIP64_FIELD = 0xFFFFFFFF
+RAW_DEFLATE = -15
+WHAT_ZIPFILE_REFUSES_WITH = (
+    zipfile.BadZipFile, NotImplementedError, RuntimeError, UnicodeDecodeError, ValueError, EOFError, struct.error,
+    zlib.error,
+)
+
+
+class NotSureOfTheArchive(Exception):
+    pass
+
+
+class NotSureOfTheMember(Exception):
+    pass
+
+
+class TooLarge(Exception):
+    pass
+
+
+class Placed:
+    def __init__(self, listed, content):
+        self.listed = listed
+        self.starts_at = listed.header_offset
+        if self.starts_at < 0 or self.starts_at + LOCAL_HEADER.size > len(content):
+            raise NotSureOfTheArchive
+        mark, _, self.flags, self.method, _, _, self.checksum, self.compressed, self.size, name_length, extra_length = (
+            LOCAL_HEADER.unpack_from(content, self.starts_at)
+        )
+        if mark != LOCAL_HEADER_MARK:
+            raise NotSureOfTheArchive
+        name_at = self.starts_at + LOCAL_HEADER.size
+        extra_at = name_at + name_length
+        self.name = content[name_at:extra_at]
+        self.data_at = extra_at + extra_length
+        self.extra = content[extra_at : self.data_at]
+        self.ends_at = self.data_at + listed.compress_size
+
+    def agrees_with_its_listing(self):
+        listed = self.listed
+        stated = [(self.compressed, listed.compress_size), (self.size, listed.file_size)]
+        follow = self.flags & SIZES_FOLLOW_THE_DATA
+        return (
+            self.name == listed.orig_filename.encode("utf-8" if listed.flag_bits & NAME_IN_UTF_8 else "cp437")
+            and self.method == listed.compress_type
+            and (self.flags ^ listed.flag_bits) & ENCRYPTED == 0
+            and all(local in ({told, 0} if follow else {told}) for local, told in stated)
+        )
+
+    def has_zip64_sizes(self):
+        return (
+            SIZE_IN_A_ZIP64_FIELD in (self.compressed, self.size)
+            or holds_a_zip64_field(self.extra)
+            or holds_a_zip64_field(self.listed.extra)
+        )
+
+    def is_listed_with_sizes_that_can_both_be_true(self, content):
+        listed = self.listed
+        if listed.file_size and not listed.compress_size:
+            return False
+        if self.flags & ENCRYPTED:
+            return True
+        if self.method == STORED:
+            return listed.compress_size == listed.file_size
+        if self.method == DEFLATED and listed.compress_size and not listed.file_size:
+            return inflated(content[self.data_at : self.ends_at], 0) == b""
+        return True
+
+    def holds(self, at):
+        return self.data_at <= at < self.ends_at
+
+
+def inflated(data, size):
+    inflating = zlib.decompressobj(RAW_DEFLATE)
+    try:
+        contents = inflating.decompress(data, size + 1)
+    except zlib.error:
+        return None
+    return contents if inflating.eof and not inflating.unused_data else None
+
+
+def holds_a_zip64_field(extra):
+    at = 0
+    while at + 4 <= len(extra):
+        kind, length = struct.unpack_from("<HH", extra, at)
+        if kind == ZIP64_EXTRA_FIELD:
+            return True
+        at += 4 + length
+    return False
+
+
+def marks_in(content, mark):
+    at = content.find(mark)
+    while at != -1:
+        yield at
+        at = content.find(mark, at + 1)
+
+
+def directories_told_of_at(content, end_at):
+    if end_at + END_RECORD.size > len(content):
+        return set()
+    _, _, _, _, _, length, said_to_start_at, _ = END_RECORD.unpack_from(content, end_at)
+    return {
+        start
+        for start in (said_to_start_at, end_at - length)
+        if start >= 0 and content[start : start + 4] == CENTRAL_RECORD_MARK
+    }
+
+
+def the_one_end_record_leading_to(content, archive, listed):
+    end_at = archive.start_dir
+    for _ in listed:
+        end_at += CENTRAL_RECORD_LENGTH + sum(struct.unpack_from("<HHH", content, end_at + LENGTHS_IN_A_CENTRAL_RECORD))
+    length = end_at - archive.start_dir
+    if content[end_at : end_at + 4] != END_RECORD_MARK or end_at + END_RECORD.size > len(content):
+        raise NotSureOfTheArchive
+    _, volume, volume_of_the_directory, lists_here, lists, said_length, _, _ = END_RECORD.unpack_from(content, end_at)
+    if (volume, volume_of_the_directory) != (0, 0) or not lists_here == lists == len(listed) or said_length != length:
+        raise NotSureOfTheArchive
+    locator_at = max(end_at - ZIP64_LOCATOR_LENGTH, 0)
+    if content[locator_at : locator_at + 4] == ZIP64_LOCATOR_MARK:
+        raise NotSureOfTheArchive
+    if directories_told_of_at(content, end_at) != {archive.start_dir}:
+        raise NotSureOfTheArchive
+    return end_at
+
+
+def refuse_another_end_record_that_leads_anywhere(content, placed, end_at):
+    for another in marks_in(content, END_RECORD_MARK):
+        if another == end_at:
+            continue
+        leads_to = directories_told_of_at(content, another)
+        holding = [member for member in placed if member.holds(another)]
+        if leads_to and not (
+            holding and holding[0].method == STORED and all(holding[0].holds(start) for start in leads_to)
+        ):
+            raise NotSureOfTheArchive
+
+
+def members_surely_in(content, archive):
+    listed = archive.infolist()
+    if not listed or len({member.header_offset for member in listed}) != len(listed):
+        raise NotSureOfTheArchive
+    end_at = the_one_end_record_leading_to(content, archive, listed)
+    placed = sorted((Placed(member, content) for member in listed), key=lambda member: member.starts_at)
+    for member, ends_before in zip(placed, [member.starts_at for member in placed[1:]] + [archive.start_dir]):
+        if member.ends_at > ends_before or not member.agrees_with_its_listing():
+            raise NotSureOfTheArchive
+        if not member.is_listed_with_sizes_that_can_both_be_true(content):
+            raise NotSureOfTheArchive
+    refuse_another_end_record_that_leads_anywhere(content, placed, end_at)
+    return placed
+
+
+def record_surely_of(content, archive, member, largest):
+    if member.flags & ENCRYPTED:
+        raise NotSureOfTheMember("encrypted")
+    if member.has_zip64_sizes():
+        raise NotSureOfTheMember("zip64-sizes")
+    if member.method not in (STORED, DEFLATED):
+        raise NotSureOfTheMember("another-compression")
+    if member.checksum != member.listed.CRC and not (member.flags & SIZES_FOLLOW_THE_DATA and member.checksum == 0):
+        raise NotSureOfTheMember("headers-disagree")
+    if member.listed.file_size > largest:
+        raise TooLarge
+    try:
+        with archive.open(member.listed) as file:
+            extracted = file.read()
+        data = content[member.data_at : member.ends_at]
+        if member.method == DEFLATED:
+            data = inflated(data, member.listed.file_size)
+    except WHAT_ZIPFILE_REFUSES_WITH as error:
+        raise NotSureOfTheMember("not-whole") from error
+    if len(extracted) != member.listed.file_size or data != extracted:
+        raise NotSureOfTheMember("not-whole")
+    return content[member.starts_at : member.ends_at]
+
+
+def holds_an_archive(content):
+    return any(directories_told_of_at(content, end_at) for end_at in marks_in(content, END_RECORD_MARK))
+
+
+def told_of_in(content, largest, place=""):
+    archive = zipfile.ZipFile(io.BytesIO(content))
+    if len(archive.infolist()) > MOST_MEMBERS:
+        raise TooLarge
+    records, refusals = [], []
+    for number, member in enumerate(members_surely_in(content, archive), 1):
+        if member.listed.file_size == 0:
+            continue
+        try:
+            records.append((f"{place}{number}", record_surely_of(content, archive, member, largest)))
+        except NotSureOfTheMember as reason:
+            refusals.append((f"{place}{number}", reason))
+            continue
+        data = content[member.data_at : member.ends_at]
+        if member.method == STORED and member.flags & SIZES_FOLLOW_THE_DATA and holds_an_archive(data):
+            inside = told_of_in(data, largest, f"{place}{number}.")
+            records += inside[0]
+            refusals += inside[1]
+    return records, refusals
+
+
+def main():
+    source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as file:
+        content = file.read(largest + 1)
+    if content.startswith(LOCAL_HEADER_MARK):
+        return NOT_AN_ARCHIVE_BEHIND_BYTES
+    if len(content) > largest:
+        return STOPPED_BY_A_LIMIT
+    if END_RECORD_MARK not in content:
+        return NOT_AN_ARCHIVE_BEHIND_BYTES
+    try:
+        records, refusals = told_of_in(content, largest)
+    except (NotSureOfTheArchive, *WHAT_ZIPFILE_REFUSES_WITH):
+        records, refusals = [], [("0", "damaged-structure")]
+    for place, record in records:
+        with open(f"{directory}/{place}", "xb") as file:
+            file.write(record)
+    with open(directory + ".failed", "x", encoding="ascii") as not_sure:
+        for place, reason in refusals:
+            not_sure.write(f"{place}\t{reason}\n")
+    return 0
+
+
+try:
+    sys.exit(main())
+except (MemoryError, RecursionError, TooLarge):
+    sys.exit(STOPPED_BY_A_LIMIT)

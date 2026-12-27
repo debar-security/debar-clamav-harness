@@ -1,0 +1,104 @@
+#!/usr/bin/python3 -I
+import os
+import struct
+import sys
+import zlib
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from old_archive_parts import NotSureOfThePart, extract, lha_archive_of
+
+MARK = b"\x60\xea"
+END = MARK + b"\0\0"
+SMALLEST_HEADER, LARGEST_HEADER = 30, 2600
+GARBLED, GOES_ON, GOES_BACK = 0x01, 0x04, 0x08
+STORED = 0
+METHODS_7_ZIP_READS = (1, 2, 3, 4)
+METHODS_LHASA_READS_AS_LH7 = (1, 2, 3)
+MAIN_HEADER = 2
+
+
+class Header:
+    def __init__(self, content, at):
+        size = struct.unpack_from("<H", content, at + 2)[0]
+        header = content[at + 4 : at + 4 + size]
+        if not SMALLEST_HEADER <= size <= LARGEST_HEADER or not SMALLEST_HEADER <= header[0] <= size:
+            raise NotSureOfThePart("damaged-header")
+        self.at = at + 4 + size
+        self.check(content, header)
+        texts = header[header[0] :].split(b"\0", 2)
+        if len(texts) != 3:
+            raise NotSureOfThePart("damaged-header")
+        self.comment = texts[1]
+        self.flags, self.method, self.kind = header[4:7]
+        self.packed_size, self.size, self.crc = struct.unpack_from("<III", header, 12)
+        first_extended = self.at
+        while extended_size := struct.unpack_from("<H", content, self.at)[0]:
+            extended = content[self.at + 2 : self.at + 2 + extended_size]
+            self.at += 2 + extended_size
+            self.check(content, extended)
+        self.extended = content[first_extended : self.at]
+        self.at += 2
+
+    def check(self, content, checked):
+        if struct.unpack_from("<I", content, self.at)[0] != zlib.crc32(checked):
+            raise NotSureOfThePart("damaged-header")
+        self.at += 4
+
+
+def header_at(content, at):
+    try:
+        return Header(content, at)
+    except (struct.error, IndexError) as error:
+        raise NotSureOfThePart("damaged-header") from error
+
+
+def content_of(header, packed, before_the_file, parts):
+    if header.flags & GARBLED:
+        raise NotSureOfThePart("encrypted")
+    if header.flags & (GOES_ON | GOES_BACK):
+        raise NotSureOfThePart("in-several-volumes")
+    if len(packed) != header.packed_size:
+        raise NotSureOfThePart("cut-short")
+    if header.method == STORED:
+        contents = [lambda: packed]
+    elif header.method in METHODS_7_ZIP_READS:
+        by_7_zip = ("7z", "x", "-tarj", "-so", "--"), before_the_file + packed + END
+        contents = [lambda: parts.unpacked_by(*by_7_zip, header.size)]
+        if header.method in METHODS_LHASA_READS_AS_LH7:
+            as_lh7 = lha_archive_of(b"-lh7-", packed, header.size, 0)
+            contents.append(lambda: parts.unpacked_by(("lhasa", "pq"), as_lh7, header.size))
+    else:
+        raise NotSureOfThePart("unknown-method")
+    return parts.first_that_holds(contents, lambda content: len(content) == header.size and zlib.crc32(content) == header.crc)
+
+
+def read_parts(content, parts):
+    at = 0
+    main_header = b""
+    while (found := content.find(MARK, at)) >= 0:
+        if content.startswith(END, found):
+            at = found + len(END)
+            continue
+        try:
+            header = header_at(content, found)
+        except NotSureOfThePart as reason:
+            if found == at:
+                parts.refuse("header", reason)
+            at = found + 1
+            continue
+        parts.keep("comment", header.comment)
+        parts.keep("extended-headers", header.extended)
+        at = header.at
+        if header.kind == MAIN_HEADER:
+            main_header = content[found:at]
+            continue
+        packed = content[at : at + header.packed_size]
+        at += header.packed_size
+        try:
+            parts.keep("file", content_of(header, packed, main_header + content[found : header.at], parts))
+        except NotSureOfThePart as reason:
+            parts.refuse("file", reason)
+
+
+sys.exit(extract(lambda content: content.startswith(MARK), read_parts))

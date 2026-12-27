@@ -1,0 +1,1 @@
+{"kind":"limit_only_in_debar","input":"95a93e14f9c930078200b17de5d0064011a04466beae4542f2d3dad0d96846e5","limit":"undecoded-compression","gap":"Debar names a way of packing rich text that the format does not define, and the reference scanner, which reads no rich text in a TNEF file, says nothing of it"}

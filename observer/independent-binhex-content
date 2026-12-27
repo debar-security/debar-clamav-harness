@@ -1,0 +1,144 @@
+#!/usr/bin/python3 -I
+import base64
+import binascii
+import itertools
+import re
+import struct
+import sys
+
+NOT_A_BINHEX_FILE = 3
+STOPPED_BY_A_LIMIT = 4
+MOST_PARTS = 100000
+MOST_WRITTEN_FOR_THE_LARGEST_FILE = 2
+NOTICE = b"(This file must be converted with BinHex 4.0)"
+CHARACTERS = b"!\"#$%&'()*+,-012345689@ABCDEFGHIJKLMNPQRSTUVXYZ[`abcdefhijklmpqr"
+CHARACTERS_OF_BASE64 = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+IN_BASE64 = bytes.maketrans(CHARACTERS, CHARACTERS_OF_BASE64)
+BLANKS = b" \t\r\n"
+IN_A_STREAM = re.compile(b"[" + re.escape(CHARACTERS + BLANKS) + b"]*")
+COLON = b":"
+A_COLON_OR_A_NOTICE = re.compile(COLON + b"|" + re.escape(NOTICE))
+NO_BLANK = re.compile(rb"\S")
+BETWEEN_STREAMS = re.compile(rb"(?:[\s\x00]++|" + re.escape(NOTICE) + rb")*+")
+REPEAT = 0x90
+FORK_LENGTHS = struct.Struct(">II")
+FIELDS_BETWEEN_THE_NAME_AND_THE_LENGTHS, CHECK_BYTES = 1 + 4 + 4 + 2, 2
+SHORTEST_HEADER = 1 + FIELDS_BETWEEN_THE_NAME_AND_THE_LENGTHS + FORK_LENGTHS.size + CHECK_BYTES
+
+
+class TooLarge(Exception):
+    pass
+
+
+class Contents:
+    def __init__(self, file, largest):
+        self.file = file
+        self.largest = largest
+        self.not_sure_of = []
+
+    def parts(self):
+        text_from = looked_from = len(NOTICE)
+        behind_a_notice = True
+        while (opening := self.next_opening(looked_from, behind_a_notice)) is not None:
+            end = IN_A_STREAM.match(self.file, opening + 1).end()
+            decoded = self.decoded(self.file[opening + 1 : end])
+            forks_at = end_of_the_header(decoded)
+            is_a_colon = self.file[opening : opening + 1] == COLON
+            if forks_at is None and not (is_a_colon and len(decoded) >= SHORTEST_HEADER):
+                looked_from, behind_a_notice = opening + is_a_colon, False
+                continue
+            yield from self.text(text_from, opening)
+            if forks_at is None:
+                self.not_sure_of.append("damaged-header")
+                yield decoded
+            else:
+                yield from self.forks(decoded, forks_at)
+            looked_from, behind_a_notice = end, False
+            text_from = end + self.file.startswith(COLON, end)
+        yield from self.text(text_from, len(self.file))
+
+    def next_opening(self, at, behind_a_notice):
+        while not behind_a_notice:
+            found = A_COLON_OR_A_NOTICE.search(self.file, at)
+            if found is None:
+                return None
+            if found[0] == COLON:
+                return found.start()
+            at, behind_a_notice = found.end(), True
+        opening = NO_BLANK.search(self.file, at)
+        return opening and opening.start()
+
+    def decoded(self, text):
+        characters = text.translate(IN_BASE64, BLANKS)
+        characters = characters[: len(characters) - (len(characters) % 4 == 1)]
+        shortened = base64.b64decode(characters + b"=" * (-len(characters) % 4))
+        written, at = bytearray(), 0
+        while (repeat := shortened.find(REPEAT, at)) >= 0 and repeat + 1 < len(shortened):
+            written += shortened[at:repeat]
+            count = shortened[repeat + 1]
+            last = written[-1:] or b"\x00"
+            written += last * (count - 1) if count else bytes([REPEAT])
+            at = repeat + 2
+            if len(written) > self.largest:
+                raise TooLarge
+        return bytes(written + (shortened[at:] if repeat < 0 else shortened[at:repeat]))
+
+    def forks(self, decoded, at):
+        for length in FORK_LENGTHS.unpack_from(decoded, at - CHECK_BYTES - FORK_LENGTHS.size):
+            fork, end = decoded[at : at + length], at + length + CHECK_BYTES
+            yield fork
+            if end > len(decoded):
+                self.not_sure_of.append("cut-short")
+                return
+            if binascii.crc_hqx(decoded[at:end], 0):
+                self.not_sure_of.append("fails-its-check")
+            at = end
+        behind = decoded[at:]
+        if behind.strip(b"\x00"):
+            self.not_sure_of.append("bytes-behind-the-forks")
+            yield behind
+
+    def text(self, start, end):
+        if BETWEEN_STREAMS.fullmatch(self.file, start, end) is None:
+            self.not_sure_of.append("other-text")
+            yield self.file[start:end]
+
+
+def end_of_the_header(decoded):
+    if not decoded:
+        return None
+    end = decoded[0] + SHORTEST_HEADER
+    header = decoded[:end]
+    if len(header) < end or binascii.crc_hqx(header, 0) or not (decoded[0] or any(header)):
+        return None
+    return end
+
+
+def main():
+    source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as file:
+        content = file.read(largest + 1)
+    if not content.startswith(NOTICE):
+        return NOT_A_BINHEX_FILE
+    if len(content) > largest:
+        return STOPPED_BY_A_LIMIT
+    contents = Contents(content, largest)
+    left = MOST_WRITTEN_FOR_THE_LARGEST_FILE * largest
+    numbers = itertools.count(1)
+    for part in filter(None, contents.parts()):
+        number = next(numbers)
+        left -= len(part)
+        if number > MOST_PARTS or len(part) > largest or left < 0:
+            raise TooLarge
+        with open(f"{directory}/{number}", "xb") as file:
+            file.write(part)
+    with open(directory + ".failed", "w", encoding="ascii") as not_sure:
+        for why in dict.fromkeys(contents.not_sure_of):
+            not_sure.write(f"0\t{why}\n")
+    return 0
+
+
+try:
+    sys.exit(main())
+except (MemoryError, TooLarge):
+    sys.exit(STOPPED_BY_A_LIMIT)

@@ -3,9 +3,10 @@ use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use crate::matching::{MATCHING_VARIABLE, Matching};
+use crate::moment::Moment;
 use crate::printable_name::printable_path;
 use crate::scan_options::{SCAN_OPTIONS_VARIABLE, ScanOptions};
 
@@ -13,7 +14,7 @@ pub const INPUT_VARIABLE: &str = "HARNESS_INPUT";
 pub const REPORT_VARIABLE: &str = "HARNESS_REPORT";
 pub const DATABASES_VARIABLE: &str = "HARNESS_DATABASES";
 pub const OBJECTS_VARIABLE: &str = "HARNESS_OBJECTS";
-pub const STARTED_AT_VARIABLE: &str = "HARNESS_STARTED_AT";
+pub const JUDGED_AT_VARIABLE: &str = "HARNESS_JUDGED_AT";
 const GRACE_BEFORE_KILL: Duration = Duration::from_secs(10);
 const COMPLETION_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 const OWN_PROCESS_GROUP: i32 = 0;
@@ -23,20 +24,13 @@ pub const CONTAINERS_NOT_CLEARED_STATUS: i32 = 86;
 pub struct DebarCommand {
     shell_command: String,
     time_limit: Option<Duration>,
-    started_at: SecondsSinceTheEpoch,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SecondsSinceTheEpoch(u64);
-
-impl SecondsSinceTheEpoch {
-    fn now() -> Self {
-        Self(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |since| since.as_secs()),
-        )
-    }
+#[derive(Debug, Clone, Copy)]
+pub struct ScanAskedFor<'run> {
+    pub matching: Matching,
+    pub scan_options: &'run ScanOptions,
+    pub judged_at: Moment,
 }
 
 #[derive(Debug)]
@@ -67,7 +61,6 @@ impl DebarCommand {
         Self {
             shell_command,
             time_limit: None,
-            started_at: SecondsSinceTheEpoch::now(),
         }
     }
 
@@ -76,7 +69,6 @@ impl DebarCommand {
         Self {
             shell_command,
             time_limit: Some(time_limit),
-            started_at: SecondsSinceTheEpoch::now(),
         }
     }
 
@@ -85,8 +77,7 @@ impl DebarCommand {
         input: &Path,
         databases: &Path,
         report: &Path,
-        matching: Matching,
-        scan_options: &ScanOptions,
+        scan: &ScanAskedFor<'_>,
         exported_objects: &Path,
     ) -> Result<(), DebarCommandError> {
         let mut command = Command::new("sh");
@@ -96,10 +87,10 @@ impl DebarCommand {
             .env(INPUT_VARIABLE, input)
             .env(DATABASES_VARIABLE, databases)
             .env(REPORT_VARIABLE, report)
-            .env(MATCHING_VARIABLE, matching.word())
-            .env(SCAN_OPTIONS_VARIABLE, scan_options.as_text())
+            .env(MATCHING_VARIABLE, scan.matching.word())
+            .env(SCAN_OPTIONS_VARIABLE, scan.scan_options.as_text())
             .env(OBJECTS_VARIABLE, exported_objects)
-            .env(STARTED_AT_VARIABLE, self.started_at.0.to_string())
+            .env(JUDGED_AT_VARIABLE, scan.judged_at.to_string())
             .stdout(io::stderr());
         let not_started = |error| DebarCommandError::NotStarted { error };
         let status = match self.time_limit {

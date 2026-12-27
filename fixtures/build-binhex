@@ -1,0 +1,55 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from binhex_files import NOTICE, archive, binhex_file, forks, in_characters, in_lines, stream, text_of, with_runs
+
+EICAR = rb"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def detected(about, before=900, after=300):
+    return text_of(before, about) + GENERIC + text_of(after, f"what follows {about}")
+
+
+clean = text_of(1200, "a file with nothing in it")
+both = forks(detected("the data"), detected("the resources"))
+
+write("binhex-both-forks.hqx", binhex_file(stream(both)))
+write("binhex-lines-of-a-macintosh.hqx", binhex_file(stream(both, b"\r"), line_end=b"\r"))
+write("binhex-lines-of-windows.hqx", binhex_file(stream(both, b"\r\n"), line_end=b"\r\n"))
+write("binhex-one-line.hqx", binhex_file(b":" + in_characters(with_runs(both)) + b":"))
+write("binhex-data-alone.hqx", binhex_file(stream(forks(detected("the only fork")))))
+write("binhex-resources-alone.hqx", binhex_file(stream(forks(b"", detected("the only fork")))))
+write("binhex-eicar.hqx", binhex_file(stream(forks(EICAR))))
+write("binhex-eicar-in-the-resources.hqx", binhex_file(stream(forks(clean, EICAR))))
+runs = b"a" * 700 + detected("what lies between runs") + bytes(3000) + b"\x90" * 9 + b"\x90"
+write("binhex-runs-shortened.hqx", binhex_file(stream(forks(runs))))
+write("binhex-runs-written-out.hqx", binhex_file(stream(forks(runs), shortened=False)))
+write("binhex-long-forks.hqx", binhex_file(stream(forks(detected("long data", 150000), detected("long resources", 90000)))))
+write("binhex-long-name.hqx", binhex_file(stream(forks(detected("a file of a long name"), name=b"n" * 63))))
+write("binhex-holds-a-zip.hqx", binhex_file(stream(forks(archive("member.bin", detected("a member"))))))
+write("binhex-in-a-zip.zip", archive("file.hqx", binhex_file(stream(both))))
+write("binhex-in-binhex.hqx", binhex_file(stream(forks(binhex_file(stream(both))))))
+write("binhex-wrong-check-of-the-header.hqx", binhex_file(stream(forks(detected("a file of a damaged header"), header_damage=1))))
+write("binhex-wrong-check-of-the-data.hqx", binhex_file(stream(forks(detected("damaged data"), data_damage=1))))
+write("binhex-followed-by-blank-lines.hqx", binhex_file(stream(both)) + b"\n  \n\t\n")
+write("binhex-nothing-detected.hqx", binhex_file(stream(forks(clean, clean[:400]))))
+write("binhex-short-resources.hqx", binhex_file(stream(forks(detected("data beside four bytes"), b"four"))))
+write("binhex-notice-alone.hqx", NOTICE + b"\n")
+write("binhex-text-before-the-notice.txt", b"A letter with a file.\n\n" + binhex_file(stream(both)))
+write("binhex-half-the-notice.txt", NOTICE[:30] + b"\n\n" + stream(both))
+PYTHON

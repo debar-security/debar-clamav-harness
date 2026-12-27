@@ -1,0 +1,158 @@
+#!/usr/bin/python3 -I
+import os
+import re
+import struct
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from old_archive_parts import NotSureOfThePart, extract, lha_archive_of
+
+METHOD = re.compile(rb"-(?:l[hz][0-9a-z]|pm[0-9])-")
+METHOD_AT = 2
+END = b"\0"
+SYSTEM_BYTES = 1
+DIRECTORY = b"-lhd-"
+STORED = (b"-lh0-", b"-lz4-", b"-pm0-")
+METHODS_LHASA_READS = (b"-lh1-", b"-lh4-", b"-lh5-", b"-lh6-", b"-lh7-", b"-lhx-", b"-lzs-", b"-lz5-", b"-pm1-", b"-pm2-")
+METHODS_WHOSE_LAST_BYTE_MAY_BE_LEFT_OUT = (b"-lh4-", b"-lh5-", b"-lh6-", b"-lh7-")
+HEADER_CHECK, NAME, FOLDER, SIZES_OF_64_BITS = 0x00, 0x01, 0x02, 0x42
+READ_AS_THE_HEADER_ITSELF = (HEADER_CHECK, NAME, FOLDER, SIZES_OF_64_BITS)
+CRC16_TABLE = []
+for value in range(256):
+    for _ in range(8):
+        value = value >> 1 ^ (0xA001 if value & 1 else 0)
+    CRC16_TABLE.append(value)
+
+
+def crc16(content):
+    register = 0
+    for byte in content:
+        register = register >> 8 ^ CRC16_TABLE[(register ^ byte) & 0xFF]
+    return register
+
+
+class Header:
+    def __init__(self, content, at):
+        self.content, self.start = content, at
+        self.method = content[at + 2 : at + 7]
+        self.packed_size, self.size = struct.unpack_from("<II", content, at + 7)
+        self.level = content[at + 20]
+        self.fields = []
+        self.is_checked = False
+        if self.level in (0, 1):
+            self.read_a_summed_header()
+        elif self.level == 2:
+            self.crc, _, first = struct.unpack_from("<HBH", content, at + 21)
+            self.read_extensions(first, at + 26, 2)
+            stated = struct.unpack_from("<H", content, at)[0]
+            if at + stated - self.end not in (0, 1):
+                raise NotSureOfThePart("damaged-header")
+            self.end = at + stated
+        elif self.level == 3:
+            self.crc, _, stated, first = struct.unpack_from("<HBII", content, at + 21)
+            self.read_extensions(first, at + 32, 4)
+            if self.end != at + stated:
+                raise NotSureOfThePart("damaged-header")
+        else:
+            raise NotSureOfThePart("damaged-header")
+        self.compare_its_check()
+
+    def read_a_summed_header(self):
+        content, at = self.content, self.start
+        size, total, name_length = content[at], content[at + 1], content[at + 21]
+        end = at + 2 + size
+        self.crc = struct.unpack_from("<H", content, at + 22 + name_length)[0]
+        after_the_crc = at + 24 + name_length
+        first = 0
+        if self.level == 1:
+            end -= 2
+            first = struct.unpack_from("<H", content, end)[0]
+        if end < after_the_crc or sum(content[at + 2 : at + 2 + size]) & 0xFF != total:
+            raise NotSureOfThePart("damaged-header")
+        self.fields.append(content[after_the_crc + SYSTEM_BYTES : end])
+        self.end = at + 2 + size
+        if self.level == 1:
+            before = self.end
+            self.read_extensions(first, before, 2)
+            self.packed_size -= self.end - before
+            if self.packed_size < 0:
+                raise NotSureOfThePart("damaged-header")
+
+    def read_extensions(self, size, at, width):
+        self.check_at = None
+        while size:
+            extension = self.content[at : at + size]
+            if size < 1 + width or len(extension) != size:
+                raise NotSureOfThePart("damaged-header")
+            if extension[0] == HEADER_CHECK and size >= 3 + width:
+                self.check_at = at + 1
+            elif extension[0] not in READ_AS_THE_HEADER_ITSELF:
+                self.fields.append(extension[1:-width])
+            size = int.from_bytes(extension[-width:], "little")
+            at += len(extension)
+        self.end = at
+
+    def compare_its_check(self):
+        if self.level == 0 or self.check_at is None:
+            return
+        header = bytearray(self.content[self.start : self.end])
+        within = self.check_at - self.start
+        stated = struct.unpack_from("<H", header, within)[0]
+        header[within : within + 2] = b"\0\0"
+        if crc16(header) != stated:
+            raise NotSureOfThePart("damaged-header")
+        self.is_checked = True
+
+
+def header_at(content, at):
+    try:
+        return Header(content, at)
+    except (struct.error, IndexError) as error:
+        raise NotSureOfThePart("damaged-header") from error
+
+
+def content_of(header, packed, parts):
+    if len(packed) != header.packed_size:
+        raise NotSureOfThePart("cut-short")
+    if header.method == DIRECTORY:
+        size, contents = len(packed), [lambda: packed]
+    elif header.method in STORED:
+        size, contents = header.size, [lambda: packed]
+    elif header.method in METHODS_LHASA_READS:
+        size, archives = header.size, [header.content[header.start : header.end] + packed + END]
+        if header.method in METHODS_WHOSE_LAST_BYTE_MAY_BE_LEFT_OUT:
+            archives.append(lha_archive_of(header.method, packed + b"\0", header.size, header.crc))
+        contents = [lambda archive=archive: parts.unpacked_by(("lhasa", "pq"), archive, size) for archive in archives]
+    else:
+        raise NotSureOfThePart("no-reader-for-its-method")
+    return parts.first_that_holds(contents, lambda content: len(content) == size and crc16(content) == header.crc)
+
+
+def read_parts(content, parts):
+    at = 0
+    while found := METHOD.search(content, at + METHOD_AT):
+        start = found.start() - METHOD_AT
+        try:
+            header = header_at(content, start)
+        except NotSureOfThePart as reason:
+            if start == at:
+                parts.refuse("header", reason)
+            at = start + 1
+            continue
+        packed = content[header.end : header.end + header.packed_size]
+        at = header.end + header.packed_size
+        surely_a_header = header.is_checked
+        try:
+            parts.keep("file", content_of(header, packed, parts))
+            surely_a_header = True
+        except NotSureOfThePart as reason:
+            parts.refuse("file", reason)
+        for field in filter(None, header.fields):
+            if surely_a_header:
+                parts.keep("header-field", field)
+            else:
+                parts.refuse("header-field", "unchecked-header")
+
+
+sys.exit(extract(lambda content: METHOD.match(content, METHOD_AT), read_parts))

@@ -25,6 +25,9 @@ pub enum DifferenceKind {
         reference: Verdict,
         debar: Verdict,
     },
+    VerdictWithoutItsDetection {
+        debar: Verdict,
+    },
     LimitOnlyInDebar {
         limit: Limit,
     },
@@ -96,6 +99,7 @@ impl DifferenceKind {
                 }
             }
             Self::DatabasesDiffer { .. }
+            | Self::VerdictWithoutItsDetection { .. }
             | Self::LimitOnlyInDebar { .. }
             | Self::ObjectOnlyInReference { .. }
             | Self::TypeDiffers { .. }
@@ -186,6 +190,13 @@ impl ObjectPath {
     pub fn is_within(&self, ancestor: &Self) -> bool {
         self.0.starts_with(&ancestor.0)
     }
+
+    #[must_use]
+    pub fn reading_each_object_once(&self) -> Self {
+        let mut steps = self.0.clone();
+        steps.dedup();
+        Self(steps)
+    }
 }
 
 impl fmt::Display for ObjectPath {
@@ -226,6 +237,10 @@ impl fmt::Display for DifferenceKind {
                 formatter,
                 "verdict differs: reference {reference}, Debar {debar}"
             ),
+            Self::VerdictWithoutItsDetection { debar } => write!(
+                formatter,
+                "Debar's verdict names no detection of its class: {debar}"
+            ),
             Self::LimitOnlyInDebar { limit } => {
                 write!(formatter, "limit reached only by Debar: {limit}")
             }
@@ -233,19 +248,20 @@ impl fmt::Display for DifferenceKind {
                 path,
                 file_type,
                 detections,
-            } => write!(
-                formatter,
-                "object only in reference at {path}: {} {detections:?}",
-                type_name(file_type.as_deref())
-            ),
-            Self::ObjectOnlyInDebar {
+            }
+            | Self::ObjectOnlyInDebar {
                 path,
                 file_type,
                 detections,
                 ..
             } => write!(
                 formatter,
-                "object only in Debar at {path}: {} {detections:?}",
+                "object only in {} at {path}: {} {detections:?}",
+                if self.is_addition() {
+                    "Debar"
+                } else {
+                    "reference"
+                },
                 type_name(file_type.as_deref())
             ),
             Self::TypeDiffers {
@@ -262,18 +278,12 @@ impl fmt::Display for DifferenceKind {
                 path,
                 reference,
                 debar,
-            } => write!(
-                formatter,
-                "depth differs at {path}: reference {reference}, Debar {debar}"
-            ),
+            } => number_differs(formatter, "depth", path, reference, debar),
             Self::SizeDiffers {
                 path,
                 reference,
                 debar,
-            } => write!(
-                formatter,
-                "size differs at {path}: reference {reference}, Debar {debar}"
-            ),
+            } => number_differs(formatter, "size", path, reference, debar),
             Self::HashDiffers {
                 path,
                 reference,
@@ -292,13 +302,11 @@ impl fmt::Display for DifferenceKind {
                 path,
                 debar_path,
                 signature,
-            } => {
-                write!(formatter, "detection only in Debar at {path}")?;
-                if debar_path != path {
-                    write!(formatter, " (Debar's object {debar_path})")?;
-                }
-                write!(formatter, ": {signature}")
-            }
+            } => write!(
+                formatter,
+                "detection only in Debar at {}: {signature}",
+                both_paths(path, debar_path)
+            ),
             Self::DetectionNotReportedByReference {
                 debar_path,
                 signature,
@@ -314,6 +322,27 @@ impl fmt::Display for DifferenceKind {
                 "Debar's detection at {debar_path} is of another class than the reference's: {signature}"
             ),
         }
+    }
+}
+
+fn number_differs<Number: fmt::Display>(
+    formatter: &mut fmt::Formatter<'_>,
+    name: &str,
+    path: &ObjectPath,
+    reference: Number,
+    debar: Number,
+) -> fmt::Result {
+    write!(
+        formatter,
+        "{name} differs at {path}: reference {reference}, Debar {debar}"
+    )
+}
+
+fn both_paths(path: &ObjectPath, debar_path: &ObjectPath) -> String {
+    if debar_path == path {
+        path.to_string()
+    } else {
+        format!("{path} (Debar's object {debar_path})")
     }
 }
 

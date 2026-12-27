@@ -1,20 +1,23 @@
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, BufWriter, Write};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use harness::console::{print_outcome, print_unmet_expectations};
+use harness::answers::{AnswerBook, Asking};
+use harness::console::{print_failures, print_outcome, print_unmet_expectations};
 use harness::coverage::{ResultsFile, tabulate};
 use harness::debar_command::DebarCommand;
-use harness::expectations::Expectations;
+use harness::expectations::{Expectations, Unmet};
 use harness::matching::Matching;
+use harness::moment::Moment;
 use harness::observer::Observer;
 use harness::proof::Proofs;
 use harness::ratchet::{Additions, KnownDifferences};
 use harness::run::{
-    CoverageSettings, Judging, RunSettings, compare_reports, judge,
+    CoverageSettings, Judging, Outcome, RunSettings, compare_reports, judge,
     lies_where_the_work_directory_setup_deletes, measure_coverage, run,
 };
 use harness::scan_options::ScanOptions;
@@ -27,14 +30,18 @@ const USAGE: &str = "usage:
               [--expectations FILE]...
               [--databases DIRECTORY] [--work-directory DIRECTORY]
               [--manifest FILE] [--matching every|first] [--scan-options OPTIONS]
-              [--judge differences|clean-inputs]
+              [--judge differences|clean-inputs] [--failures FILE]
+              [--at-once COUNT] [--kept-answers DIRECTORY]
+              [--ask what-is-not-kept|everything] [--write-answers DIRECTORY]
+              [--asked-at SECONDS]
   harness coverage --input DIRECTORY --debar-command COMMAND [--results FILE]
                    [--observer-image IMAGE] [--work-directory DIRECTORY]
                    [--container-label KEY=VALUE]
 
 harness run scans every file of the input with the reference observer and with COMMAND,
 which runs under sh -c with HARNESS_INPUT, HARNESS_REPORT, HARNESS_DATABASES,
-HARNESS_MATCHING and HARNESS_STARTED_AT (the run's start, in seconds since 1970) set, and
+HARNESS_MATCHING and HARNESS_JUDGED_AT (when the reference was asked about it, in
+seconds since 1970) set, and
 must write the report of HARNESS_INPUT to HARNESS_REPORT.
 With --matching first the reference scans without all-match, so each scan stops at its
 first strong detection, and scans again with it: Debar's detection must be one the
@@ -45,7 +52,7 @@ a set. harness compare judges a report made without all-match that way when
 takes no scan options, so it judges limits as a run that sets none and does not alert on
 them: a held-bytes, decoded-script-size, undecoded-compression, not-built, encrypted,
 decoder, decoded-folder-size, section-hash, rtf-object-data-depth, regular-expression,
-waiting-candidates, signature-trust-memory, spill-space, program-work, program-state, program-buffers, type-finds,
+waiting-candidates, signature-trust-memory, spill-space, program-work, program-time, program-state, program-buffers, type-finds,
 type-finds-left-out, regenerated-reading-memory, solid-blocks-kept, picture, script, missing-volume, alternate-data-stream, service-data or extra-content limit Debar names, Debar-only bounds,
 is a difference unless the reference's reports name it; damaged-structure, damage in the
 input, and every other limit, one the reference shares, is printed as left to
@@ -109,7 +116,20 @@ reference on any file, since the table then does not compare like with like.
 --container-label adds KEY=VALUE to every container it starts, beside the harness's own label,
 so a run's containers can be found, removed and checked by it.
 
-An --expectations FILE (repeatable) holds lines that fail the run whatever the known differences and additions say, both naming an input by its SHA-256: extra_content_required (an archive and its files, by their SHA-256) fails unless Debar reports each as an object the reference did not reach, directly under the input for the archive and under the archive for each file, and extra_content_refused fails if Debar reports any object the reference did not reach on that input. An input an expectation names that the run did not compare fails too.
+An --expectations FILE (repeatable) holds lines that fail the run whatever the known differences and additions say, each naming an input by its SHA-256: extra_content_required (an archive and its files, by their SHA-256) fails unless Debar reports each as an object the reference did not reach, directly under the input for the archive and under the archive for each file; extra_object_required (debar_path, the SHA-256 of every object on the path below the input, and detections) fails unless Debar reports the last object of the path, there and unreached by the reference, with each of the detections; and extra_content_refused fails if Debar reports any object the reference did not reach on that input. An input an expectation names that the run did not compare fails too.
+
+--at-once COUNT runs that many scans at once, 1 unless given: of the reference's containers, each
+of up to 2,000 inputs, then of COMMAND. It changes no result.
+
+--kept-answers DIRECTORY holds answers of the reference from earlier runs: it is asked only
+about an input, or under a setting, they do not answer. --ask everything asks it about every
+input all the same, and stops the run when an answer is another than the one kept.
+--write-answers DIRECTORY writes every answer the run used that is whole, each new one scanned
+for twice. --asked-at SECONDS is the moment new answers are kept under and signatures judged at,
+now unless given. An observer image not named by its digest neither uses nor leaves an answer.
+
+--failures FILE also writes what fails the run, and nothing else, to FILE: an empty file when
+the run passes.
 
 Exit status: 0 when every difference is a known one and every addition passes, 1 when a new
 difference or a failing addition (or, on clean inputs, a false positive) was found, 2 when the
@@ -141,6 +161,9 @@ enum Task {
         matching: Matching,
         scan_options: ScanOptions,
         judging: Judging,
+        failures: Option<PathBuf>,
+        at_once: NonZeroUsize,
+        answers: Box<AnswerBook>,
     },
     Coverage {
         input: PathBuf,
@@ -217,11 +240,16 @@ fn perform(task: Task) -> Result<bool, String> {
             matching,
             scan_options,
             judging,
+            failures,
+            at_once,
+            answers,
         } => {
             let settings = RunSettings {
                 input,
                 debar_command: DebarCommand::new(debar_command),
-                observer: observer(observer_image),
+                observer: observer(observer_image)
+                    .with_containers_at_once(at_once)
+                    .with_answers(*answers),
                 databases,
                 matching,
                 scan_options,
@@ -230,9 +258,14 @@ fn perform(task: Task) -> Result<bool, String> {
                 judging,
                 work_directory: work_directory_or_default(work_directory),
                 manifest,
+                at_once,
             };
             let outcome = run(&settings).map_err(|error| error.to_string())?;
             let unmet = unmet_expectations(&expectations, &outcome)?;
+            if let Some(path) = failures {
+                write_failures(&path, &outcome, &unmet)
+                    .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+            }
             (outcome, unmet)
         }
     };
@@ -241,6 +274,12 @@ fn perform(task: Task) -> Result<bool, String> {
     print_unmet_expectations(&outcome, &unmet, &mut io::stdout().lock())
         .map_err(|error| error.to_string())?;
     Ok(!outcome.fails() && unmet.is_empty())
+}
+
+fn write_failures(path: &Path, outcome: &Outcome, unmet: &[Unmet]) -> io::Result<()> {
+    let mut file = BufWriter::new(File::create(path)?);
+    print_failures(outcome, unmet, &mut file)?;
+    file.flush()
 }
 
 fn observer(image: Option<String>) -> Observer {
@@ -280,6 +319,7 @@ fn parse_task(arguments: Vec<OsString>) -> Result<Task, String> {
             .ok_or_else(|| format!("{} needs a value\n{USAGE}", flag.display()))?;
         options.set(&flag, value)?;
     }
+    let answers = Box::new(options.answer_book()?);
     match task.as_ref().and_then(|task| task.to_str()) {
         Some("compare") => Ok(Task::Compare {
             reference: required("--reference", options.reference.clone())?.into(),
@@ -333,6 +373,14 @@ fn parse_task(arguments: Vec<OsString>) -> Result<Task, String> {
                     ));
                 }
             },
+            failures: options.failures.map(PathBuf::from),
+            at_once: options
+                .at_once
+                .map_or(Some(NonZeroUsize::MIN), |count| {
+                    count.to_str().and_then(|count| count.parse().ok())
+                })
+                .ok_or_else(|| format!("--at-once must be a count, 1 or more\n{USAGE}"))?,
+            answers,
         }),
         Some("coverage") => Ok(Task::Coverage {
             input: required("--input", options.input.clone())?.into(),
@@ -375,9 +423,40 @@ struct Options {
     results: Option<OsString>,
     container_label: Option<OsString>,
     judge: Option<OsString>,
+    failures: Option<OsString>,
+    at_once: Option<OsString>,
+    kept_answers: Option<OsString>,
+    ask: Option<OsString>,
+    write_answers: Option<OsString>,
+    asked_at: Option<OsString>,
 }
 
 impl Options {
+    fn answer_book(&self) -> Result<AnswerBook, String> {
+        let asking = match self.ask.as_ref().map(|word| word.to_str()) {
+            None | Some(Some("what-is-not-kept")) => Asking::WhatIsNotKept,
+            Some(Some("everything")) => Asking::Everything,
+            Some(_) => {
+                return Err(format!(
+                    "--ask must be what-is-not-kept or everything\n{USAGE}"
+                ));
+            }
+        };
+        let asked_at = self
+            .asked_at
+            .as_ref()
+            .map_or(Some(Moment::now()), |seconds| {
+                seconds.to_str().and_then(|seconds| seconds.parse().ok())
+            })
+            .ok_or_else(|| format!("--asked-at must be seconds since 1970\n{USAGE}"))?;
+        Ok(AnswerBook::new(
+            self.kept_answers.as_ref().map(PathBuf::from),
+            asking,
+            asked_at,
+            self.write_answers.as_ref().map(PathBuf::from),
+        ))
+    }
+
     fn set(&mut self, flag: &OsString, value: OsString) -> Result<(), String> {
         if flag.to_str() == Some("--expectations") {
             self.expectations.push(value);
@@ -400,6 +479,12 @@ impl Options {
             Some("--results") => &mut self.results,
             Some("--container-label") => &mut self.container_label,
             Some("--judge") => &mut self.judge,
+            Some("--failures") => &mut self.failures,
+            Some("--at-once") => &mut self.at_once,
+            Some("--kept-answers") => &mut self.kept_answers,
+            Some("--ask") => &mut self.ask,
+            Some("--write-answers") => &mut self.write_answers,
+            Some("--asked-at") => &mut self.asked_at,
             _ => return Err(format!("unknown option {}\n{USAGE}", flag.display())),
         };
         *slot = Some(value);
@@ -411,10 +496,7 @@ fn required(flag: &str, value: Option<OsString>) -> Result<OsString, String> {
     value.ok_or_else(|| format!("{flag} is required\n{USAGE}"))
 }
 
-fn unmet_expectations(
-    files: &[PathBuf],
-    outcome: &harness::run::Outcome,
-) -> Result<Vec<harness::expectations::Unmet>, String> {
+fn unmet_expectations(files: &[PathBuf], outcome: &Outcome) -> Result<Vec<Unmet>, String> {
     let mut expectations = Expectations::default();
     for path in files {
         let file =

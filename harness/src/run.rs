@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::{self, BufReader};
+use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 
 use harness_report::{Limit, Report, ReportError, Sha256};
@@ -11,20 +12,23 @@ use crate::comparison::{
     DifferentInputs, compare_in_full, every_detection, limits_left_to_the_run,
 };
 use crate::coverage::{DebarScan, SampleCoverage, measure_sample};
-use crate::debar_command::{DebarCommand, DebarCommandError};
+use crate::debar_command::{DebarCommand, DebarCommandError, ScanAskedFor};
 use crate::difference::Difference;
 use crate::inputs::{Inputs, InputsError};
 use crate::matching::Matching;
+use crate::moment::Moment;
 use crate::no_follow;
-use crate::observer::{Observer, ObserverError, observer_error_log};
+use crate::observer::{Observed, Observer, ObserverError, WayToMatch, observer_error_log};
 use crate::printable_name::printable;
 use crate::proof::{
-    ProofError, ProofReference, ProofRequest, Proofs, Unconfirmed, proof_requests, prove,
-    unprovable,
+    ObjectRequest, ProofError, ProofReference, ProofRequest, Proofs, Unconfirmed, find_objects,
+    object_requests, proof_requests, prove, unprovable,
 };
+use crate::question::Databases;
 use crate::ratchet;
 use crate::ratchet::{Additions, Judgement, KnownDifferences};
 use crate::scan_options::{ScanOptions, SizeLimitsInForce};
+use crate::side_by_side::side_by_side;
 
 pub struct RunSettings {
     pub input: PathBuf,
@@ -38,6 +42,7 @@ pub struct RunSettings {
     pub judging: Judging,
     pub work_directory: PathBuf,
     pub manifest: Option<PathBuf>,
+    pub at_once: NonZeroUsize,
 }
 
 pub struct CoverageSettings {
@@ -115,6 +120,7 @@ struct WorkDirectory {
     debar: PathBuf,
     debar_objects: PathBuf,
     proofs: PathBuf,
+    found_objects: PathBuf,
 }
 
 pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
@@ -135,82 +141,128 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
             .copy_databases(&work.databases)
             .map_err(RunError::Observer)?,
     }
-    let reference_reports = settings
-        .observer
-        .observe(
-            &inputs,
-            &work.reference,
-            &work.databases,
-            settings.matching,
-            &settings.scan_options,
-        )
-        .map_err(RunError::Observer)?;
-    let reference_every_match_reports = match settings.matching {
-        Matching::EveryMatch => None,
-        Matching::FirstMatch => Some(
-            settings
-                .observer
-                .observe(
-                    &inputs,
-                    &work.reference_every_match,
-                    &work.databases,
-                    Matching::EveryMatch,
-                    &settings.scan_options,
-                )
-                .map_err(RunError::Observer)?,
-        ),
-    };
-    let mut compared = Vec::new();
-    let mut requests = Vec::new();
-    for ((index, relative), reference_report) in inputs
-        .relative_paths()
-        .iter()
-        .enumerate()
-        .zip(&reference_reports)
-    {
-        let reference_every_match = reference_every_match_reports
-            .as_ref()
-            .and_then(|reports| reports.get(index));
-        let debar_report = work.debar.join(format!("{index}.jsonl"));
-        let exported_objects = work.debar_objects.join(index.to_string());
-        let input_file = inputs.root().join(relative);
-        fs::create_dir_all(&exported_objects).map_err(|error| RunError::WorkDirectory {
-            path: exported_objects.clone(),
-            error,
-        })?;
-        settings
-            .debar_command
-            .run(
-                &input_file,
-                &work.databases,
-                &debar_report,
-                settings.matching,
-                &settings.scan_options,
-                &exported_objects,
-            )
-            .map_err(RunError::DebarCommand)?;
-        let input = compare_reports(
-            relative.display().to_string(),
-            reference_report,
-            reference_every_match.map(PathBuf::as_path),
-            &debar_report,
-            &settings.scan_options,
-        )?;
-        let requested = proof_requests(&input, &input_file, &exported_objects);
-        if requested.is_empty() || settings.judging == Judging::CleanInputs {
-            fs::remove_dir_all(&exported_objects).map_err(|error| RunError::WorkDirectory {
-                path: exported_objects.clone(),
-                error,
-            })?;
-        } else {
-            requests.extend(requested);
-        }
-        compared.push(input);
+    let databases = Databases::read(&work.databases).map_err(RunError::Inputs)?;
+    let mut ways = vec![WayToMatch {
+        matching: settings.matching,
+        reports: &work.reference,
+    }];
+    if settings.matching == Matching::FirstMatch {
+        ways.push(WayToMatch {
+            matching: Matching::EveryMatch,
+            reports: &work.reference_every_match,
+        });
     }
-    let mut outcome = judge_the_run(settings, &work, &requests, compared)?;
+    let observed = settings
+        .observer
+        .observe_in_each_way(&inputs, &ways, &databases, &settings.scan_options)
+        .map_err(RunError::Observer)?;
+    let given = inputs.relative_paths();
+    let scanned = side_by_side(settings.at_once, given, |index, relative| {
+        let mut of_this_input = observed.iter().map(|reports| reports.get(index));
+        let reference = of_this_input.next().flatten().ok_or_else(|| {
+            RunError::Results(format!(
+                "the reference left no report of {}",
+                relative.display()
+            ))
+        })?;
+        let reference_every_match = of_this_input.next().flatten();
+        scan_with_debar(
+            settings,
+            &work,
+            index,
+            &inputs.root().join(relative),
+            relative.display().to_string(),
+            reference,
+            reference_every_match.map(|observed| observed.report.as_path()),
+        )
+    })?;
+    let mut compared = Vec::with_capacity(scanned.len());
+    let mut requests = Vec::new();
+    let mut objects_to_find = Vec::new();
+    for input in scanned {
+        compared.push(input.compared);
+        requests.extend(input.requests);
+        objects_to_find.extend(input.objects_to_find);
+    }
+    let mut outcome = judge_the_run(
+        settings,
+        &work,
+        &databases,
+        &requests,
+        &objects_to_find,
+        compared,
+    )?;
+    settings
+        .observer
+        .write_answers()
+        .map_err(RunError::Observer)?;
     outcome.built_inputs =
         built_for.map(|built_for| summarise_built_inputs(&built_for, &outcome.compared));
     Ok(outcome)
+}
+
+struct ScannedInput {
+    compared: ComparedInput,
+    requests: Vec<ProofRequest>,
+    objects_to_find: Vec<ObjectRequest>,
+}
+
+fn scan_with_debar(
+    settings: &RunSettings,
+    work: &WorkDirectory,
+    index: usize,
+    input_file: &Path,
+    name: String,
+    reference: &Observed,
+    reference_every_match: Option<&Path>,
+) -> Result<ScannedInput, RunError> {
+    let debar_report = work.debar.join(format!("{index}.jsonl"));
+    let exported_objects = work.debar_objects.join(index.to_string());
+    let unusable = |error| RunError::WorkDirectory {
+        path: exported_objects.clone(),
+        error,
+    };
+    fs::create_dir_all(&exported_objects).map_err(unusable)?;
+    settings
+        .debar_command
+        .run(
+            input_file,
+            &work.databases,
+            &debar_report,
+            &ScanAskedFor {
+                matching: settings.matching,
+                scan_options: &settings.scan_options,
+                judged_at: reference.asked_at,
+            },
+            &exported_objects,
+        )
+        .map_err(RunError::DebarCommand)?;
+    let compared = compare_reports(
+        name,
+        &reference.report,
+        reference_every_match,
+        &debar_report,
+        &settings.scan_options,
+    )?;
+    let requests = match settings.judging {
+        Judging::Differences => proof_requests(&compared, input_file, &exported_objects),
+        Judging::CleanInputs => Vec::new(),
+    };
+    let objects_to_find = if settings.judging == Judging::Differences
+        && settings.additions.admit_only_what_an_extractor_finds()
+    {
+        object_requests(&compared, input_file, &exported_objects)
+    } else {
+        Vec::new()
+    };
+    if requests.is_empty() && objects_to_find.is_empty() {
+        fs::remove_dir_all(&exported_objects).map_err(unusable)?;
+    }
+    Ok(ScannedInput {
+        compared,
+        requests,
+        objects_to_find,
+    })
 }
 
 fn refuse_databases_where_the_setup_deletes(
@@ -262,12 +314,14 @@ pub fn measure_coverage(
         .observer
         .copy_databases(&work.databases)
         .map_err(RunError::Observer)?;
+    let databases = Databases::read(&work.databases).map_err(RunError::Inputs)?;
+    let judged_at = Moment::now();
     let reference_reports = settings
         .observer
         .observe_each(
             &inputs,
             &work.reference,
-            &work.databases,
+            &databases,
             Matching::EveryMatch,
             &ScanOptions::default(),
         )
@@ -284,8 +338,11 @@ pub fn measure_coverage(
             &inputs.root().join(relative),
             &work.databases,
             &debar_report,
-            Matching::EveryMatch,
-            &ScanOptions::default(),
+            &ScanAskedFor {
+                matching: Matching::EveryMatch,
+                scan_options: &ScanOptions::default(),
+                judged_at,
+            },
             &work.debar_objects.join(index.to_string()),
         );
         let debar = match scanned {
@@ -319,9 +376,11 @@ pub fn measure_coverage(
 fn prove_with_reference(
     settings: &RunSettings,
     work: &WorkDirectory,
+    databases: &Databases,
     requests: &[ProofRequest],
+    objects_to_find: &[ObjectRequest],
 ) -> Result<Proofs, RunError> {
-    if requests.is_empty() {
+    if requests.is_empty() && objects_to_find.is_empty() {
         return Ok(Proofs::default());
     }
     let Some(raised) = settings.scan_options.raised_for_proof() else {
@@ -332,16 +391,19 @@ fn prove_with_reference(
     };
     let reference = ReferenceWithLimitsRaised {
         observer: &settings.observer,
-        databases: &work.databases,
+        databases,
         raised,
         size_limits_of_the_run: settings.scan_options.size_limits_in_force(),
     };
-    prove(requests, &work.proofs, &reference).map_err(RunError::Proof)
+    let found =
+        find_objects(objects_to_find, &work.found_objects, &reference).map_err(RunError::Proof)?;
+    let proofs = prove(requests, &work.proofs, &reference).map_err(RunError::Proof)?;
+    Ok(proofs.with_objects_found(found))
 }
 
 struct ReferenceWithLimitsRaised<'settings> {
     observer: &'settings Observer,
-    databases: &'settings Path,
+    databases: &'settings Databases,
     raised: Vec<String>,
     size_limits_of_the_run: SizeLimitsInForce,
 }
@@ -388,12 +450,15 @@ impl ProofReference for ReferenceWithLimitsRaised<'_> {
 fn judge_the_run(
     settings: &RunSettings,
     work: &WorkDirectory,
+    databases: &Databases,
     requests: &[ProofRequest],
+    objects_to_find: &[ObjectRequest],
     compared: Vec<ComparedInput>,
 ) -> Result<Outcome, RunError> {
     Ok(match settings.judging {
         Judging::Differences => {
-            let proofs = prove_with_reference(settings, work, requests)?;
+            let proofs =
+                prove_with_reference(settings, work, databases, requests, objects_to_find)?;
             judge(
                 &settings.known_differences,
                 &settings.additions,
@@ -533,13 +598,14 @@ fn read_report(path: &Path) -> Result<Report, RunError> {
     Report::read(BufReader::new(file)).map_err(failed)
 }
 
-const DIRECTORIES_THE_SETUP_DELETES: [&str; 6] = [
+const DIRECTORIES_THE_SETUP_DELETES: [&str; 7] = [
     "databases",
     "reference",
     "reference-every-match",
     "debar",
     "debar-objects",
     "proofs",
+    "found-objects",
 ];
 
 #[must_use]
@@ -581,6 +647,7 @@ impl WorkDirectory {
             debar,
             debar_objects,
             proofs,
+            found_objects,
         ] = DIRECTORIES_THE_SETUP_DELETES.map(|directory| root.join(directory));
         let work = Self {
             databases,
@@ -589,6 +656,7 @@ impl WorkDirectory {
             debar,
             debar_objects,
             proofs,
+            found_objects,
         };
         for directory in [
             &work.databases,
@@ -597,6 +665,7 @@ impl WorkDirectory {
             &work.debar,
             &work.debar_objects,
             &work.proofs,
+            &work.found_objects,
         ] {
             let unusable = |error| RunError::WorkDirectory {
                 path: directory.clone(),

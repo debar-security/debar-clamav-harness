@@ -1,0 +1,48 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import io
+import sys
+import zipfile
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from szdd_files import EARLY_METHOD, Copy, packed, program_text, shortened, szdd_file, szdd_header
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def detected(seed, before=2500, after=1500):
+    return program_text(before, seed) + GENERIC + program_text(after, f"after {seed}")
+
+
+def archive(name, content):
+    written = io.BytesIO()
+    with zipfile.ZipFile(written, "w") as members:
+        members.writestr(zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0)), content)
+    return written.getvalue()
+
+
+write("szdd-content-keeps-a-letter.ex_", szdd_file(detected("a kept letter"), b"e"))
+write("szdd-content-holds-a-zip.zi_", szdd_file(archive("member.bin", detected("a member")), b"p"))
+write("szdd-content-in-a-zip.zip", archive("SETUP.EX_", szdd_file(detected("a packed member"), b"e")))
+before_its_start = (b"MZ", Copy(100, 16), Copy(12, 14), *shortened(detected("copies from before the start")))
+write("szdd-content-copies-from-before-its-start.ex_", szdd_header(4050) + packed(*before_its_start))
+write("szdd-content-declares-less.ex_", szdd_header(3018) + packed(detected("another length", 2500, 500), *shortened(program_text(900, "more"))))
+write("szdd-content-followed-by-zeros.ex_", szdd_file(detected("a padded file"), b"e") + bytes(700))
+write("szdd-content-followed-by-other-bytes.ex_", szdd_file(detected("a followed file"), b"e") + program_text(700, "other bytes"))
+write("szdd-content-early-method-nothing-detected.ex_", szdd_file(program_text(4000, "the early method"), b"e", EARLY_METHOD))
+write("szdd-content-none-in-a-file-read-alike.ex_", szdd_file(detected("one reading")))
+write("szdd-content-none-in-a-word.txt", b"SZDD is how a file packed by COMPRESS.EXE starts.\r\n" + program_text(600, "a text"))
+write("szdd-content-none-in-an-unknown-method.ex_", szdd_header(900, b"e", b"C") + packed(program_text(900, "unknown")))
+PYTHON

@@ -3,8 +3,9 @@
 use std::collections::BTreeSet;
 
 use harness::clean::judge_clean;
-use harness::console::print_outcome;
-use harness::difference::{Difference, DifferenceKind};
+use harness::console::{print_failures, print_outcome};
+use harness::difference::{Difference, DifferenceKind, ObjectPath};
+use harness::expectations::Expectations;
 use harness::proof::Proofs;
 use harness::ratchet::{Additions, KnownDifferences};
 use harness::run::{ComparedInput, Judged, Outcome, judge};
@@ -135,4 +136,93 @@ fn a_clean_file_run_prints_the_limits_without_failing_on_them() {
         text.contains("1 of 2 Debar reports did not say which limits their scans reached"),
         "{text}"
     );
+}
+
+fn failures(outcome: &Outcome, expectations: &str) -> String {
+    let compared = outcome.compared.iter().map(|input| input.input).collect();
+    let unmet = Expectations::read(expectations.as_bytes())
+        .unwrap()
+        .check(&compared, &[]);
+    let mut output = Vec::new();
+    print_failures(outcome, &unmet, &mut output).unwrap();
+    String::from_utf8(output).unwrap()
+}
+
+fn judged(known: &str, compared: Vec<ComparedInput>) -> Outcome {
+    judge(
+        &KnownDifferences::read(known.as_bytes()).unwrap(),
+        &Additions::default(),
+        &Proofs::default(),
+        compared,
+    )
+}
+
+fn missed(fill: u8, signature: &str) -> ComparedInput {
+    let mut missed = input(fill, true, &[Limit::Files]);
+    missed.differences = vec![Difference {
+        input: missed.input,
+        kind: DifferenceKind::LimitOnlyInDebar {
+            limit: Limit::ScanTime,
+        },
+    }];
+    signature.clone_into(&mut missed.name);
+    missed
+}
+
+#[test]
+fn the_failures_are_the_new_differences_without_the_known_ones_or_what_is_left_to_the_run() {
+    let accepted = missed(1, "accepted");
+    let line = serde_json::to_string(&accepted.differences[0]).unwrap();
+    let known = format!(
+        "{},\"gap\":\"accepted\"}}\n",
+        line.strip_suffix('}').unwrap()
+    );
+
+    let text = failures(&judged(&known, vec![accepted, missed(2, "unexpected")]), "");
+
+    assert!(text.contains("  unexpected: "), "{text}");
+    assert!(!text.contains("accepted: "), "{text}");
+    assert!(!text.contains("leaves unjudged"), "{text}");
+}
+
+#[test]
+fn a_run_that_passes_has_no_failures_to_write() {
+    let text = failures(&judged("", vec![input(1, false, &[Limit::Files])]), "");
+
+    assert_eq!(text, "");
+}
+
+#[test]
+fn the_failures_name_an_expectation_that_is_not_met() {
+    let expectation = format!(
+        "{{\"kind\":\"extra_content_refused\",\"input\":\"{}\"}}\n",
+        Sha256::from_digest([9; 32])
+    );
+
+    let text = failures(&judged("", vec![input(1, true, &[])]), &expectation);
+
+    assert!(text.contains("Expectations not met."), "{text}");
+}
+
+#[test]
+fn the_failures_name_an_addition_that_fails_and_a_false_positive_on_a_clean_file() {
+    let mut added = input(1, true, &[]);
+    added.differences = vec![Difference {
+        input: added.input,
+        kind: DifferenceKind::DetectionOnlyInDebar {
+            path: ObjectPath::default(),
+            debar_path: ObjectPath::default(),
+            signature: "Made.Up".to_owned(),
+        },
+    }];
+    added.debar_detections = BTreeSet::from(["Made.Up".to_owned()]);
+    let judgement = judge_clean(std::slice::from_ref(&added));
+    let clean = Outcome {
+        judged: Judged::CleanInputs(judgement),
+        compared: vec![],
+        built_inputs: None,
+    };
+
+    assert!(failures(&clean, "").contains("Made.Up"));
+    assert!(failures(&judged("", vec![added]), "").contains("Made.Up"));
 }

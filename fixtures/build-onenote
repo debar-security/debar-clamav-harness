@@ -1,0 +1,144 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import io
+import sys
+import zipfile
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from onenote_files import (
+    SECTION_FILE_TYPE,
+    FileData,
+    VALUE_OF_NO_DEFINED_TYPE,
+    attached_file,
+    file_data_object,
+    notes,
+    object_with_values,
+    page,
+    page_with,
+    paragraph,
+    section_of_both_forms,
+    section_on_a_disk,
+    section_saved_online,
+    with_two_identities,
+)
+
+EICAR = rb"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def detected(about, before=2500, after=1500):
+    return notes(before, about) + GENERIC + notes(after, f"what follows {about}")
+
+
+def archive(name, content):
+    written = io.BytesIO()
+    with zipfile.ZipFile(written, "w") as members:
+        members.writestr(zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0)), content)
+    return written.getvalue()
+
+
+def online(*files):
+    return section_saved_online([page_with("one", files)])
+
+
+on_a_disk = section_on_a_disk([detected("a file kept on a disk")])
+write("onenote-disk-one-file.one", on_a_disk)
+write("onenote-disk-eicar.one", section_on_a_disk([EICAR]))
+write(
+    "onenote-disk-several-files.one",
+    section_on_a_disk([notes(1201, "a first file"), detected("a second file"), EICAR, detected("a fourth file", 701, 86)]),
+)
+write("onenote-disk-file-no-list-names.one", section_on_a_disk([notes(900, "a file")], unnamed=[detected("a deleted file")]))
+write("onenote-disk-holding-a-zip.one", section_on_a_disk([archive("member.bin", detected("a member"))]))
+write("onenote-disk-in-a-zip.zip", archive("notebook/section.one", on_a_disk))
+write("onenote-disk-in-a-section.one", section_on_a_disk([on_a_disk]))
+write("onenote-disk-empty-file.one", section_on_a_disk([b"", detected("a file after an empty one")]))
+write("onenote-disk-text-only.one", section_on_a_disk([]))
+write("onenote-disk-followed-by-zeros.one", section_on_a_disk([detected("a padded section")], after=bytes(4096)))
+long = detected("a file whose length has more than four bytes")
+write(
+    "onenote-disk-length-above-four-bytes.one",
+    section_on_a_disk([FileData(file_data_object(long, len(long) + (3 << 32))), detected("the file after it")]),
+)
+write(
+    "onenote-disk-file-with-no-end-mark.one",
+    section_on_a_disk([FileData(file_data_object(detected("a file with no end mark"), footer=bytes(16)))]),
+)
+whole = section_on_a_disk([detected("a whole file"), detected("a file cut short", 3000, 3000)])
+write("onenote-disk-cut-in-its-lists.one", whole[:-300])
+write("onenote-disk-cut-in-its-last-file.one", whole[: len(whole) * 2 // 3])
+write("onenote-disk-with-a-password.one", section_on_a_disk([detected("a file beside a password")], encrypted=True))
+write("onenote-disk-cut-in-its-header.one", on_a_disk[:700])
+
+saved_online = online(detected("a file saved online"))
+write("onenote-online-one-file.one", saved_online)
+write("onenote-online-eicar.one", online(EICAR))
+write(
+    "onenote-online-several-pages.one",
+    section_saved_online(
+        [
+            page_with("one", [notes(1203, "a first file"), detected("a second file")]),
+            page_with("two", []),
+            page_with("three", [EICAR, detected("a fourth file", 40, 20)]),
+        ]
+    ),
+)
+write("onenote-online-long-file.one", online(detected("a file of many bytes", 40000, 30000)))
+write("onenote-online-holding-a-zip.one", online(archive("member.bin", detected("a member"))))
+write("onenote-online-in-a-zip.zip", archive("notebook/section.one", saved_online))
+write("onenote-online-in-a-section-on-a-disk.one", section_on_a_disk([saved_online]))
+write("onenote-online-text-only.one", online())
+write("onenote-online-followed-by-zeros.one", section_saved_online([page_with("one", [detected("a padded one")])], after=bytes(512)))
+first, second = attached_file("in a first paragraph", detected("one paragraph")), attached_file("in a second", EICAR)
+paragraphs = [paragraph("one", first[:1]), paragraph("two", second[:1])]
+write("onenote-online-several-paragraphs.one", section_saved_online([page("several", paragraphs, first + second)]))
+frequencies = section_saved_online([page_with("one", [detected("a file")])], with_change_frequencies=True)
+again = attached_file("attached again", detected("a file attached again"))
+between = attached_file("between", EICAR)
+order = [paragraph("one", again[:1]), paragraph("two", between[:1]), paragraph("three", again[:1])]
+write("onenote-online-file-attached-again-after-another.one", section_saved_online([page("order", order, again + between)]))
+once = [paragraph("one", again[:1]), paragraph("two", between[:1])]
+write("onenote-online-files-attached-once.one", section_saved_online([page("order", once, again + between)]))
+locked = page_with("one", [detected("a file beside a password")])
+locked.encryption_key = locked.metadata
+write("onenote-online-with-a-password.one", section_saved_online([locked]))
+missing = attached_file("missing", b"never written")
+missing[1].is_missing_its_file = True
+shown = attached_file("shown", detected("a file beside a missing one"))
+write(
+    "onenote-online-with-a-missing-file.one",
+    section_saved_online([page("one", [paragraph("one", missing[:1] + shown[:1])], missing + shown)]),
+)
+write("onenote-online-with-two-identities.one", with_two_identities(online(detected("a file under two identities"))))
+of_no_type = object_with_values("of no type", (VALUE_OF_NO_DEFINED_TYPE, detected("a value of no defined type")))
+write("onenote-disk-value-of-no-defined-type.one", section_on_a_disk([notes(900, "a file")], beside=[of_no_type]))
+write("onenote-online-value-of-no-defined-type.one", section_saved_online([page("one", [], [of_no_type])]))
+write("onenote-of-both-forms.one", section_of_both_forms([page_with("one", [detected("a file of the package")])], [notes(900, "a file")]))
+write("onenote-online-with-change-frequencies.one", frequencies)
+twice = [paragraph("one", first[:1]), paragraph("two", first[:1])]
+write("onenote-online-file-attached-twice.one", section_saved_online([page("repeated", twice, first)]))
+equal = [detected("an equal file")] * 2
+write("onenote-online-two-equal-files.one", online(*equal))
+write("onenote-disk-two-equal-files.one", section_on_a_disk(equal))
+write("onenote-online-cut-short.one", saved_online[:-900])
+write("onenote-online-cut-in-its-header.one", saved_online[:66])
+damaged_with_a_store = saved_online[:-900] + file_data_object(detected("a file of the other form"))
+write("onenote-online-damaged-holding-a-file-of-the-other-form.one", damaged_with_a_store)
+
+write("onenote-mark-and-text.one", SECTION_FILE_TYPE + notes(1500, "no section"))
+write("onenote-mark-and-a-file.one", SECTION_FILE_TYPE + notes(1501, "no section") + file_data_object(detected("a lone file")))
+write("onenote-half-a-mark.one", SECTION_FILE_TYPE[:8] + notes(1500, "half a mark"))
+write("onenote-file-data-in-a-text.txt", notes(1500, "a text") + file_data_object(detected("a file in a text")))
+PYTHON

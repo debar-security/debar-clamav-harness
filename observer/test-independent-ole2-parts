@@ -5,17 +5,27 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 EXTRACTOR, FIXTURES = sys.argv[1:]
 sys.dont_write_bytecode = True
 sys.path.insert(0, FIXTURES)
 from ole2_documents import (
+    HANGUL_COMPRESSED,
+    HANGUL_DISTRIBUTION_COPY,
+    HANGUL_PASSWORD,
     POWERPOINT_STORAGE,
     Storage,
     Stream,
     compressed,
     compressed_storage,
+    enciphered,
     filler,
+    hangul_compressed,
+    hangul_deflated,
+    hangul_enciphered,
+    hangul_header,
+    hangul_key_record,
     native_stream,
     ole2_document,
     package,
@@ -32,6 +42,15 @@ END_OF_CHAIN = struct.pack("<I", 0xFFFFFFFE)
 SMALL = filler(700, "small")
 LARGE = filler(9000, "large")
 FILE = filler(3000, "a file")
+KEY = bytes(range(16))
+
+
+def deflated_to_little(contents):
+    return zlib.compress(contents, wbits=-15)
+
+
+def checksum_and_length(contents):
+    return struct.pack("<II", zlib.crc32(contents), len(contents))
 
 
 class Extraction:
@@ -143,6 +162,154 @@ class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
         native = native_stream(b"\x1c\x00" + SMALL)
         self.assert_credited(ole2_document(native), native.contents)
 
+    def assert_credited_in_a_hangul_document(self, flags, top, stored, *parts, refused=()):
+        header = hangul_header(flags)
+        document = ole2_document(header, Storage(top, Stream("Held", stored)) if top else Stream("PrvText", stored))
+        self.assert_credited(document, header.contents, stored, *parts, refused=refused)
+
+    def test_a_compressed_hangul_stream_is_credited_inflated_with_the_bytes_after_it(self):
+        for after in (checksum_and_length(FILE), struct.pack("<II", 0, len(FILE)), checksum_and_length(FILE) + b"more"):
+            for top in ("BodyText", "DocHistory"):
+                with self.subTest(after=after, top=top):
+                    self.assert_credited_in_a_hangul_document(
+                        HANGUL_COMPRESSED, top, hangul_deflated(FILE) + after, FILE, after
+                    )
+
+    def test_a_compressed_hangul_stream_nothing_follows_is_credited_where_the_document_says_it_is_compressed(self):
+        self.assert_credited_in_a_hangul_document(HANGUL_COMPRESSED, "DocHistory", hangul_deflated(FILE), FILE)
+        for flags, top in (
+            (0, "DocHistory"),
+            (HANGUL_COMPRESSED | HANGUL_PASSWORD, "DocHistory"),
+            (HANGUL_COMPRESSED, None),
+            (HANGUL_COMPRESSED, "Other"),
+        ):
+            for after in (b"", struct.pack("<II", 0, len(FILE))):
+                with self.subTest(flags=flags, top=top, after=after):
+                    self.assert_credited_in_a_hangul_document(flags, top, hangul_deflated(FILE) + after)
+
+    def test_a_hangul_stream_its_checksum_and_length_follow_is_credited_whatever_the_header_says(self):
+        for flags, top in (
+            (0, "BodyText"),
+            (HANGUL_COMPRESSED | HANGUL_PASSWORD, "BinData"),
+            (HANGUL_COMPRESSED, "Other"),
+        ):
+            with self.subTest(flags=flags, top=top):
+                self.assert_credited_in_a_hangul_document(
+                    flags, top, hangul_compressed(FILE), FILE, checksum_and_length(FILE)
+                )
+
+    def test_a_hangul_stream_that_does_not_inflate_whole_is_credited_only_as_stored(self):
+        for damaged in (
+            hangul_deflated(FILE)[:-9],
+            hangul_deflated(FILE) + checksum_and_length(SMALL),
+            hangul_deflated(FILE) + bytes(8),
+            hangul_deflated(FILE) + checksum_and_length(FILE)[:7],
+            b"\x07not deflate",
+        ):
+            with self.subTest(length=len(damaged)):
+                self.assert_credited_in_a_hangul_document(
+                    HANGUL_COMPRESSED, "DocHistory", damaged, refused=["damaged-compression"]
+                )
+
+    def test_a_hangul_stream_that_inflates_to_nothing_is_credited_only_as_stored(self):
+        begins_with_the_number_three = struct.pack("<IIQ", 3, 0, 0) + SMALL
+        for flags, top in ((0, None), (0, "BinData"), (HANGUL_COMPRESSED | HANGUL_PASSWORD, "BinData")):
+            with self.subTest(flags=flags, top=top):
+                self.assert_credited_in_a_hangul_document(flags, top, begins_with_the_number_three)
+        self.assert_credited_in_a_hangul_document(
+            HANGUL_COMPRESSED, "BinData", begins_with_the_number_three, refused=["damaged-compression"]
+        )
+
+    def test_a_hangul_stream_with_another_checksum_is_credited_only_as_stored(self):
+        for checksum in (1, zlib.crc32(FILE) ^ 1, 0xFFFFFFFF):
+            after = struct.pack("<II", checksum, len(FILE))
+            with self.subTest(checksum=checksum):
+                self.assert_credited_in_a_hangul_document(
+                    HANGUL_COMPRESSED, "BodyText", hangul_deflated(FILE) + after, refused=["damaged-compression"]
+                )
+                self.assert_credited_in_a_hangul_document(0, "BodyText", hangul_deflated(FILE) + after)
+
+    def test_a_document_under_rights_management_or_a_certificate_is_not_taken_for_a_compressed_one(self):
+        for protected in (1 << 4, 1 << 8, 1 << 10):
+            with self.subTest(protected=protected):
+                self.assert_credited_in_a_hangul_document(
+                    HANGUL_COMPRESSED | protected, "BodyText", hangul_deflated(FILE)
+                )
+
+    def test_a_document_without_a_whole_hangul_header_at_its_root_is_none(self):
+        stored = hangul_compressed(FILE)
+        header = hangul_header(HANGUL_COMPRESSED)
+        for header in (
+            Stream("FileHeader", b"h" + header.contents[1:]),
+            Stream("FileHeader", header.contents[:39]),
+            Storage("Below", header),
+        ):
+            of_the_header = header.contents if isinstance(header, Stream) else hangul_header(HANGUL_COMPRESSED).contents
+            self.assert_credited(ole2_document(header, Stream("Held", stored)), of_the_header, stored)
+
+    def test_a_raw_deflate_stream_of_another_document_is_credited_only_as_stored(self):
+        self.assert_credited(ole2_document(Stream("Held", hangul_compressed(FILE))), hangul_compressed(FILE))
+
+    def test_the_cipher_of_the_fixtures_gives_the_example_of_fips_197(self):
+        contents = bytes.fromhex("00112233445566778899aabbccddeeff")
+        self.assertEqual(enciphered(contents, KEY).hex(), "69c4e0d86a7b0430d8cdb78070b4c55a")
+
+    def test_the_streams_of_a_distribution_copy_are_credited_deciphered_and_inflated(self):
+        flags = HANGUL_COMPRESSED | HANGUL_DISTRIBUTION_COPY
+        filled = hangul_deflated(SMALL) + bytes(-len(hangul_deflated(SMALL)) % 16)
+        checksum, length = struct.pack("<I", zlib.crc32(SMALL)), struct.pack("<I", len(SMALL))
+        for top in ("ViewText", "Scripts"):
+            for contents, held in (
+                (hangul_compressed(FILE), FILE),
+                (hangul_deflated(FILE), FILE),
+                (filled + checksum + bytes(12) + length + bytes(12), SMALL),
+            ):
+                with self.subTest(top=top, length=len(contents)):
+                    self.assert_credited_in_a_hangul_document(flags, top, hangul_enciphered(contents, KEY), held)
+
+    def test_the_key_of_a_distribution_copy_lies_where_its_seed_says(self):
+        for seed in (0, 1, 7, 0x1234567F):
+            record = hangul_key_record(KEY, seed)
+            contents = hangul_compressed(FILE)
+            contents += bytes(-len(contents) % 16)
+            with self.subTest(seed=seed):
+                self.assert_credited_in_a_hangul_document(
+                    HANGUL_COMPRESSED, "ViewText", record + enciphered(contents, KEY), FILE
+                )
+
+    def test_only_an_enciphered_place_is_deciphered_and_only_a_compressed_document_ends_unchecked(self):
+        enciphered_unchecked = hangul_enciphered(hangul_deflated(FILE), KEY)
+        self.assert_credited_in_a_hangul_document(0, "ViewText", enciphered_unchecked, refused=["damaged-compression"])
+        self.assert_credited_in_a_hangul_document(0, "BodyText", hangul_enciphered(hangul_compressed(FILE), KEY))
+
+    def test_a_stream_of_a_distribution_copy_that_does_not_decipher_whole_is_credited_only_as_stored(self):
+        flags = HANGUL_COMPRESSED | HANGUL_DISTRIBUTION_COPY
+        whole = hangul_enciphered(hangul_compressed(FILE), KEY)
+        content_and_end = hangul_deflated(SMALL)
+        filled = content_and_end + bytes(-len(content_and_end) % 16)
+        checksum, length = struct.pack("<I", zlib.crc32(SMALL)), struct.pack("<I", len(SMALL))
+        ends = (
+            filled + b"\x01" + checksum[1:] + bytes(12) + length + bytes(12),
+            filled + checksum + bytes(12) + length[::-1] + bytes(12),
+            filled + bytes(16) + checksum + bytes(12) + length + bytes(12),
+            content_and_end + b"\x01" * (len(filled) - len(content_and_end)) + checksum + bytes(12) + length + bytes(12),
+        )
+        self.assertNotEqual(len(filled), len(content_and_end))
+        for end in ends:
+            with self.subTest(end=ends.index(end)):
+                self.assert_credited_in_a_hangul_document(
+                    flags, "ViewText", hangul_enciphered(end, KEY), refused=["damaged-compression"]
+                )
+        for damaged, reason in (
+            (whole[:-1], "damaged-cipher"),
+            (whole[:260], "damaged-cipher"),
+            (whole[:100], "damaged-cipher"),
+            (whole[:-32], "damaged-compression"),
+            (hangul_enciphered(FILE, KEY), "damaged-compression"),
+        ):
+            with self.subTest(length=len(damaged)):
+                self.assert_credited_in_a_hangul_document(flags, "ViewText", damaged, refused=[reason])
+
     def test_a_document_with_an_entry_nothing_links_to_credits_nothing(self):
         self.assert_refused_whole(
             ole2_document(Stream("Linked", LARGE), linked_to_nothing=[Stream("Lost", filler(9000, "lost"))])
@@ -181,6 +348,9 @@ class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
         for document in (
             ole2_document(Stream("One", bytes(LARGEST_PART + 1))),
             ole2_document(Stream("One", compressed(bytes(LARGEST_PART + 1)))),
+            ole2_document(
+                hangul_header(HANGUL_COMPRESSED), Stream("DocInfo", deflated_to_little(bytes(LARGEST_PART + 1)))
+            ),
         ):
             with self.subTest(length=len(document)):
                 self.assertEqual(Extraction(document).status, STOPPED_BY_A_LIMIT)

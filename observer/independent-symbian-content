@@ -1,0 +1,335 @@
+#!/usr/bin/python3 -I
+import itertools
+import re
+import struct
+import sys
+import zlib
+
+NOT_A_SYMBIAN_PACKAGE = 3
+STOPPED_BY_A_LIMIT = 4
+MOST_PARTS = 100000
+MOST_WRITTEN_FOR_THE_LARGEST_FILE = 2
+MARKS = struct.Struct("<4I")
+OLDER_PACKAGE, SYMBIAN_9_PACKAGE = 0x10000419, 0x10201A7A
+HEADER = struct.Struct("<8HI4H8I")
+FIRST_HEADER_BYTES, LATER_HEADER_BYTES, LATER_VERSION = 68, 100, 200
+NOT_PACKED = 0x0008
+FILE, FILE_FOR_EACH_LANGUAGE, OPTIONS, CONDITION, OTHER_CONDITION, OTHERWISE, END_OF_CONDITION = range(7)
+BYTES_AFTER_OPTIONS, BYTES_OF_A_CAPABILITY, BYTES_OF_A_REQUIRED_PACKAGE = 16, 8, 12
+LONGEST_NAME, GREATEST_LANGUAGE = 1024, 0x0FFF
+CONTROLS = re.compile(rb"[\x00-\x08\x0b\x0e-\x1f\x7f]")
+CONTROLS_OR_PRIVATE = re.compile("[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f\ue000-\uf8ff]")
+MOST_BYTES_BEFORE_CERTIFICATES, SHORTEST_REST = 3, 5
+CONTENTS, CONTROLLER_CHECKSUM, DATA_CHECKSUM, PACKED, DATA, ARRAY, DATA_UNIT, FILE_DATA = 12, 34, 35, 3, 30, 2, 31, 32
+FIELDS_IN = {
+    None: {CONTENTS},
+    CONTENTS: {CONTROLLER_CHECKSUM, DATA_CHECKSUM, PACKED, DATA},
+    DATA: {ARRAY},
+    DATA_UNIT: {ARRAY},
+    FILE_DATA: {PACKED},
+}
+ELEMENTS_IN = {DATA: DATA_UNIT, DATA_UNIT: FILE_DATA}
+CHECKSUM_BYTES, LONG_LENGTH = 2, 1 << 31
+HOW_AND_LENGTH = struct.Struct("<IQ")
+AS_IT_IS, DEFLATED = 0, 1
+READ_AT_ONCE = 4096
+
+
+class NotAsDefined(Exception):
+    pass
+
+
+class TooLarge(Exception):
+    pass
+
+
+class Package:
+    def __init__(self, file, largest):
+        self.file = file
+        self.largest = largest
+        self.read = []
+        self.not_sure_of = []
+
+    def words(self, at, count):
+        end = at + 4 * count
+        if end > len(self.file):
+            raise NotAsDefined
+        return struct.unpack_from(f"<{count}I", self.file, at), end
+
+    def was_read(self, start, end):
+        self.read.append((start, end))
+
+    def unpacked(self, start, end):
+        unpacking = zlib.decompressobj()
+        written, at, step = bytearray(), start, READ_AT_ONCE
+        while at < end and not unpacking.eof:
+            tried = unpacking.copy()
+            try:
+                piece = self.file[at : min(at + step, end)]
+                written += tried.decompress(piece, self.largest + 1 - len(written))
+            except zlib.error:
+                if step == 1:
+                    break
+                step = 1
+                continue
+            unpacking = tried
+            at += len(piece)
+            if len(written) > self.largest:
+                raise TooLarge
+        return bytes(written), unpacking.eof, end - len(unpacking.unused_data) if unpacking.eof else at
+
+    def packed(self, start, end, declared):
+        content, is_whole, stream_end = self.unpacked(start, end)
+        self.was_read(start, stream_end)
+        if not is_whole:
+            self.not_sure_of.append("damaged-data")
+        elif declared is not None and len(content) != declared:
+            self.not_sure_of.append("another-length")
+        yield content
+
+    def whether_packed_or_not(self, start, end):
+        content, is_whole, stream_end = self.unpacked(start, end)
+        self.was_read(start, stream_end if is_whole else end)
+        yield content if is_whole and content else self.file[start:end]
+
+    def rests(self):
+        at = 0
+        for start, end in [*sorted(self.read), (len(self.file), len(self.file))]:
+            if start - at >= SHORTEST_REST and len(set(self.file[at:start])) > 1:
+                yield at, start
+            at = max(at, end)
+
+    def bytes_nothing_tells_of(self):
+        for start, end in self.rests():
+            self.not_sure_of.append("other-bytes")
+            yield self.file[start:end]
+
+
+class OlderPackage(Package):
+    def parts(self):
+        header = self.file[MARKS.size : MARKS.size + HEADER.size].ljust(HEADER.size, b"\x00")
+        fields = HEADER.unpack(header)
+        _, self.languages, records, required, _, _, _, capabilities, version, flags, *_ = fields
+        _, languages_at, records_at, required_at, certificates_at, names_at, signature_at, capabilities_at = fields[-8:]
+        self.is_later = version >= LATER_VERSION
+        self.is_packed = self.is_later and not flags & NOT_PACKED
+        self.header_end = LATER_HEADER_BYTES if self.is_later else FIRST_HEADER_BYTES
+        self.was_read(0, self.header_end)
+        self.languages_told_at(languages_at)
+        self.names_told_at(names_at)
+        for number in range(required):
+            at = required_at + number * (BYTES_OF_A_REQUIRED_PACKAGE + 8 * self.languages)
+            if at + BYTES_OF_A_REQUIRED_PACKAGE + 8 * self.languages > len(self.file):
+                break
+            self.was_read(at, at + BYTES_OF_A_REQUIRED_PACKAGE)
+            self.names_told_at(at + BYTES_OF_A_REQUIRED_PACKAGE)
+        if self.is_later and capabilities:
+            yield from self.table(capabilities_at, capabilities * BYTES_OF_A_CAPABILITY)
+        try:
+            for _ in range(records if self.languages else 0):
+                start = records_at
+                records_at = yield from self.record(start)
+        except NotAsDefined:
+            self.not_sure_of.append("damaged-records")
+        certificates = (certificates_at, signature_at) if self.is_later else (certificates_at,)
+        for start, end in self.rests():
+            at = next((at for at in certificates if 0 <= at - start <= MOST_BYTES_BEFORE_CERTIFICATES), None)
+            if at is None:
+                self.not_sure_of.append("other-bytes")
+                yield self.file[start:end]
+            else:
+                yield from self.whether_packed_or_not(at, end)
+
+    def languages_told_at(self, at):
+        table = self.file[at : at + 2 * self.languages]
+        if len(table) == 2 * self.languages and all(language <= GREATEST_LANGUAGE for (language,) in struct.iter_unpack("<H", table)):
+            self.was_read(at, at + len(table))
+
+    def names_told_at(self, at):
+        if at < self.header_end:
+            return
+        try:
+            told, end = self.words(at, 2 * self.languages)
+        except NotAsDefined:
+            return
+        names = zip(told[: self.languages], told[self.languages :])
+        if all([self.is_a_name(length, place) for length, place in names]):
+            self.was_read(at, end)
+
+    def is_a_name(self, length, place):
+        name = self.file[place : place + length]
+        if length > LONGEST_NAME or place + length > len(self.file) or not (is_text(name) or is_wide_text(name)):
+            return False
+        self.was_read(place, place + length)
+        return True
+
+    def table(self, start, length):
+        if start + length > len(self.file):
+            self.not_sure_of.append("damaged-records")
+        else:
+            yield from self.whether_packed_or_not(start, start + length)
+
+    def record(self, start):
+        (kind,), at = self.words(start, 1)
+        if kind in (FILE, FILE_FOR_EACH_LANGUAGE):
+            return (yield from self.files(start, at, 1 if kind == FILE else self.languages))
+        if kind == OPTIONS:
+            (count,), at = self.words(at, 1)
+            each = 8 * self.languages
+            if count * each > len(self.file):
+                raise NotAsDefined
+            self.was_read(start, at)
+            for number in range(count):
+                self.names_told_at(at + number * each)
+            chosen_at = at + count * each
+            self.was_read(chosen_at, chosen_at + BYTES_AFTER_OPTIONS)
+            return chosen_at + BYTES_AFTER_OPTIONS
+        if kind in (CONDITION, OTHER_CONDITION):
+            (length,), at = self.words(at, 1)
+            if at + length > len(self.file):
+                raise NotAsDefined
+            self.was_read(start, at)
+            yield from self.table(at, length)
+            return at + length
+        if kind in (OTHERWISE, END_OF_CONDITION):
+            self.was_read(start, at)
+            return at
+        raise NotAsDefined
+
+    def files(self, start, at, count):
+        told, at = self.words(at, 6)
+        lengths, at = self.words(at, count)
+        places, at = self.words(at, count)
+        declared = [None] * count
+        self.is_a_name(*told[2:4])
+        self.is_a_name(*told[4:6])
+        if self.is_later:
+            declared, at = self.words(at, count)
+            named_type, at = self.words(at, 2)
+            self.is_a_name(*named_type)
+        self.was_read(start, at)
+        for length, place, content_length in zip(lengths, places, declared):
+            end = min(place + length, len(self.file))
+            if place + length > end:
+                self.not_sure_of.append("cut-short")
+            if place >= end:
+                continue
+            if self.is_packed:
+                yield from self.packed(place, end, content_length)
+            else:
+                self.was_read(place, end)
+                yield self.file[place:end]
+        return at
+
+
+class Symbian9Package(Package):
+    def parts(self):
+        self.was_read(0, MARKS.size)
+        yield from self.fields(MARKS.size, len(self.file), None, None)
+        yield from self.bytes_nothing_tells_of()
+
+    def fields(self, at, end, holder, element):
+        while at < end:
+            start = at
+            try:
+                kind, value_at, length, at = self.field(at, end, element)
+                if element is None and kind not in FIELDS_IN[holder]:
+                    raise NotAsDefined
+            except NotAsDefined:
+                self.not_sure_of.append("damaged-structure")
+                return
+            value_end = min(value_at + length, end)
+            if value_at + length > end:
+                self.not_sure_of.append("cut-short")
+            self.was_read(start, value_at)
+            yield from self.value(kind, holder, value_at, value_end)
+
+    def field(self, at, end, element):
+        def word():
+            nonlocal at
+            if at + 4 > end:
+                raise NotAsDefined
+            (number,), at = self.words(at, 1)
+            return number
+
+        kind = word() if element is None else element
+        length = word()
+        if length & LONG_LENGTH:
+            length = length - LONG_LENGTH + (word() << 31)
+        return kind, at, length, at + length + -(at + length) % 4
+
+    def value(self, kind, holder, start, end):
+        if kind in FIELDS_IN:
+            yield from self.fields(start, end, kind, None)
+        elif kind == PACKED:
+            yield from self.packed_value(start, end)
+        elif kind == ARRAY and end - start >= 4 and self.words(start, 1)[0][0] == ELEMENTS_IN[holder]:
+            self.was_read(start, start + 4)
+            yield from self.fields(start + 4, end, holder, ELEMENTS_IN[holder])
+        elif kind in (CONTROLLER_CHECKSUM, DATA_CHECKSUM) and end - start == CHECKSUM_BYTES:
+            self.was_read(start, end)
+        else:
+            self.not_sure_of.append("damaged-structure")
+
+    def packed_value(self, start, end):
+        data_at = start + HOW_AND_LENGTH.size
+        if data_at > end:
+            self.not_sure_of.append("damaged-structure")
+            return
+        how, declared = HOW_AND_LENGTH.unpack_from(self.file, start)
+        self.was_read(start, data_at)
+        if how == DEFLATED:
+            yield from self.packed(data_at, end, declared)
+            return
+        self.was_read(data_at, end)
+        if how != AS_IT_IS:
+            self.not_sure_of.append("unknown-packing")
+        elif declared != end - data_at:
+            self.not_sure_of.append("another-length")
+        yield self.file[data_at:end]
+
+
+def is_text(name):
+    return CONTROLS.search(name) is None
+
+
+def is_wide_text(name):
+    try:
+        return CONTROLS_OR_PRIVATE.search(name.decode("utf-16-le")) is None
+    except UnicodeDecodeError:
+        return False
+
+
+def main():
+    source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as file:
+        content = file.read(largest + 1)
+    marks = MARKS.unpack(content[: MARKS.size].ljust(MARKS.size, b"\x00"))
+    if marks[0] == SYMBIAN_9_PACKAGE:
+        package = Symbian9Package
+    elif marks[2] == OLDER_PACKAGE:
+        package = OlderPackage
+    else:
+        return NOT_A_SYMBIAN_PACKAGE
+    if len(content) > largest:
+        return STOPPED_BY_A_LIMIT
+    package = package(content, largest)
+    left = MOST_WRITTEN_FOR_THE_LARGEST_FILE * largest
+    numbers = itertools.count(1)
+    for part in filter(None, package.parts()):
+        number = next(numbers)
+        left -= len(part)
+        if number > MOST_PARTS or len(part) > largest or left < 0:
+            raise TooLarge
+        with open(f"{directory}/{number}", "xb") as file:
+            file.write(part)
+    with open(directory + ".failed", "w", encoding="ascii") as not_sure:
+        for why in dict.fromkeys(package.not_sure_of):
+            not_sure.write(f"0\t{why}\n")
+    return 0
+
+
+try:
+    sys.exit(main())
+except (MemoryError, TooLarge):
+    sys.exit(STOPPED_BY_A_LIMIT)

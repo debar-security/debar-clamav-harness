@@ -1,0 +1,201 @@
+#!/usr/bin/python3 -I
+import bz2
+import lzma
+import os
+import struct
+import sys
+import zlib
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from old_archive_parts import NotSureOfThePart, extract, unpacked_whole
+
+ARCHIVE, FILE, BLOCK, END = b"EGGA", b"\xe3\x90\x85\x0a", b"\x13\x0c\xb5\x02", b"\x22\x82\xe2\x08"
+NAME, COMMENT, WINDOWS, UNIX = b"\xac\x91\x85\x0a", b"\x72\x36\xc6\x04", b"\x0b\x95\x86\x2c", b"\xe5\x22\xe9\x1e"
+ENCRYPTION, SOLID, SPLIT, PADDING = b"\x0f\x47\xd1\x08", b"\x60\xa0\xe5\x24", b"\x62\xa2\xf5\x24", b"\x07\x33\x46\x07"
+FIELDS = (NAME, COMMENT, WINDOWS, UNIX, ENCRYPTION, SOLID, SPLIT, PADDING)
+WIDE_SIZE, ENCRYPTED_TEXT, HAS_A_CODE_PAGE, HAS_A_PARENT = 0x01, 0x04, 0x08, 0x10
+STORED, DEFLATE, BZIP2, LZMA = 0, 1, 2, 4
+LZMA_HEAD = b"\x04\x41\x05\x00"
+SMALLEST_LZMA_WINDOW = 4096
+
+
+class DamagedStructure(Exception):
+    pass
+
+
+class File:
+    def __init__(self, size, fields):
+        self.size = size
+        self.is_encrypted = any(mark == ENCRYPTION for mark, _ in fields)
+        self.blocks = []
+
+
+class Archive:
+    def __init__(self):
+        self.files, self.comments, self.may_be_solid, self.shared_blocks = [], [], True, []
+        self.is_damaged = False
+
+
+def unpack(form, content, at):
+    try:
+        return struct.unpack_from(form, content, at)
+    except struct.error as error:
+        raise DamagedStructure from error
+
+
+def read_fields(content, at):
+    fields = []
+    while (mark := content[at : at + 4]) != END:
+        if mark not in FIELDS:
+            raise DamagedStructure
+        flags = unpack("<B", content, at + 4)[0]
+        size, at = (unpack("<I", content, at + 5)[0], at + 9) if flags & WIDE_SIZE else (unpack("<H", content, at + 5)[0], at + 7)
+        before_the_text = 2 * bool(flags & HAS_A_CODE_PAGE) + 4 * bool(flags & HAS_A_PARENT)
+        ends = [at + size, at + size + before_the_text]
+        end = next((end for end in ends if content[end : end + 4] in (END, *FIELDS)), None)
+        if end is None:
+            raise DamagedStructure
+        fields.append((mark, content[at:end] if not flags & ENCRYPTED_TEXT else b""))
+        at = end
+    return fields, at + 4
+
+
+def read_block(content, at):
+    method, _, size, packed_size, crc = unpack("<BBIII", content, at + 4)
+    start = at + 22
+    if content[at + 18 : start] != END or packed_size > len(content) - start:
+        raise DamagedStructure
+    return (method, size, crc, content[start : start + packed_size]), start + packed_size
+
+
+def lzma_decoder(packed, size):
+    settings, window = struct.unpack("<BI", packed[4:9])
+    if packed[:4] != LZMA_HEAD or settings >= 9 * 5 * 5:
+        raise NotSureOfThePart("damaged-data")
+    window = max(SMALLEST_LZMA_WINDOW, min(window, size))
+    coder = {"id": lzma.FILTER_LZMA1, "dict_size": window, "lc": settings % 9, "lp": settings // 9 % 5, "pb": settings // 45}
+    try:
+        return lzma.LZMADecompressor(lzma.FORMAT_RAW, filters=[coder])
+    except lzma.LZMAError as error:
+        raise NotSureOfThePart("damaged-data") from error
+
+
+def content_of_block(block, parts):
+    method, size, crc, packed = block
+    parts.spend(size)
+    if method == STORED:
+        content = packed
+    elif method == DEFLATE:
+        content = unpacked_whole(zlib.decompressobj(-zlib.MAX_WBITS), packed, size)
+    elif method == BZIP2:
+        content = unpacked_whole(bz2.BZ2Decompressor(), packed, size)
+    elif method == LZMA and len(packed) > 9:
+        content = unpacked_whole(lzma_decoder(packed, size), packed[9:], size)
+    else:
+        raise NotSureOfThePart("no-reader-for-its-method")
+    if len(content) != size or zlib.crc32(content) != crc:
+        raise NotSureOfThePart("fails-its-check")
+    return content
+
+
+def keep_whole_files(archive, parts):
+    for file in archive.files:
+        try:
+            if file.is_encrypted:
+                raise NotSureOfThePart("encrypted")
+            content = b"".join(content_of_block(block, parts) for block in file.blocks)
+            if len(content) != file.size:
+                raise NotSureOfThePart("fails-its-check")
+            parts.keep("file", content)
+        except NotSureOfThePart as reason:
+            parts.refuse("file", reason)
+
+
+def keep_files_of_one_run(archive, parts):
+    try:
+        if archive.is_damaged or any(file.is_encrypted for file in archive.files):
+            raise NotSureOfThePart("damaged-structure")
+        run = b"".join(content_of_block(block, parts) for block in archive.shared_blocks)
+        if len(run) != sum(file.size for file in archive.files):
+            raise NotSureOfThePart("fails-its-check")
+    except NotSureOfThePart as reason:
+        parts.refuse("run-of-files", reason)
+        return
+    at = 0
+    for file in archive.files:
+        parts.keep("file", run[at : at + file.size])
+        at += file.size
+
+
+def keep(archive, parts):
+    for comment in archive.comments:
+        if archive.is_damaged:
+            parts.refuse("comment", "damaged-structure")
+        else:
+            parts.keep("comment", comment)
+    (keep_files_of_one_run if archive.may_be_solid else keep_whole_files)(archive, parts)
+
+
+def comments_among(fields):
+    return [text for mark, text in fields if mark == COMMENT]
+
+
+def read_record(content, at, archive):
+    mark = content[at : at + 4]
+    if mark == FILE:
+        size = unpack("<Q", content, at + 8)[0]
+        fields, at = read_fields(content, at + 16)
+        archive.files.append(File(size, fields))
+        archive.comments += comments_among(fields)
+    elif mark == BLOCK:
+        if not archive.files:
+            raise DamagedStructure
+        block, at = read_block(content, at)
+        (archive.shared_blocks if archive.may_be_solid else archive.files[-1].blocks).append(block)
+    elif mark == COMMENT:
+        flags, size = unpack("<BH", content, at + 4)
+        if flags or at + 7 + size > len(content):
+            raise DamagedStructure
+        archive.comments.append(content[at + 7 : at + 7 + size])
+        at += 7 + size
+    else:
+        raise DamagedStructure
+    return at
+
+
+def next_of(marks, content, at):
+    places = [place for mark in marks if (place := content.find(mark, at)) >= 0]
+    return min(places, default=len(content))
+
+
+def read_archive(content, at, parts):
+    archive = Archive()
+    try:
+        fields, at = read_fields(content, at + 14)
+        archive.may_be_solid = any(mark == SOLID for mark, _ in fields)
+        archive.comments += comments_among(fields)
+    except DamagedStructure:
+        archive.is_damaged = True
+        at = next_of([FILE, ARCHIVE], content, at + 4)
+    while at < len(content) and content[at : at + 4] not in (END, ARCHIVE):
+        try:
+            at = read_record(content, at, archive)
+        except DamagedStructure:
+            archive.is_damaged = True
+            at = next_of([FILE, ARCHIVE], content, at + 1)
+    if content[at : at + 4] != END:
+        archive.is_damaged = True
+    if archive.is_damaged:
+        parts.refuse("archive", "damaged-structure")
+    keep(archive, parts)
+    return at
+
+
+def read_parts(content, parts):
+    at = 0
+    while (at := content.find(ARCHIVE, at)) >= 0:
+        at = read_archive(content, at, parts)
+
+
+sys.exit(extract(lambda content: content.startswith(ARCHIVE), read_parts))

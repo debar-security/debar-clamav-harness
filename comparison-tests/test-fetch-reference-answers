@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+import functools
+import http.server
+import os
+import pathlib
+import platform
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import threading
+import unittest
+
+FETCH = pathlib.Path(__file__).resolve().parent.parent / "fetch-reference-answers"
+ARCHIVE = f"reference-answers-{platform.machine().replace('arm64', 'aarch64')}.tar.gz"
+
+GH = """#!/bin/sh
+printf '%s\\n' "$@" > "$ASKED_OF_GH"
+exit "$ATTESTED"
+"""
+
+
+class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.startswith("/forbidden/"):
+            self.send_error(403)
+        else:
+            super().do_GET()
+
+    def log_message(self, *_):
+        pass
+
+
+class FetchReferenceAnswers(unittest.TestCase):
+    def setUp(self):
+        self.scratch = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.scratch)
+        self.published = self.scratch / "published"
+        self.published.mkdir()
+        self.kept = self.scratch / "kept"
+        self.asked_of_gh = self.scratch / "asked-of-gh"
+        (self.scratch / "gh").write_text(GH)
+        (self.scratch / "gh").chmod(0o755)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(QuietHandler, directory=self.published))
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.address = f"http://127.0.0.1:{server.server_port}"
+
+    def publish(self, **files):
+        with tarfile.open(self.published / ARCHIVE, "w:gz") as archive:
+            for name, text in files.items():
+                path = self.scratch / name
+                path.write_text(text)
+                archive.add(path, f"./{name}.jsonl")
+
+    def fetch(self, *arguments, attested=0, address=None):
+        return subprocess.run([str(FETCH), str(self.kept), *arguments], capture_output=True, text=True, check=False, timeout=60,
+                              env={"PATH": f"{self.scratch}:{os.environ['PATH']}", "NO_PROXY": "127.0.0.1",
+                                   "REFERENCE_ANSWERS_URL": address or self.address,
+                                   "ASKED_OF_GH": str(self.asked_of_gh), "ATTESTED": str(attested)})
+
+    def names(self):
+        return sorted(path.name for path in self.kept.iterdir())
+
+    def test_the_answers_published_for_this_architecture_are_fetched(self):
+        self.publish(one="1", two="2")
+
+        fetched = self.fetch()
+
+        self.assertEqual(fetched.returncode, 0, fetched.stderr)
+        self.assertEqual(self.names(), ["one.jsonl", "two.jsonl"])
+        self.assertFalse(self.asked_of_gh.exists())
+
+    def test_without_published_answers_none_are_kept_and_it_says_so(self):
+        for address in (self.address, "http://127.0.0.1:1"):
+            with self.subTest(address):
+                fetched = self.fetch(address=address)
+
+                self.assertEqual(fetched.returncode, 0, fetched.stderr)
+                self.assertIn("the reference is asked everything", fetched.stdout)
+                self.assertEqual(self.names(), [])
+
+    def test_answers_to_believe_are_shown_to_be_made_by_the_workflow_on_main(self):
+        self.publish(one="1")
+
+        fetched = self.fetch("--made-by-main")
+
+        self.assertEqual(fetched.returncode, 0, fetched.stderr)
+        self.assertEqual(self.names(), ["one.jsonl"])
+        asked = self.asked_of_gh.read_text().splitlines()
+        self.assertEqual(asked[:2], ["attestation", "verify"])
+        for option, value in (("--signer-workflow", "debar-security/debar-clamav-harness/.github/workflows/reference-answers.yml"),
+                              ("--source-ref", "refs/heads/main"), ("--repo", "debar-security/debar-clamav-harness")):
+            self.assertEqual(asked[asked.index(option) + 1], value)
+        self.assertIn("--deny-self-hosted-runners", asked)
+
+    def test_answers_to_believe_that_cannot_be_fetched_fail_where_none_published_do_not(self):
+        self.assertEqual(self.fetch("--made-by-main").returncode, 0)
+        for address in ("http://127.0.0.1:1", f"{self.address}/forbidden"):
+            with self.subTest(address):
+                self.assertNotEqual(self.fetch("--made-by-main", address=address).returncode, 0)
+
+    def test_an_option_it_does_not_know_is_refused(self):
+        self.publish(planted="1")
+
+        self.assertEqual(self.fetch("--made-by-mian").returncode, 2)
+        self.assertFalse(self.kept.exists())
+
+    def test_a_file_of_holes_larger_than_any_set_of_answers_is_refused(self):
+        with open(self.scratch / "holes.jsonl", "wb") as holes:
+            holes.truncate(600 << 20)
+        subprocess.run(["tar", "--create", "--gzip", "--sparse", "--file", str(self.published / ARCHIVE),
+                        "--directory", str(self.scratch), "holes.jsonl"], check=True)
+
+        self.assertNotEqual(self.fetch().returncode, 0)
+        self.assertEqual(self.names(), [])
+
+    def test_an_archive_that_unpacks_to_more_than_any_set_of_answers_is_refused(self):
+        self.publish(one="1" * (600 << 20))
+
+        self.assertNotEqual(self.fetch().returncode, 0)
+        self.assertEqual(self.names(), [])
+
+    def test_answers_main_did_not_make_are_refused(self):
+        self.publish(planted="1")
+
+        fetched = self.fetch("--made-by-main", attested=1)
+
+        self.assertNotEqual(fetched.returncode, 0)
+        self.assertEqual(self.names(), [])
+
+    def test_a_damaged_archive_is_refused(self):
+        self.publish(one="1" * 5000)
+        archive = self.published / ARCHIVE
+        archive.write_bytes(archive.read_bytes()[:-20])
+
+        self.assertNotEqual(self.fetch().returncode, 0)
+        self.assertEqual(self.names(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

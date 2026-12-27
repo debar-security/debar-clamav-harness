@@ -1,0 +1,294 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import bz2
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from old_archives import (
+    ALZ_BZIP2,
+    ALZ_DEFLATE,
+    ALZ_SIZE_WIDTH_AT,
+    ARJ_FASTEST,
+    ARJ_HUFFMAN,
+    EGG_BZIP2,
+    EGG_COMMENT,
+    EGG_DEFLATE,
+    EGG_LZMA,
+    LHA_CODERS,
+    LHA_COMMENT,
+    LHARK_SYSTEM,
+    LONGEST_PM1_RUN,
+    alz_archive,
+    alz_file,
+    arj_archive,
+    arj_coded,
+    arj_file,
+    egg_archive,
+    egg_block,
+    egg_field,
+    egg_file,
+    egg_file_of,
+    lha_archive,
+    lha_file,
+    lhark_coded,
+    lzh_coded,
+    with_its_last_byte_left_out,
+)
+from ole2_documents import filler
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+COMMENT_TEXT = b"A comment that quotes a batch file: echo .BAT virus '@@' v\r\n"
+UNKNOWN_METHOD = 9
+UNKNOWN_EXTENSION = 0x7A
+UNKNOWN_EGG_RECORD = b"\1\2\3\4" + b"a record of no known kind"
+MORE_THAN_THE_USUAL_FILE_SIZE_LIMIT = 200 << 20
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def detected(length, seed):
+    return filler(length, seed) + GENERIC + filler(200, f"after {seed}")
+
+
+def program(length):
+    return b"MZ" + bytes(58) + filler(length, "a program")
+
+
+def with_a_byte_changed(content, at):
+    return content[:at] + bytes([content[at] ^ 0xFF]) + content[at + 1 :]
+
+
+write(
+    "old-archives-arj-methods.arj",
+    arj_archive(
+        arj_file(b"stored.bin", detected(900, "a stored file")),
+        arj_file(b"huffman.bin", detected(3000, "a file of method 1"), ARJ_HUFFMAN),
+        arj_file(b"fastest.bin", detected(3000, "a file of method 4"), ARJ_FASTEST),
+    ),
+)
+write(
+    "old-archives-arj-behind-a-program.exe",
+    program(2000) + arj_archive(arj_file(b"inside.bin", detected(900, "a file behind a program"), ARJ_HUFFMAN)),
+)
+write(
+    "old-archives-arj-comments.arj",
+    arj_archive(
+        arj_file(
+            b"file.bin",
+            filler(900, "a file with a comment"),
+            comment=COMMENT_TEXT,
+            extended=[detected(40, "an extended header of a file")],
+        ),
+        comment=b"The archive's comment: " + COMMENT_TEXT,
+        extended=[detected(50, "an extended header of an archive")],
+    ),
+)
+spare = detected(2000, "a file with spare bytes behind it")
+write(
+    "old-archives-arj-behind-spare-bytes.arj",
+    arj_archive(
+        arj_file(b"first.bin", spare, ARJ_HUFFMAN, packed=arj_coded(spare) + b"spare"),
+        arj_file(b"second.bin", detected(1500, "a file behind spare bytes"), ARJ_HUFFMAN),
+    ),
+)
+write(
+    "old-archives-arj-behind-an-unknown-method.arj",
+    arj_archive(
+        arj_file(b"first.bin", filler(500, "a file of no known method"), UNKNOWN_METHOD),
+        arj_file(b"second.bin", detected(1500, "a file behind one of no known method"), ARJ_FASTEST),
+    ),
+)
+write(
+    "old-archives-arj-behind-a-refused-file.arj",
+    arj_archive(
+        arj_file(b"first.bin", filler(500, "a file that says it is large"), size=MORE_THAN_THE_USUAL_FILE_SIZE_LIMIT),
+        arj_file(b"second.bin", detected(1500, "a file behind one a limit refuses"), ARJ_HUFFMAN),
+    ),
+)
+write(
+    "old-archives-arj-two-archives.arj",
+    arj_archive(arj_file(b"first.bin", detected(700, "a file of the first archive")))
+    + arj_archive(arj_file(b"second.bin", detected(1500, "a file of the second archive"), ARJ_HUFFMAN)),
+)
+listed = detected(900, "a file whose last repeat runs past its end") + b"=" * 40
+steps = [*listed[:-20], (100, 1)]
+write(
+    "old-archives-arj-longer-than-listed.arj",
+    arj_archive(arj_file(b"listed.bin", listed, ARJ_HUFFMAN, packed=lzh_coded(listed, 5, 26000, steps=steps))),
+)
+write(
+    "old-archives-arj-fails-its-check.arj",
+    arj_archive(
+        arj_file(b"first.bin", spare, ARJ_HUFFMAN, packed=arj_coded(spare) + b"spare"),
+        arj_file(b"second.bin", detected(1500, "a file that fails its check"), ARJ_HUFFMAN, crc=1),
+    ),
+)
+
+levels = {b"-lh0-": 0, b"-lh1-": 1, b"-lh4-": 2, b"-lh5-": 3, b"-lh6-": 0, b"-lh7-": 1, b"-lzs-": 2, b"-lz5-": 3}
+write(
+    "old-archives-lha-methods.lzh",
+    lha_archive(
+        *[
+            lha_file(
+                method.strip(b"-") + b".bin", detected(1500, f"a file of {method.decode()}"), method, level, with_check=level > 0
+            )
+            for method, level in levels.items()
+        ]
+    ),
+)
+lhark = detected(2000, "a file LHARK packed")
+write(
+    "old-archives-lha-other-methods.lzh",
+    lha_archive(
+        lha_file(b"first.bin", filler(300, "a stored file")),
+        lha_file(b"lhx.bin", detected(2000, "a file of -lhx-"), b"-lhx-", 2),
+        lha_file(b"pm1.bin", detected(400, "a file of -pm1-")[300:][:LONGEST_PM1_RUN], b"-pm1-"),
+        lha_file(b"pm2.bin", detected(700, "a file of -pm2-"), b"-pm2-"),
+        lha_file(b"lhark.bin", lhark, b"-lh7-", 1, packed=lhark_coded(lhark), system=LHARK_SYSTEM),
+    ),
+)
+write(
+    "old-archives-lha-methods-no-reader-reads.lzh",
+    lha_archive(
+        lha_file(b"first.bin", filler(300, "a stored file")),
+        lha_file(b"lh2.bin", filler(900, "a file of -lh2-"), b"-lh2-"),
+        lha_file(b"lh3.bin", filler(900, "a file of -lh3-"), b"-lh3-"),
+    ),
+)
+left_out, packed = with_its_last_byte_left_out(
+    LHA_CODERS[b"-lh5-"], (detected(1000 + more, "a file whose last byte is left out") + bytes(2) for more in range(50))
+)
+write(
+    "old-archives-lha-last-byte-left-out.lzh",
+    lha_archive(lha_file(b"file.bin", left_out, b"-lh5-", packed=packed)),
+)
+write(
+    "old-archives-lha-behind-a-damaged-header.lzh",
+    lha_archive(
+        lha_file(b"first.bin", filler(300, "a stored file")),
+        with_a_byte_changed(lha_file(b"second.bin", filler(300, "a file of a damaged header")), 1),
+        lha_file(b"third.bin", detected(1500, "a file behind a damaged header"), b"-lh5-"),
+        lha_file(b"fourth.bin", detected(1500, "another file behind a damaged header"), b"-lh1-", 1),
+    ),
+)
+write(
+    "old-archives-lha-two-archives.lzh",
+    lha_archive(lha_file(b"first.bin", detected(700, "a file of the first archive")))
+    + lha_archive(lha_file(b"second.bin", detected(1500, "a file of the second archive"), b"-lh5-", 2)),
+)
+write(
+    "old-archives-lha-comments.lzh",
+    lha_archive(
+        lha_file(b"area.bin", filler(300, "a file with bytes behind its header's fields"), area=b"U" + detected(0, "")[:100]),
+        lha_file(
+            b"comment.bin",
+            filler(300, "a file with a comment"),
+            level=2,
+            extensions=[(LHA_COMMENT, detected(30, "a comment")), (UNKNOWN_EXTENSION, detected(40, "an unknown extension"))],
+        ),
+        lha_file(b"folder", detected(100, "the data of a directory"), b"-lhd-"),
+    ),
+)
+write(
+    "old-archives-lha-fails-its-check.lzh",
+    lha_archive(
+        lha_file(b"first.bin", filler(300, "a stored file")),
+        lha_file(b"second.bin", detected(1500, "a file that fails its check"), b"-lhx-", crc=1),
+    ),
+)
+
+mixed = [detected(600, f"block {number}") for number in range(3)]
+write(
+    "old-archives-egg-methods.egg",
+    egg_archive(
+        egg_file_of(b"stored.bin", detected(900, "a stored file")),
+        egg_file_of(b"deflate.bin", detected(1500, "a deflated file"), EGG_DEFLATE),
+        egg_file_of(b"bzip2.bin", detected(1500, "a file of bzip2"), EGG_BZIP2),
+        egg_file(
+            b"mixed.bin",
+            sum(map(len, mixed)),
+            egg_block(mixed[0]),
+            egg_block(mixed[1], EGG_DEFLATE),
+            egg_block(mixed[2], EGG_BZIP2),
+        ),
+        egg_field(EGG_COMMENT, COMMENT_TEXT),
+    ),
+)
+solid = [detected(900 + number, f"file {number} of a solid archive") for number in range(3)]
+run = b"".join(solid)
+write(
+    "old-archives-egg-solid.egg",
+    egg_archive(
+        *[egg_file(b"file%d.bin" % number, len(content)) for number, content in enumerate(solid)],
+        egg_block(run[:1500], EGG_DEFLATE),
+        egg_block(run[1500:], EGG_LZMA),
+        solid=True,
+    ),
+)
+write(
+    "old-archives-egg-lzma.egg",
+    egg_archive(egg_file_of(b"lzma.bin", detected(2000, "a file of LZMA"), EGG_LZMA)),
+)
+write(
+    "old-archives-egg-behind-an-unknown-record.egg",
+    egg_archive(
+        egg_file_of(b"first.bin", detected(700, "a file before an unknown record"), EGG_DEFLATE),
+        UNKNOWN_EGG_RECORD,
+        egg_file_of(b"second.bin", detected(1500, "a file behind an unknown record"), EGG_DEFLATE),
+    ),
+)
+write(
+    "old-archives-egg-two-archives.egg",
+    egg_archive(egg_file_of(b"first.bin", detected(700, "a file of the first archive")))
+    + egg_archive(egg_file_of(b"second.bin", detected(1500, "a file of the second archive"), EGG_DEFLATE)),
+)
+write(
+    "old-archives-egg-comment-of-a-file.egg",
+    egg_archive(egg_file_of(b"file.bin", filler(300, "a file with a comment"), comment=COMMENT_TEXT)),
+)
+write(
+    "old-archives-egg-fails-its-check.egg",
+    egg_archive(egg_file_of(b"lzma.bin", detected(2000, "a file that fails its check"), EGG_LZMA, crc=1)),
+)
+
+whole_stream = detected(1500, "a file of a whole bzip2 stream")
+write(
+    "old-archives-alz-methods.alz",
+    alz_archive(
+        alz_file(b"stored.bin", detected(900, "a stored file"), size_bytes=2),
+        alz_file(b"deflate.bin", detected(1500, "a deflated file"), ALZ_DEFLATE),
+        alz_file(b"stream.bin", whole_stream, ALZ_BZIP2, packed=bz2.compress(whole_stream), size_bytes=8),
+    ),
+)
+write(
+    "old-archives-alz-bzip2-blocks.alz",
+    alz_archive(alz_file(b"file.bin", detected(2000, "a file of bzip2 as ALZ writers store it"), ALZ_BZIP2)),
+)
+write(
+    "old-archives-alz-behind-a-damaged-header.alz",
+    alz_archive(
+        alz_file(b"first.bin", detected(700, "a file before a damaged header"), ALZ_DEFLATE),
+        with_a_byte_changed(alz_file(b"second.bin", filler(300, "a file of a damaged header")), ALZ_SIZE_WIDTH_AT),
+        alz_file(b"third.bin", detected(1500, "a file behind a damaged header"), ALZ_DEFLATE),
+    ),
+)
+write(
+    "old-archives-alz-two-archives.alz",
+    alz_archive(alz_file(b"first.bin", detected(700, "a file of the first archive")))
+    + alz_archive(alz_file(b"second.bin", detected(1500, "a file of the second archive"), ALZ_DEFLATE)),
+)
+write(
+    "old-archives-alz-fails-its-check.alz",
+    alz_archive(alz_file(b"file.bin", detected(2000, "a file that fails its check"), ALZ_BZIP2, crc=1)),
+)
+PYTHON

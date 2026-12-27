@@ -1,0 +1,149 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from tnef_files import (
+    ATTACHMENT_PROPERTIES,
+    BINARY,
+    BODY,
+    BODY_PROPERTY,
+    DATA,
+    MESSAGE_CLASS,
+    RICH_TEXT_PROPERTY,
+    SUBJECT,
+    TEXT,
+    TITLE,
+    archive,
+    attached,
+    attribute,
+    letter,
+    listed,
+    message_properties,
+    message_text,
+    of_an_attachment,
+    of_the_message,
+    opening,
+    packed_rich_text,
+    property_of,
+    rendering,
+    tnef_file,
+)
+
+EICAR = rb"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+A_LETTER = b"IPM.Microsoft Mail.Note\x00"
+FAR_PAST_THE_END, NEGATIVE = 1 << 20, 0xFFFFFFF0
+NO_LEVEL, ANOTHER_LEVEL = 0, 3
+DATA_AS_A_TEXT = 0x0002800F
+
+
+def write(name, *attributes, after=b"", cut=None):
+    write_file(name, (tnef_file(opening(), *attributes) + after)[:cut])
+
+
+def write_file(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+def detected(about, before=900, after=300):
+    return message_text(before, about) + GENERIC + message_text(after, f"what follows {about}")
+
+
+def seen_only_once_opened(about):
+    return letter(f"{about}.bin", detected(about))
+
+
+clean = message_text(700, "a file with nothing in it")
+subject = of_the_message(SUBJECT, b"About the files\x00")
+plain_body = of_the_message(BODY, message_text(400, "a body with nothing in it"))
+
+write("tnef-eicar.dat", attached(b"eicar.com", EICAR))
+write("tnef-one-file.dat", attached(b"program.bin", detected("one file")))
+write("tnef-one-letter.dat", attached(b"letter.eml", seen_only_once_opened("a file in an attached letter")))
+write("tnef-zip-attached.dat", attached(b"files.zip", archive("member.bin", detected("a member"))))
+write("tnef-first-of-two-joined.dat", attached(b"one.eml", seen_only_once_opened("the first of two")), attached(b"two.txt", clean))
+write("tnef-second-of-two-joined.dat", attached(b"one.txt", clean), attached(b"two.bin", detected("the second of two")))
+write(
+    "tnef-across-two-joined.dat",
+    attached(b"one.bin", clean + GENERIC[:9]),
+    attached(b"two.bin", GENERIC[9:] + clean),
+)
+on_each_side = seen_only_once_opened("a file on each side of the subject")
+write("tnef-an-attribute-of-the-message-between.dat", attached(b"one.eml", on_each_side), subject, attached(b"two.eml", on_each_side))
+write(
+    "tnef-parted-where-they-would-join.dat",
+    attached(b"one.bin", clean + GENERIC[:9]),
+    subject,
+    attached(b"two.bin", GENERIC[9:] + clean),
+)
+write(
+    "tnef-data-in-two-attributes.dat",
+    attached(b"one.bin", clean + GENERIC[:9]),
+    of_an_attachment(DATA, GENERIC[9:] + clean),
+)
+write("tnef-untitled-at-the-end.dat", attached(None, seen_only_once_opened("an untitled file")))
+write("tnef-untitled-before-the-subject.dat", attached(None, seen_only_once_opened("an untitled file")), subject)
+write(
+    "tnef-title-after-its-data.dat",
+    of_an_attachment(DATA, seen_only_once_opened("a file titled late")),
+    of_an_attachment(TITLE, b"late.eml\x00"),
+    subject,
+)
+write("tnef-empty-title.dat", attached(b"", seen_only_once_opened("a file with an empty title")), subject)
+write("tnef-title-of-another-folder.dat", attached(b"../../a/folder\\name.eml", seen_only_once_opened("a file of a folder")))
+write("tnef-empty-file.dat", attached(b"empty.txt", b""), attached(b"next.eml", seen_only_once_opened("a file after an empty one")))
+write("tnef-title-and-no-data.dat", rendering(), of_an_attachment(TITLE, b"nothing.txt\x00"), subject)
+write("tnef-data-named-a-text.dat", rendering(), of_an_attachment(TITLE, b"a.eml\x00"), of_an_attachment(DATA_AS_A_TEXT, seen_only_once_opened("data named a text")))
+write(
+    "tnef-wrong-checksums.dat",
+    rendering(),
+    of_an_attachment(TITLE, b"a.eml\x00", checksum=1),
+    of_an_attachment(DATA, seen_only_once_opened("a file with a wrong checksum"), checksum=2),
+)
+given_up = attached(b"one.eml", seen_only_once_opened("a file given up"))
+write("tnef-longer-than-the-rest.dat", given_up, of_the_message(SUBJECT, b"cut\x00", length=FAR_PAST_THE_END))
+write("tnef-negative-length.dat", given_up, of_the_message(SUBJECT, b"cut\x00", length=NEGATIVE))
+write("tnef-another-level.dat", given_up, attribute(ANOTHER_LEVEL, SUBJECT, b"no such level\x00"))
+write("tnef-followed-by-other-bytes.dat", given_up, after=message_text(200, "other bytes"))
+ended = attached(b"one.eml", seen_only_once_opened("a file before the end"))
+write("tnef-no-level-ends-it.dat", ended, attribute(NO_LEVEL, SUBJECT, b"no level\x00"), attached(b"two.eml", seen_only_once_opened("a file after the end")))
+write("tnef-followed-by-zeros.dat", ended, after=bytes(60))
+write("tnef-followed-by-a-line-end.dat", ended, after=b"\r\n")
+cut = attached(b"one.eml", seen_only_once_opened("a file cut short"))
+write("tnef-cut-in-its-file.dat", cut, cut=-300)
+write("tnef-cut-in-its-last-checksum.dat", cut, cut=-1)
+write("tnef-cut-in-a-header.dat", cut, subject, cut=-(len(subject) - 6))
+write("tnef-cut-in-the-first-header.dat", cut=10)
+write_file("tnef-nothing-after-its-key.dat", tnef_file())
+write_file("tnef-half-a-mark.bin", b"\x78\x9f\x3e" + clean)
+write("tnef-in-tnef.dat", attached(b"winmail.dat", tnef_file(opening(), attached(b"inner.eml", seen_only_once_opened("a file of an inner message")))))
+write("tnef-file-at-the-level-of-the-message.dat", rendering(), of_an_attachment(TITLE, b"a.eml\x00"), of_the_message(DATA, seen_only_once_opened("data of the message")))
+write("tnef-subject-at-the-level-of-a-file.dat", given_up, of_an_attachment(SUBJECT, b"About the files\x00"), attached(b"two.txt", clean))
+write("tnef-body-with-nothing-detected.dat", plain_body, attached(b"one.eml", seen_only_once_opened("a file beside a body")))
+write(
+    "tnef-properties-with-nothing-detected.dat",
+    of_the_message(MESSAGE_CLASS, A_LETTER),
+    message_properties(
+        property_of(TEXT, BODY_PROPERTY, message_text(300, "a body property") + b"\x00"),
+        property_of(BINARY, RICH_TEXT_PROPERTY, packed_rich_text(b"{\\rtf1 " + message_text(300, "rich text") + b"}")),
+    ),
+    rendering(),
+    of_an_attachment(TITLE, b"one.eml\x00"),
+    of_an_attachment(DATA, seen_only_once_opened("a file beside properties")),
+    of_an_attachment(ATTACHMENT_PROPERTIES, listed([property_of(TEXT, 0x3707, b"a longer name.eml\x00")])),
+)
+inside = tnef_file(opening(), attached(b"one.bin", detected("a file of a message in a container")))
+write_file("tnef-in-mail.eml", letter("winmail.dat", inside, kind="application/ms-tnef"))
+write_file("tnef-in-mail-under-another-name.eml", letter("report.bin", inside))
+write_file("tnef-in-a-zip.zip", archive("winmail.dat", inside))
+write_file("tnef-damaged-in-mail.eml", letter("winmail.dat", inside[:-200], kind="application/ms-tnef"))
+PYTHON

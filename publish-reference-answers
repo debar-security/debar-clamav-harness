@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+archives="${1:?usage: publish-reference-answers DIRECTORY_OF_ARCHIVES}"
+tag=reference-answers
+
+if ! gh release view "$tag" > /dev/null 2>&1; then
+    gh release create "$tag" --latest=false --title "The reference scanner's kept answers" --notes "$(cat <<EOT
+What the pinned reference scanner answered on the inputs of Debar's comparisons, one archive an architecture, so that a comparison asks it only what is new. The \`Reference answers\` workflow replaces them from \`main\`, and nothing else does: \`gh attestation verify\` shows it. \`./compare-debar\` fetches them.
+EOT
+)"
+fi
+gh release upload "$tag" --clobber "$archives"/reference-answers-*.tar.gz
