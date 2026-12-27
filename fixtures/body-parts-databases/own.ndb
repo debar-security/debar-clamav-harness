@@ -1,0 +1,5 @@
+Body.PartOfTwoLengths:0:*:(61|3030)6161{3-6}6162
+Body.FirstPartOverARange:0:0,20:58595a5a{3-6}6364
+Body.LoneByteBeforeAPart:0:*:51525354{3-6}28[1-2]29203d20
+Body.LoneByteBehindAPart:0:*:45464748[1-2]33{3-6}4b4c
+Body.LoneByteAtAnOffset:0:6:5b[1-2]5d203a20

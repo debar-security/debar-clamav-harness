@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="us-ascii"?>
+<ioc xmlns:xsd="http://www.w3.org/2001/XMLSchema" id="own" last-modified="2026-12-25T00:00:00" xmlns="http://schemas.mandiant.com/2010/ioc">
+  <short_description>Hashes of an operator's own</short_description>
+  <definition>
+    <Indicator operator="OR" id="a">
+      <IndicatorItem id="8970b5d2" condition="is">
+        <Context document="FileItem" search="FileItem/Md5sum" type="mir" />
+        <Content type="md5">eebaa1a0a7153029bc9442d85a2098d9</Content>
+      </IndicatorItem>
+      <IndicatorItem id="20faf791" condition="is">
+        <Context document="FileItem" search="FileItem/Sha1sum" type="mir" />
+        <Content type="string">A090C14946D34CEF799155B9C16CE9D012463D99</Content>
+      </IndicatorItem>
+      <Indicator operator="AND" id="b">
+      <IndicatorItem id="e1e11912" condition="is">
+        <Context document="FileItem" search="FileItem/Sha256sum" type="mir" />
+        <Content type="sha256">
+          42b9132a39db464433dd3f2646aec242bc8dbec440967fe57d428fc7cdb39a45
+        </Content>
+      </IndicatorItem>
+      <IndicatorItem id="579693dd" condition="is">
+        <Context document="FileItem" search="FileItem/FileName" type="mir" />
+        <Content type="string">calc.exe</Content>
+      </IndicatorItem>
+      </Indicator>
+      <IndicatorItem id="74747dc7" condition="is">
+        <Context document="RegistryItem" search="RegistryItem/Path" type="mir" />
+        <Content type="MD5">a15c7699d759bf46572a2cb757f1a638</Content>
+      </IndicatorItem>
+      <IndicatorItem id="36dc0026" condition="is" negate="true">
+        <Context document="FileItem" search="FileItem/Md5sum" type="mir" />
+        <Content type="md5">79706bea3708c7b09080cca2c7a242cc</Content>
+      </IndicatorItem>
+      <IndicatorItem id="7269a3da" condition="is">
+        <Context document="FileItem" search="FileItem/FileName" type="mir" />
+        <Content type="string">77f1e0b5c44f14563cd7f93e1b3cffa1</Content>
+      </IndicatorItem>
+      <IndicatorItem id="1f4aacb2" condition="is">
+        <Context document="FileItem" search="FileItem/Md5sum" type="mir" />
+        <Content type="md5"><!-- known -->245d775105d45a1380476ef73c9dc991</Content>
+      </IndicatorItem>
+      <IndicatorItem id="0cc8bf41" condition="is">
+        <Context document="FileItem" search="FileItem/Md5sum" type="mir" />
+        <Content type="md5">08163833ad3ec4723fd45a4ebf81cca</Content>
+      </IndicatorItem>
+    </Indicator>
+  </definition>
+</ioc>

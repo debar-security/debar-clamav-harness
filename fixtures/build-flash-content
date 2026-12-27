@@ -1,0 +1,65 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from active_mime_files import active_mime_file, mail_message, packed_macros
+from flash_files import background, binary_data, flash_file, sprite, tag
+from ole2_documents import document_with_a_signature_across_two_sectors, filler
+from zip_archives import Member, archive
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+NAME_OF_THE_MAIN_CLASS = 76
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as written:
+        written.write(content)
+
+
+def detected(about):
+    return filler(700, about) + GENERIC + filler(300, f"after {about}")
+
+
+def zipped(content, name="member.bin"):
+    return archive(Member(name, content, flags=0))
+
+
+def carrying(carried, **told):
+    return flash_file(background(), binary_data(carried), tag(NAME_OF_THE_MAIN_CLASS, b"\1\0\0\0Main\0"), **told)
+
+
+def movie(about, form):
+    return flash_file(tag(NAME_OF_THE_MAIN_CLASS, detected(about)), form=form)
+
+
+carried = movie("a carried movie", "CWS")
+
+for form in ("FWS", "CWS", "ZWS"):
+    named = form.lower()
+    write(f"flash-content-{named}.swf", carrying(carried, form=form))
+    write(f"flash-content-{named}-in-a-sprite.swf", flash_file(background(), sprite(background(), binary_data(carried)), form=form))
+    write(f"flash-content-{named}-in-{named}.swf", carrying(carrying(carried, form=form), form=form))
+write("flash-content-in-a-sprite-of-a-sprite.swf", flash_file(sprite(sprite(binary_data(carried)), background())))
+write("flash-content-packed-by-lzma.swf", carrying(movie("a carried movie packed by LZMA", "ZWS")))
+write("flash-content-an-active-mime-file.swf", carrying(active_mime_file(packed_macros(detected("what a carried file packs")))))
+write("flash-content-a-document.swf", carrying(document_with_a_signature_across_two_sectors(GENERIC, "a stream of a carried document")))
+write("flash-content-two-files.swf", flash_file(binary_data(carried), binary_data(document_with_a_signature_across_two_sectors(GENERIC, "a second carried file"), number=2)))
+write("flash-content-in-a-zip.zip", zipped(carrying(carried), "movie.swf"))
+write("flash-content-in-a-mail-message.eml", mail_message(carrying(carried, form="CWS"), name=b"movie.swf", kind=b"application/x-shockwave-flash"))
+write("flash-content-cut.swf", carrying(carried)[:900])
+write("flash-content-nothing-detected.swf", carrying(filler(900, "a file with nothing in it")))
+write("flash-content-none-in-an-empty-tag.swf", carrying(b""))
+write("flash-content-none-in-a-tag-too-long.swf", flash_file(tag(NAME_OF_THE_MAIN_CLASS, binary_data(carried), length=1 << 30)))
+write("flash-content-none-in-another-tag.swf", flash_file(background(), tag(NAME_OF_THE_MAIN_CLASS, carried)))
+write("flash-content-none-in-the-movie-alone.swf", carried)
+write("flash-content-none-in-the-movie-packed-by-lzma-alone.swf", movie("a carried movie packed by LZMA", "ZWS"))
+write("flash-content-none-in-the-document-alone.doc", document_with_a_signature_across_two_sectors(GENERIC, "a stream of a carried document"))
+PYTHON

@@ -1,0 +1,11 @@
+R:rangetoitslastbyte\.monitored\.or[a-g]
+R:rangepastitsbyte\.monitored\.or[a-h]
+R:rangewithinanam[a-e]\.monitored\.org
+R:namedclass\.monitored\.[[:alpha:]]rg
+R:^elsewhere\.test:www\.startoftheaddress\.monitored\.org
+R:wordend\.monitored\.org\>
+R:acount\.monitored\.o{1}rg
+R:aplus\.monitored\.o+rg
+R:(?i)caseless\.monitored\.org
+R:\<wordstartpastthetext\.monitored.+org
+H:allowed.org
