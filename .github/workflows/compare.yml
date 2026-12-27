@@ -123,7 +123,9 @@ on:
           hashes the .ioc documents of fixtures/indicator-databases state, to scan with those),
           mail-links (messages with links for each
           kind of line in the lists of monitored and allowed addresses, and others no line
-            reports, to scan with the databases fixtures/mail-links-databases), disk-images (ISO 9660 and
+            reports, to scan with the databases fixtures/mail-links-databases), trusted-forms (texts, pages, mail and
+            Word 6 documents of which a database trusts one form and not the other, to scan with the databases
+            fixtures/trusted-forms-databases or fixtures/trusted-forms-hashed-databases), disk-images (ISO 9660 and
             UDF disk images with files the reference leaves out, and those it reads whole), pdf-streams (PDFs with an
           attached file the reference does not read whole, and look-alikes it does),
           pdf-objects-past-the-count (PDFs with the same content before and past the 65,536 objects
