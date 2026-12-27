@@ -1,0 +1,45 @@
+#!/usr/bin/python3 -I
+import sys
+import zlib
+
+NOT_PACKED_DATA = 3
+STOPPED_BY_A_LIMIT = 4
+MOST_PACKED = 32 << 20
+MOST_CONTENT = 512 << 20
+RAW_DEFLATE = -15
+
+
+class TooLarge(Exception):
+    pass
+
+
+def content_of(packed, largest):
+    inflating = zlib.decompressobj(RAW_DEFLATE)
+    try:
+        content = inflating.decompress(packed, largest + 1)
+    except zlib.error:
+        return packed
+    if len(content) > largest:
+        raise TooLarge
+    if not content or not inflating.eof or inflating.unused_data:
+        return packed
+    return content
+
+
+def main():
+    source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as file:
+        packed = file.read(MOST_PACKED + 1)
+    if not packed or len(packed) > MOST_PACKED:
+        return NOT_PACKED_DATA
+    content = content_of(packed, min(largest, MOST_CONTENT))
+    with open(f"{directory}/1", "xb") as file:
+        file.write(content)
+    open(directory + ".failed", "x", encoding="ascii").close()
+    return 0
+
+
+try:
+    sys.exit(main())
+except (MemoryError, TooLarge):
+    sys.exit(STOPPED_BY_A_LIMIT)
