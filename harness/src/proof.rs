@@ -59,7 +59,7 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 31] = [
         Self::Zip,
         Self::Zip64Entries,
         Self::PdfAttachments,
@@ -82,6 +82,8 @@ impl Extractor {
         Self::TnefContent,
         Self::ZipMembersListedBehindBytes,
         Self::ZipMemberRecord,
+        Self::ZipDataProgramsExtract,
+        Self::ZipPackedData,
         Self::EggParts,
         Self::AlzParts,
         Self::CompressedStreams,
@@ -116,6 +118,8 @@ impl Extractor {
             Self::TnefContent => "tnef-content",
             Self::ZipMembersListedBehindBytes => "zip-members-listed-behind-bytes",
             Self::ZipMemberRecord => "zip-member-record",
+            Self::ZipDataProgramsExtract => "zip-data-programs-extract",
+            Self::ZipPackedData => "zip-packed-data",
             Self::EggParts => "egg-parts",
             Self::AlzParts => "alz-parts",
             Self::CompressedStreams => "compressed-streams",
@@ -153,15 +157,22 @@ impl Extractor {
             | Self::SymbianContent
             | Self::InstallShieldContent
             | Self::ZipMembersListedBehindBytes
-            | Self::PdfStreams => true,
-            Self::Zip | Self::Rar | Self::ZipMemberRecord => false,
+            | Self::PdfStreams
+            | Self::ZipDataProgramsExtract => true,
+            Self::Zip | Self::Rar | Self::ZipMemberRecord | Self::ZipPackedData => false,
         }
+    }
+
+    fn says_something_of(self, link_to_the_container: Option<&ExtractedLink>) -> bool {
+        self != Self::ZipPackedData || self.counts_directly_below(link_to_the_container)
     }
 
     fn counts_directly_below(self, link_to_the_container: Option<&ExtractedLink>) -> bool {
         match self {
             Self::ZipMemberRecord => link_to_the_container
                 .is_some_and(|link| link.extractors.contains(&Self::ZipMembersListedBehindBytes)),
+            Self::ZipPackedData => link_to_the_container
+                .is_some_and(|link| link.extractors.contains(&Self::ZipDataProgramsExtract)),
             Self::Zip
             | Self::Zip64Entries
             | Self::PdfAttachments
@@ -189,7 +200,8 @@ impl Extractor {
             | Self::SymbianContent
             | Self::InstallShieldContent
             | Self::ZipMembersListedBehindBytes
-            | Self::PdfStreams => true,
+            | Self::PdfStreams
+            | Self::ZipDataProgramsExtract => true,
         }
     }
 }
@@ -260,6 +272,8 @@ pub enum Extractor {
     TnefContent,
     ZipMembersListedBehindBytes,
     ZipMemberRecord,
+    ZipDataProgramsExtract,
+    ZipPackedData,
     EggParts,
     AlzParts,
     CompressedStreams,
@@ -291,6 +305,9 @@ pub enum Unconfirmed {
     LinkReachedElsewhere {
         object: Sha256,
         elsewhere: Vec<ReachedElsewhere>,
+    },
+    ContentOfPackedDataUnknown {
+        packed_data: Sha256,
     },
     ObjectNotExported {
         object: Sha256,
@@ -634,7 +651,13 @@ pub fn prove(
     let mut proofs = BTreeMap::new();
     let mut unreached = Vec::new();
     for request in requests {
-        let whole = whole_inputs.get(&request.detection.input);
+        let Some(whole) = whole_inputs.get(&request.detection.input) else {
+            proofs.insert(
+                request.detection.clone(),
+                Proof::NotConfirmed(Unconfirmed::NoProofScan),
+            );
+            continue;
+        };
         match judge_in_whole_input(&request.detection, whole) {
             WholeInputRun::Judged(proof) => {
                 proofs.insert(request.detection.clone(), proof);
@@ -655,6 +678,7 @@ pub fn prove(
                 beyond_the_reach_reached_elsewhere,
             } => unreached.push(LoneRequest {
                 request,
+                whole_input_run: whole,
                 deepest_reached: deepest,
                 reached_elsewhere_without_it,
                 beyond_the_reach_reached_elsewhere,
@@ -677,10 +701,7 @@ enum WholeInputRun {
     },
 }
 
-fn judge_in_whole_input(detection: &AddedDetection, whole: Option<&Report>) -> WholeInputRun {
-    let Some(whole) = whole else {
-        return WholeInputRun::Judged(Proof::NotConfirmed(Unconfirmed::NoProofScan));
-    };
+fn judge_in_whole_input(detection: &AddedDetection, whole: &Report) -> WholeInputRun {
     if whole.verdict() == Verdict::Trusted {
         return WholeInputRun::Judged(Proof::NotConfirmed(Unconfirmed::InputTrusted {
             input: detection.input,
@@ -822,6 +843,7 @@ fn reach_along<'report>(report: &'report Report, steps: &[Sha256]) -> Option<Rea
 
 struct LoneRequest<'request> {
     request: &'request ProofRequest,
+    whole_input_run: &'request Report,
     deepest_reached: usize,
     reached_elsewhere_without_it: Vec<ReachedElsewhere>,
     beyond_the_reach_reached_elsewhere: BTreeMap<Sha256, Vec<ReachedElsewhere>>,
@@ -844,7 +866,7 @@ struct LoneProofs {
     shown_in_input: BTreeMap<Sha256, PathBuf>,
     extracted: BTreeMap<Sha256, BTreeMap<Extractor, BTreeSet<Sha256>>>,
     opened: BTreeMap<Sha256, BTreeSet<Extractor>>,
-    stopped: BTreeSet<Sha256>,
+    stopped: BTreeMap<Sha256, BTreeSet<Extractor>>,
     probed: BTreeMap<Sha256, Report>,
     context_bound: BTreeSet<String>,
     alone: BTreeMap<Sha256, Report>,
@@ -861,7 +883,7 @@ impl LoneProofs {
             shown_in_input: BTreeMap::new(),
             extracted: BTreeMap::new(),
             opened: BTreeMap::new(),
-            stopped: BTreeSet::new(),
+            stopped: BTreeMap::new(),
             probed: BTreeMap::new(),
             context_bound: BTreeSet::new(),
             alone: BTreeMap::new(),
@@ -931,7 +953,12 @@ impl LoneProofs {
             for unreached in requests {
                 let chain = unreached.chain();
                 let shown = self.shown_prefix(unreached);
-                for container in chain.iter().take(shown.min(chain.len().saturating_sub(1))) {
+                let containers_on_the_path = shown.min(chain.len().saturating_sub(1));
+                for container in chain
+                    .iter()
+                    .take(containers_on_the_path)
+                    .chain(self.packed_data_detected(&chain))
+                {
                     if self.extracted.contains_key(container) {
                         continue;
                     }
@@ -958,12 +985,13 @@ impl LoneProofs {
                 }
                 let mut by_extractor = BTreeMap::new();
                 let mut opened = BTreeSet::new();
+                let mut stopped = BTreeSet::new();
                 for extractor in Extractor::ALL {
                     if opened_by(&directory, extractor)? {
                         opened.insert(extractor);
                     }
                     if stopped_by_a_limit(&directory, extractor)? {
-                        self.stopped.insert(container);
+                        stopped.insert(extractor);
                     }
                     let members = members_found(&containers, container, &directory, extractor)?;
                     by_extractor.insert(extractor, members.keys().copied().collect());
@@ -973,6 +1001,7 @@ impl LoneProofs {
                 }
                 self.extracted.insert(container, by_extractor);
                 self.opened.insert(container, opened);
+                self.stopped.insert(container, stopped);
             }
         }
         Ok(())
@@ -997,6 +1026,15 @@ impl LoneProofs {
             }
         }
         taken
+    }
+
+    fn packed_data_detected<'chain>(&self, chain: &'chain [Sha256]) -> Option<&'chain Sha256> {
+        let (detected, containers) = chain.split_last()?;
+        self.extracted
+            .get(containers.last()?)?
+            .get(&Extractor::ZipDataProgramsExtract)?
+            .contains(detected)
+            .then_some(detected)
     }
 
     fn shown_prefix(&self, unreached: &LoneRequest<'_>) -> usize {
@@ -1038,6 +1076,7 @@ impl LoneProofs {
             Err(_) => &[],
         };
         Self::no_link_reached_elsewhere(unreached, verified)?;
+        self.no_packed_data_unpacked_elsewhere(unreached, verified)?;
         found
     }
 
@@ -1070,16 +1109,19 @@ impl LoneProofs {
                 .filter(|extractor| extractor.counts_directly_below(links.last()))
                 .collect();
             if extractors.is_empty() {
-                let opened = self
-                    .opened
-                    .get(container)
-                    .is_some_and(|opened| !opened.is_empty());
-                return Err(if self.stopped.contains(container) {
+                let by_one_that_speaks_here = |marked: &BTreeMap<Sha256, BTreeSet<Extractor>>| {
+                    marked.get(container).is_some_and(|extractors| {
+                        extractors
+                            .iter()
+                            .any(|extractor| extractor.says_something_of(links.last()))
+                    })
+                };
+                return Err(if by_one_that_speaks_here(&self.stopped) {
                     Unconfirmed::ExtractionStopped {
                         container: *container,
                         object: *object,
                     }
-                } else if opened {
+                } else if by_one_that_speaks_here(&self.opened) {
                     Unconfirmed::NotAmongExtractedMembers {
                         container: *container,
                         object: *object,
@@ -1172,6 +1214,37 @@ impl LoneProofs {
                     })
                 })
         })
+    }
+
+    fn no_packed_data_unpacked_elsewhere(
+        &self,
+        unreached: &LoneRequest<'_>,
+        links: &[ExtractedLink],
+    ) -> Result<(), Unconfirmed> {
+        let packed = links
+            .iter()
+            .filter(|link| link.extractors.contains(&Extractor::ZipDataProgramsExtract))
+            .filter_map(|link| link.debar_path.0.last());
+        for packed_data in packed {
+            let contents = self
+                .extracted
+                .get(packed_data)
+                .and_then(|by_extractor| by_extractor.get(&Extractor::ZipPackedData))
+                .filter(|contents| !contents.is_empty())
+                .ok_or(Unconfirmed::ContentOfPackedDataUnknown {
+                    packed_data: *packed_data,
+                })?;
+            for content in contents {
+                let elsewhere = reached_anywhere(unreached.whole_input_run, *content);
+                if !elsewhere.is_empty() {
+                    return Err(Unconfirmed::LinkReachedElsewhere {
+                        object: *content,
+                        elsewhere,
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     fn is_bound_to_context(&self, signature: &str) -> bool {
@@ -1704,6 +1777,30 @@ fn reached_elsewhere(
     )
 }
 
+fn write_proof_scan_reached_a_limit(
+    formatter: &mut fmt::Formatter<'_>,
+    scanned: &Sha256,
+    limits: &BTreeSet<String>,
+) -> fmt::Result {
+    write!(
+        formatter,
+        "the reference's proof scan of {} reached a limit ({}), so it did not finish and proves nothing",
+        short_hash(scanned),
+        names_text(limits)
+    )
+}
+
+fn write_content_of_packed_data_unknown(
+    formatter: &mut fmt::Formatter<'_>,
+    packed_data: &Sha256,
+) -> fmt::Result {
+    write!(
+        formatter,
+        "no independent extractor said what the packed data {} holds, so whether the reference reaches that content elsewhere in the input is unknown",
+        short_hash(packed_data)
+    )
+}
+
 impl fmt::Display for Unconfirmed {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1713,17 +1810,17 @@ impl fmt::Display for Unconfirmed {
             Self::ProofScanCannotShowItFinished => formatter.write_str(
                 "no proof was made: a raw-only scan raises no alert when it reaches a limit, so a proof scan with the run's raw-only setting cannot show that it finished",
             ),
-            Self::ProofScanReachedALimit { scanned, limits } => write!(
-                formatter,
-                "the reference's proof scan of {} reached a limit ({}), so it did not finish and proves nothing",
-                short_hash(scanned),
-                names_text(limits)
-            ),
+            Self::ProofScanReachedALimit { scanned, limits } => {
+                write_proof_scan_reached_a_limit(formatter, scanned, limits)
+            }
             Self::ReachedElsewhereWithoutIt { object, elsewhere } => {
                 reached_elsewhere(formatter, object, elsewhere, WITHOUT_THE_DETECTION)
             }
             Self::LinkReachedElsewhere { object, elsewhere } => {
                 reached_elsewhere(formatter, object, elsewhere, SO_THE_REFERENCE_READS_IT)
+            }
+            Self::ContentOfPackedDataUnknown { packed_data } => {
+                write_content_of_packed_data_unknown(formatter, packed_data)
             }
             Self::ObjectTrusted { object } => write!(
                 formatter,
