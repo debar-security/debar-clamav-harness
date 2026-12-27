@@ -85,6 +85,7 @@ pub enum AdmittedCause {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum CauseOfAMiss {
     ForgottenFirstPart,
+    ProgramsTurnedOff,
     TypeNeverScanned,
 }
 
@@ -155,6 +156,7 @@ pub enum AdditionFailure {
     NoPassingDetectionOfItsClass,
     ForgottenFirstPartNotAdmitted(Confirmation),
     TypeNeverScannedNotAdmitted(Confirmation),
+    ProgramsTurnedOffNotAdmitted(Confirmation),
     AdmittedCauseNotVerified {
         debar_path: ObjectPath,
         extractors: BTreeSet<Extractor>,
@@ -320,11 +322,16 @@ impl PassingAddition {
 }
 
 impl CauseOfAMiss {
-    const ALL: [Self; 2] = [Self::ForgottenFirstPart, Self::TypeNeverScanned];
+    const ALL: [Self; 3] = [
+        Self::ForgottenFirstPart,
+        Self::ProgramsTurnedOff,
+        Self::TypeNeverScanned,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Self::ForgottenFirstPart => "forgotten-first-part",
+            Self::ProgramsTurnedOff => "programs-turned-off",
             Self::TypeNeverScanned => "type-never-scanned",
         }
     }
@@ -335,6 +342,9 @@ impl CauseOfAMiss {
                 Some(Self::ForgottenFirstPart)
             }
             Confirmation::ScannedAsData { .. } => Some(Self::TypeNeverScanned),
+            Confirmation::InWholeInputWithoutStartUpPrograms { .. } => {
+                Some(Self::ProgramsTurnedOff)
+            }
             Confirmation::InWholeInput { .. } | Confirmation::ExtractedAndScanned { .. } => None,
         }
     }
@@ -344,6 +354,7 @@ impl CauseOfAMiss {
             Self::ForgottenFirstPart => {
                 AdditionFailure::ForgottenFirstPartNotAdmitted(confirmation)
             }
+            Self::ProgramsTurnedOff => AdditionFailure::ProgramsTurnedOffNotAdmitted(confirmation),
             Self::TypeNeverScanned => AdditionFailure::TypeNeverScannedNotAdmitted(confirmation),
         }
     }
@@ -712,7 +723,7 @@ fn rule_for_a_cause_of_a_miss(
         Some(cause) if says_why && names_nothing_else => Ok((cause, Rule { fields })),
         Some(_) | None => Err(malformed(
             line,
-            "the causes that admit detections on an object the reference reached are forgotten-first-part and type-never-scanned, each on a line that holds it as verified_cause, its cause as a sentence of text, and nothing else",
+            "the causes that admit detections on an object the reference reached are forgotten-first-part, programs-turned-off and type-never-scanned, each on a line that holds it as verified_cause, its cause as a sentence of text, and nothing else",
         )),
     }
 }

@@ -451,6 +451,27 @@ impl ProofReference for ReferenceWithLimitsRaised<'_> {
         )
     }
 
+    fn scan_without_start_up_programs(
+        &self,
+        objects: &Inputs,
+        databases: &Path,
+        reports: &Path,
+    ) -> Result<Option<Vec<PathBuf>>, ObserverError> {
+        self.databases
+            .without_start_up_programs(databases)
+            .map_err(ObserverError::Unreadable)?
+            .map(|without_them| {
+                self.observer.observe_with(
+                    objects,
+                    reports,
+                    &without_them,
+                    Matching::EveryMatch,
+                    &self.raised,
+                )
+            })
+            .transpose()
+    }
+
     fn context_bound_signatures(&self) -> Result<BTreeSet<String>, ObserverError> {
         self.observer.context_bound_signatures(self.databases)
     }

@@ -20,6 +20,7 @@ use harness::observer::{
 use harness::question::{ContainerRun, Databases};
 use harness::run::{RunError, compare_reports, copy_database_files};
 use harness::scan_options::{ScanOptions, ScanOptionsError, SizeLimitsInForce};
+use harness::start_up_programs::is_a_start_up_program;
 use harness_report::{Limit, Sha256};
 
 struct Scratch(PathBuf);
@@ -1498,4 +1499,94 @@ fn signatures_are_read_only_from_databases_that_hold_extended_signatures_and_not
     fs::create_dir(directory.join("more.ndb")).unwrap();
     assert_eq!(read(), None);
     fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn databases_that_hold_a_folder_are_not_copied_without_their_start_up_programs() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures");
+    let scratch = Scratch::new("start-up-programs-beside-a-folder");
+    let directory = scratch.0.join("databases");
+    fs::create_dir_all(directory.join("folder")).unwrap();
+    fs::copy(
+        fixtures.join("start-up-program-databases/start-up.cbc"),
+        directory.join("start-up.cbc"),
+    )
+    .unwrap();
+    fs::write(directory.join("folder/inside.ndb"), "A:0:*:41424344\n").unwrap();
+    let destination = scratch.0.join("without");
+
+    let without = Databases::read(&directory)
+        .unwrap()
+        .without_start_up_programs(&destination)
+        .unwrap();
+
+    assert!(without.is_none());
+    assert!(!destination.exists());
+}
+
+#[test]
+fn the_databases_without_their_start_up_programs_are_the_others_byte_for_byte() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures");
+    let scratch = Scratch::new("without-start-up-programs");
+    let given = Databases::read(&fixtures.join("start-up-program-databases")).unwrap();
+    let destination = scratch.0.join("without");
+
+    let without = given
+        .without_start_up_programs(&destination)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(without.directory(), destination);
+    let mut kept: Vec<String> = fs::read_dir(&destination)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    kept.sort();
+    assert_eq!(kept, ["beside.cbc", "beside.ndb"]);
+    for name in &kept {
+        assert_eq!(
+            fs::read(destination.join(name)).unwrap(),
+            fs::read(given.directory().join(name)).unwrap(),
+            "{name}"
+        );
+    }
+    let nowhere = scratch.0.join("nowhere");
+    assert_eq!(without.without_start_up_programs(&nowhere).unwrap(), None);
+    assert!(!nowhere.exists());
+}
+
+#[test]
+fn only_a_program_that_runs_as_the_databases_load_is_a_start_up_program() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures");
+    let mut start_up = Vec::new();
+    for directory in [
+        "program-answers-databases",
+        "programs-in-elf-and-macho-databases",
+        "programs-that-never-run-databases",
+        "start-up-program-databases",
+    ] {
+        for entry in fs::read_dir(fixtures.join(directory)).unwrap() {
+            let path = entry.unwrap().path();
+            if is_a_start_up_program(&fs::read(&path).unwrap()) {
+                start_up.push(path.file_name().unwrap().to_str().unwrap().to_owned());
+            }
+        }
+    }
+    start_up.sort();
+    assert_eq!(
+        start_up,
+        ["start-up-turning-nothing-off.cbc", "start-up.cbc"]
+    );
+    for damaged in [
+        &b""[..],
+        b"ClamBC",
+        b"ClamBCag",
+        b"ClamBCag`|",
+        b"ClamBCag`|ahaa",
+        b"ClamBCag`|`p",
+        b"ClamBCag`|`\xff",
+        b"ClamBCag`|pppppppppppppppppp",
+    ] {
+        assert!(!is_a_start_up_program(damaged), "{damaged:?}");
+    }
 }

@@ -8,6 +8,9 @@ MOST_BYTES_OF_A_NAME = 64
 BLOCK_BYTES = 32
 MOST_LINE = 65536
 KIND_STARTED_BY_A_TRIGGER = 256
+KIND_STARTED_AS_THE_DATABASES_LOAD = 1
+KIND_ATTACHED_TO_METADATA = 260
+NO_TRIGGER = ""
 BYTE_ARRAY = 4
 FUNCTION = 1
 BRANCH, RETURN, EQUAL, CALL_THE_SCANNER = 17, 19, 21, 33
@@ -21,6 +24,8 @@ CALLS = {
     "trace_directory": (9, "ipi"), "trace_scope": (10, "ipi"), "trace_source": (11, "ipi"),
     "trace_op": (12, "ipi"), "trace_value": (13, "ipi"), "trace_ptr": (14, "ipi"),
 }
+
+CALLS_OF_A_PROGRAM_THAT_NEVER_RUNS = {"disable_bytecode_if": (73, "ipii"), "json_get_object": (93, "ipii")}
 
 
 class InABlock:
@@ -133,12 +138,27 @@ def asking(name, question, answer, trigger, calls):
     return written(program, [program.instructions, [reported, returned], [returned]], trigger)
 
 
-def written(program, blocks, trigger):
+def acting(kind, trigger, name, asked=None, returned=0):
+    """A program of `kind` that asks `asked`, a call and its arguments, whatever it is answered, reports
+    `name` and ends with `returned`."""
+    assert len(name) < MOST_BYTES_OF_A_NAME
+    called = {asked[0]: CALLS_OF_A_PROGRAM_THAT_NEVER_RUNS[asked[0]]} if asked else {}
+    program = Program({**called, REPORT[0]: (REPORT[1], "ipi")})
+    name_at = program.held(list(name.encode().ljust(MOST_BYTES_OF_A_NAME, b"\0")), FIRST_TYPE_OF_ITS_OWN + 1)
+    named = program.pointer_to(name_at)
+    if asked:
+        _, question = program.call(asked[0], [program.argument(argument) for argument in asked[1:]])
+        program.instructions.append(question)
+    _, reported = program.call(REPORT[0], [named, constant(len(name))])
+    return written(program, [[*program.instructions, reported, ends(RETURN, number(INTEGER), constant(returned))]], trigger, kind)
+
+
+def written(program, blocks, trigger, kind=KIND_STARTED_BY_A_TRIGGER):
     types = [fixed(BYTE_ARRAY, 1) + number(length) + number(8) for length in (BLOCK_BYTES, MOST_BYTES_OF_A_NAME)]
     for shape in program.shapes:
         types.append(fixed(FUNCTION, 1) + number(len(shape)) + "".join(number(program.type_of(letter)) for letter in shape))
     used = sorted((place, program.shape_type(shape), called) for called, (place, shape) in program.calls.items())
-    header = ("ClamBC" + number(7) + number(0) + text("debar") + number(0) + number(KIND_STARTED_BY_A_TRIGGER)
+    header = ("ClamBC" + number(7) + number(0) + text("debar") + number(0) + number(kind)
               + number(0) * 3 + text("by hand") + number(5 + len(types)) + number(1) + number(0x53E5493E9F3D1C30)
               + fixed(42, 2) + f":{MOST_LINE}")
     lines = [

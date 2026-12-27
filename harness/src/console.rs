@@ -174,7 +174,7 @@ fn print_failing_additions(
     if !additions.failing.is_empty() {
         writeln!(
             output,
-            "Additions that fail: detections only Debar makes that are not proved, objects only Debar reached whose kind is not admitted, and stronger verdicts no passing detection explains. Each fails the run: fix Debar. A detection passes when the reference makes it on the same content in its own run over the whole input with its limits raised; or, under an admitted kind of object only Debar reached, when an independent extractor finds the object in the input and the reference makes it on that object with no ancestor trusted; or, where the additions admit forgotten first parts, when both parts of its body lie in the input at a distance it allows, every database is a .ndb, and the reference makes it in every copy that leaves seven of the later first parts; or, where the additions admit types never scanned, when the reference types the object so and reports nothing on it, there and alone, trusts neither it nor anything it lies in, and makes the detection on it alone when told it is binary data; or, under an admitted kind, by a person's decision on that one detection, recorded with its evidence."
+            "Additions that fail: detections only Debar makes that are not proved, objects only Debar reached whose kind is not admitted, and stronger verdicts no passing detection explains. Each fails the run: fix Debar. A detection passes when the reference makes it on the same content in its own run over the whole input with its limits raised; or, under an admitted kind of object only Debar reached, when an independent extractor finds the object in the input and the reference makes it on that object with no ancestor trusted; or, where the additions admit forgotten first parts, when both parts of its body lie in the input at a distance it allows, every database is a .ndb, and the reference makes it in every copy that leaves seven of the later first parts; or, where the additions admit programs turned off, when the reference makes it on the same object once the program that runs as its databases load is taken out of them; or, where the additions admit types never scanned, when the reference types the object so and reports nothing on it, there and alone, trusts neither it nor anything it lies in, and makes the detection on it alone when told it is binary data; or, under an admitted kind, by a person's decision on that one detection, recorded with its evidence."
         )?;
         for addition in &additions.failing {
             print_difference(output, names, &addition.difference)?;
@@ -198,6 +198,9 @@ fn failure_text(failure: &AdditionFailure) -> String {
         }
         AdditionFailure::TypeNeverScannedNotAdmitted(confirmation) => {
             format!("no line of the additions admits a detection in an object of a type the reference never scans, though {confirmation}")
+        }
+        AdditionFailure::ProgramsTurnedOffNotAdmitted(confirmation) => {
+            format!("no line of the additions admits a detection of a program that another turned off, though {confirmation}")
         }
         AdditionFailure::NotListed => {
             "no line of the additions admits this kind of object with its cause".to_owned()

@@ -3548,6 +3548,73 @@ fn one_job_alone_admits_forgotten_first_parts() {
     assert_eq!(jobs, 1);
 }
 
+const PROGRAMS_TURNED_OFF: &str = include_str!("../../debar-additions-programs-turned-off.jsonl");
+
+#[test]
+fn a_detection_of_a_program_another_turned_off_passes_only_where_that_cause_is_admitted() {
+    let added = || added_detection(1, "Beside.Program");
+    let confirmation = Confirmation::InWholeInputWithoutStartUpPrograms { object: sha(1) };
+    let proofs = [(
+        detection(1, "Beside.Program"),
+        Proof::Confirmed(confirmation.clone()),
+    )]
+    .into_iter()
+    .collect();
+    let judged_by = |lines: &str, proofs: &Proofs| {
+        judge(
+            &KnownDifferences::default(),
+            &additions(lines),
+            proofs,
+            &inputs(&[1]),
+            vec![added()],
+        )
+    };
+
+    let admitted = judged_by(PROGRAMS_TURNED_OFF, &proofs);
+    assert!(!admitted.fails());
+    assert_eq!(
+        admitted.additions.passing,
+        [PassingAddition {
+            difference: added(),
+            ground: PassingGround::ConfirmedByReference(confirmation.clone()),
+        }]
+    );
+    assert_eq!(admitted.additions.rules_not_used.len(), 0);
+    for lines in [
+        include_str!("../../debar-additions.jsonl").to_owned(),
+        FORGOTTEN_FIRST_PARTS.to_owned(),
+        decided_line(&added()),
+    ] {
+        assert_eq!(
+            judged_by(&lines, &proofs).additions.failing,
+            [failing(
+                added(),
+                AdditionFailure::ProgramsTurnedOffNotAdmitted(confirmation.clone())
+            )]
+        );
+    }
+
+    let not_reported = Unconfirmed::NotReportedInWholeInput {
+        object: sha(1),
+        reported: BTreeSet::new(),
+    };
+    let unproved = [(
+        detection(1, "Beside.Program"),
+        Proof::NotConfirmed(not_reported.clone()),
+    )]
+    .into_iter()
+    .collect();
+    let refused = judged_by(PROGRAMS_TURNED_OFF, &unproved);
+    assert_eq!(
+        refused.additions.failing,
+        [failing(
+            added(),
+            AdditionFailure::NotConfirmed(not_reported)
+        )]
+    );
+    assert_eq!(refused.additions.rules_not_used.len(), 1);
+}
+
 const TYPES_NEVER_SCANNED: &str = include_str!("../../debar-additions-types-never-scanned.jsonl");
 
 #[test]
