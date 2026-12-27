@@ -62,6 +62,31 @@ expect_not_logged "a failing judgement that attributes a failure opens no issue 
 report "[]" --attributing passed c1 https://example.test/run/1 '#1'
 expect_not_logged "a passing judgement that attributes a failure writes nothing when no issue is open" 'gh issue c'
 
+live_title="Debar fails on the databases the publisher ships now"
+waits="$("$repository/signatures-not-run" "$here/accounts/a-program-in-a-container-waits.json" /dev/null 0 || true)"
+
+report "[]" --live-databases failed c1 https://example.test/run/1 'bytecode 339' account "$waits"
+expect_logged "a program that does not run opens the issue of the current databases" \
+    "gh issue create --label debar --title $live_title --body "
+expect_logged "that issue names the step" 'on the databases bytecode 339, failed at: account.'
+expect_logged "that issue names the program, its database and what it waits for" \
+    '- the signature program `made.cbc` in `made.cud` is `not yet runnable` and waits for `call: json_is_active`'
+
+live_open="[{\"number\": 5, \"title\": \"$title\"}, {\"number\": 6, \"title\": \"$live_title\"}]"
+report "$live_open" --live-databases failed c2 https://example.test/run/2 'bytecode 339' 'account, compare' "$waits"
+expect_logged "the next day the same issue is used, naming every step that failed" \
+    'gh issue comment 6 --body Still failing at debar-security/debar@c2, on the databases bytecode 339, at: account, compare, in'
+expect_logged "the comment names the program too" '`made.cbc` in `made.cud`'
+expect_not_logged "the next day no second issue is opened" 'gh issue create'
+
+report "$live_open" --live-databases failed c3 https://example.test/run/3 'bytecode 339' compare ''
+expect_logged "a failure of another step uses the same issue" 'gh issue comment 6'
+expect_not_logged "a failure of another step says nothing of the account" 'at the step `account`'
+
+report "$live_open" --live-databases passed c4 https://example.test/run/4 'bytecode 340' none
+expect_logged "a passing run closes that issue" 'gh issue close 6'
+expect_not_logged "a passing run leaves the other issue open" 'gh issue close 5'
+
 if [ "$failures" -ne 0 ]; then
     echo "$failures report test(s) failed" >&2
     exit 1

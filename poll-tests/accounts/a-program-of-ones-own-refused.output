@@ -1,0 +1,1 @@
+debar-compiler: Debar does not support some of these signatures, and compiling without them would leave them out of every scan: made.cbc (signature programs, 8 lines, not built yet: the call json_is_active); remove them, or accept that they are never matched with --skip-unsupported-signatures (update.skip-unsupported-signatures for debar update)
