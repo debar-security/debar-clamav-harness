@@ -1,0 +1,5 @@
+Forms.Logical.Text;Engine:51-255,Target:7;0;6d61726b65642d776f726473
+Forms.Logical.Any;Engine:51-255,Target:0;0;6d61726b65642d776f726473
+Forms.Logical.Document;Engine:51-255,Target:2;0;4d41524b45442d574f524453
+Forms.Logical.ImageInAPage;Engine:51-255,Container:CL_TYPE_HTML,Target:5;0;4d41524b45442d494d414745
+Forms.Logical.ImageInMail;Engine:51-255,Container:CL_TYPE_MAIL,Target:5;0;4d41524b45442d494d414745
