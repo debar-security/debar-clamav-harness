@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import sys
+
+destination = sys.argv[1]
+BINARY = bytes([3, 0, 5])
+
+FILES = {
+    "repeats-short": b"AB..CDE]]]]]]]]]]]].",
+    "repeats-long": b"AB..CDFF]]]]]]]]]]]].",
+    "repeats-both": b"AB..CDE]]]]]]]]]]]]..CDFF]]]]]]]]]].",
+    "begins-once": b"GH..ILMN.",
+    "begins-twice": b"GH..ILMN.JKLMN.",
+    "by-start": b"PQ..RSTUVVVVV.",
+    "by-end-two": b"ab..cdefffff.",
+    "by-end-three": b"ab..cdefffff.cdefff.",
+    "ends": b"xy..zwtuu.",
+    "one-end": b"01..32456.",
+    "between-once": b"!\"..#%&'().",
+    "between-twice": b"!\"..#%&'()..$%&'().",
+    "fewer": b"XY.aaaaaab.",
+    "zeros": b"*+\0\0\0\0,-./.",
+    "lone-byte": b"<=.a.\0\0AAAAAAA.",
+    "zeros-first": b">?\0\0\0\0\0\0A\0\0.",
+    "zeros-before": b"@A\0\0\0\0,-./.",
+}
+
+for name, content in FILES.items():
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(BINARY + content)
+PYTHON

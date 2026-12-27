@@ -103,6 +103,9 @@ on:
           databases fixtures/own-types-databases), macros-and-inner-boundaries (binary data for
           signatures that count what follows a match or test the byte beside a part, to scan with
           the databases fixtures/macros-and-inner-boundaries-databases),
+          counted-last-parts (binary data for signatures that count the matches of a body in parts whose last
+          part has alternatives of several lengths, to scan with the databases
+          fixtures/counted-last-parts-databases),
           basic-and-archive-entry-signatures (files,
           a page and archives for each condition of a .db, .sdb, .zmd or .rmd line, to scan with
           the databases fixtures/basic-and-archive-entry-databases), body-parts (files for body signatures whose parts
