@@ -128,6 +128,8 @@ on:
           the databases fixtures/odd-pages-databases), nested-kinds (files within files, to scan with
           the databases fixtures/nested-kinds-databases), several-programs (archives of executables
           that keep a bytecode program busy for long, before one another program names),
+          randomised-bzip2 (bzip2 files whose blocks are randomised, alone, in a tar and in a ZIP
+          archive, and with a wrong block checksum),
           behind-an-end (archives and documents with an object directly behind their end, and the
           look-alikes that hold none), switches (a file for each thing a line of a .cfg database
           turns off or changes, to scan with the databases fixtures/switches-off-databases or
