@@ -29,6 +29,7 @@
 {"name": "the forms of regular expressions", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "regular-expressions", "databases": "fixtures/regular-expression-databases"}
 {"name": "hashes of import tables", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "import-tables", "databases": "fixtures/import-tables-databases"}
 {"name": "the hashes in .ioc documents", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "indicators", "databases": "fixtures/indicator-databases"}
+{"name": "programs whose icon a signature or a signature program compares", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "icon-comparing-programs"}
 {"name": "the links in mail", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "mail-links", "databases": "fixtures/mail-links-databases"}
 {"name": "signatures naming the kinds that hold what they match", "known-differences": "debar-known-differences-nested-kinds.jsonl", "fixture-sets": "nested-kinds", "databases": "fixtures/nested-kinds-databases"}
 {"name": "web pages in unusual spellings", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "odd-pages", "databases": "fixtures/odd-pages-databases"}
