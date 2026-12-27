@@ -1,6 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
 
 use harness::comparison::{RunLimits, compare_first_match};
 use harness::difference::{Difference, DifferenceKind, ObjectPath};
@@ -2155,10 +2157,12 @@ const SZDD_TYPE: &str = "CL_TYPE_MSSZDD";
 const ONENOTE_TYPE: &str = "CL_TYPE_ONENOTE";
 const BINHEX_TYPE: &str = "CL_TYPE_BINHEX";
 const SYMBIAN_TYPE: &str = "CL_TYPE_SIS";
+const ACTIVE_MIME_TYPE: &str = "CL_TYPE_BINARY_DATA";
+const FLASH_TYPE: &str = "CL_TYPE_SWF";
 const INSTALL_SHIELD_TYPE: &str = "CL_TYPE_ISHIELD_MSI";
 const BZIP2_TYPE: &str = "CL_TYPE_BZ";
 const XZ_TYPE: &str = "CL_TYPE_XZ";
-const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor, &str); 9] = [
+const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor, &str); 11] = [
     (
         TNEF_TYPE,
         "tnef-content",
@@ -2208,13 +2212,25 @@ const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor, &str); 9] = [
         include_str!("../../debar-additions-symbian.jsonl"),
     ),
     (
+        ACTIVE_MIME_TYPE,
+        "active-mime-content",
+        Extractor::ActiveMimeContent,
+        include_str!("../../debar-additions-active-mime.jsonl"),
+    ),
+    (
+        FLASH_TYPE,
+        "flash-content",
+        Extractor::FlashContent,
+        include_str!("../../debar-additions-flash.jsonl"),
+    ),
+    (
         INSTALL_SHIELD_TYPE,
         "install-shield-content",
         Extractor::InstallShieldContent,
         include_str!("../../debar-additions-install-shield.jsonl"),
     ),
 ];
-const ADDITIONS_OF_ONE_JOB: [(&str, &str); 3] = [
+const ADDITIONS_OF_ONE_JOB: [(&str, &str); 5] = [
     (
         BINHEX_TYPE,
         include_str!("../../debar-additions-binhex.jsonl"),
@@ -2222,6 +2238,14 @@ const ADDITIONS_OF_ONE_JOB: [(&str, &str); 3] = [
     (
         SYMBIAN_TYPE,
         include_str!("../../debar-additions-symbian.jsonl"),
+    ),
+    (
+        ACTIVE_MIME_TYPE,
+        include_str!("../../debar-additions-active-mime.jsonl"),
+    ),
+    (
+        FLASH_TYPE,
+        include_str!("../../debar-additions-flash.jsonl"),
     ),
     (
         INSTALL_SHIELD_TYPE,
@@ -2414,6 +2438,8 @@ fn only_a_mail_part_is_admitted_without_naming_the_type_of_its_container_and_it_
         "tnef-content",
         "zip-member-listed-behind-bytes",
         "compressed-streams",
+        "active-mime-content",
+        "flash-content",
         "rar-extra-content",
         "rar-ending-an-unsearched-object",
         "upx-lzma-image",
@@ -2834,6 +2860,10 @@ fn an_object_only_debar_reached_in_a_compressed_file_fails_every_job_but_the_one
 }
 
 const PDF_TYPE: &str = "CL_TYPE_PDF";
+const PDF_STREAM_ADDITIONS: [&str; 2] = [
+    include_str!("../../debar-additions-pdf-streams.jsonl"),
+    include_str!("../../debar-additions-pdf-objects-past-the-count.jsonl"),
+];
 
 fn a_pdf_stream_holding_an_archive_and_its_member() -> Vec<Difference> {
     vec![
@@ -2850,14 +2880,16 @@ fn the_committed_additions_admit_a_stream_of_a_pdf_and_what_lies_in_it() {
         .map(|at| a_pdf_stream_holding_an_archive_and_its_member()[at].clone())
         .to_vec();
 
-    assert_eq!(
-        judged(
-            &[include_str!("../../debar-additions-pdf-streams.jsonl")],
-            &[(&[7], Extractor::PdfStreams), (&[7, 8], Extractor::Zip)],
-            member_only,
-        ),
-        []
-    );
+    for additions in PDF_STREAM_ADDITIONS {
+        assert_eq!(
+            judged(
+                &[additions],
+                &[(&[7], Extractor::PdfStreams), (&[7, 8], Extractor::Zip)],
+                member_only.clone(),
+            ),
+            []
+        );
+    }
 }
 
 #[test]
@@ -2866,24 +2898,26 @@ fn a_detection_in_a_stream_of_a_pdf_fails_while_only_another_extractor_found_the
         .map(|at| a_pdf_stream_holding_an_archive_and_its_member()[at].clone())
         .to_vec();
 
-    assert_eq!(
-        judged(
-            &[include_str!("../../debar-additions-pdf-streams.jsonl")],
-            &[(&[7], Extractor::Zip), (&[7, 8], Extractor::Zip)],
-            member_only,
-        ),
-        [failing(
-            detected_at(&[7, 8]),
-            AdditionFailure::AdmittedCauseNotVerified {
-                debar_path: ObjectPath(vec![sha(7)]),
-                extractors: BTreeSet::from([Extractor::Zip]),
-            }
-        )]
-    );
+    for additions in PDF_STREAM_ADDITIONS {
+        assert_eq!(
+            judged(
+                &[additions],
+                &[(&[7], Extractor::Zip), (&[7, 8], Extractor::Zip)],
+                member_only.clone(),
+            ),
+            [failing(
+                detected_at(&[7, 8]),
+                AdditionFailure::AdmittedCauseNotVerified {
+                    debar_path: ObjectPath(vec![sha(7)]),
+                    extractors: BTreeSet::from([Extractor::Zip]),
+                }
+            )]
+        );
+    }
 }
 
 #[test]
-fn an_object_only_debar_reached_in_a_pdf_fails_every_job_but_the_one_over_its_streams() {
+fn an_object_only_debar_reached_in_a_pdf_fails_every_job_but_those_that_ask_for_its_streams() {
     let invented = only_in_debar_at(&[7], "CL_TYPE_BINARY_DATA", PDF_TYPE);
 
     assert_eq!(
@@ -3327,4 +3361,141 @@ fn an_object_only_debar_reached_behind_an_end_fails_every_other_job() {
             "{outer}"
         );
     }
+}
+
+const FORGOTTEN_FIRST_PARTS: &str =
+    include_str!("../../debar-additions-forgotten-first-parts.jsonl");
+
+fn proved_in_every_copy(input: u8, signature: &str) -> (Confirmation, Proofs) {
+    let confirmation = Confirmation::InEveryCopyWithSevenLaterFirstPartsLeft {
+        object: sha(input),
+        copies: vec![sha(98), sha(99)],
+        first_part_ends_at: 4,
+        second_part_starts_at: 44,
+        later_occurrences: 8,
+    };
+    let proofs = [(
+        detection(input, signature),
+        Proof::Confirmed(confirmation.clone()),
+    )]
+    .into_iter()
+    .collect();
+    (confirmation, proofs)
+}
+
+#[test]
+fn a_detection_whose_first_part_the_reference_forgets_passes_only_where_that_cause_is_admitted() {
+    let added = || added_detection(1, "Body.Repeated");
+    let (confirmation, proofs) = proved_in_every_copy(1, "Body.Repeated");
+    let judged_by = |lines: &str| {
+        judge(
+            &KnownDifferences::default(),
+            &additions(lines),
+            &proofs,
+            &inputs(&[1]),
+            vec![added()],
+        )
+    };
+
+    let admitted = judged_by(FORGOTTEN_FIRST_PARTS);
+    assert!(!admitted.fails());
+    assert_eq!(
+        admitted.additions.passing,
+        [PassingAddition {
+            difference: added(),
+            ground: PassingGround::ConfirmedByReference(confirmation.clone()),
+        }]
+    );
+    assert_eq!(admitted.additions.rules_not_used.len(), 0);
+
+    for lines in [
+        include_str!("../../debar-additions.jsonl").to_owned(),
+        decided_line(&added()),
+    ] {
+        assert_eq!(
+            judged_by(&lines).additions.failing,
+            [failing(
+                added(),
+                AdditionFailure::ForgottenFirstPartNotAdmitted(confirmation.clone())
+            )]
+        );
+    }
+}
+
+#[test]
+fn admitting_forgotten_first_parts_passes_no_detection_without_its_proof() {
+    let not_reported = Unconfirmed::NotReportedInWholeInput {
+        object: sha(1),
+        reported: BTreeSet::new(),
+    };
+    let proofs = [(
+        detection(1, "Body.Repeated"),
+        Proof::NotConfirmed(not_reported.clone()),
+    )]
+    .into_iter()
+    .collect();
+    let judgement = judge(
+        &KnownDifferences::default(),
+        &additions(FORGOTTEN_FIRST_PARTS),
+        &proofs,
+        &inputs(&[1]),
+        vec![added_detection(1, "Body.Repeated")],
+    );
+
+    assert_eq!(
+        judgement.additions.failing,
+        [failing(
+            added_detection(1, "Body.Repeated"),
+            AdditionFailure::NotConfirmed(not_reported)
+        )]
+    );
+    assert_eq!(judgement.additions.rules_not_used.len(), 1);
+}
+
+#[test]
+fn a_line_admits_forgotten_first_parts_with_its_cause_and_nothing_else() {
+    for line in [
+        r#"{"kind":"detection_only_in_debar","verified_cause":"forgotten-first-part"}"#,
+        r#"{"kind":"detection_only_in_debar","cause":" ","verified_cause":"forgotten-first-part"}"#,
+        r#"{"kind":"detection_only_in_debar","cause":"A defect","verified_cause":"mail-part"}"#,
+        r#"{"kind":"detection_only_in_debar","signature":"Body.Repeated","cause":"A defect","verified_cause":"forgotten-first-part"}"#,
+        r#"{"kind":"detection_of_another_class","cause":"A defect","verified_cause":"forgotten-first-part"}"#,
+        r#"{"kind":"object_only_in_debar","container_type":"CL_TYPE_ZIP","cause":"A defect","verified_cause":"forgotten-first-part"}"#,
+    ] {
+        assert!(
+            matches!(
+                Additions::read(line.as_bytes()),
+                Err(DifferenceListError::Malformed { line: 1, .. })
+            ),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn one_job_alone_admits_forgotten_first_parts() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let admitting: Vec<String> = fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| {
+            Path::new(name)
+                .extension()
+                .is_some_and(|kind| kind == "jsonl")
+        })
+        .filter(|name| {
+            fs::read_to_string(root.join(name))
+                .unwrap()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .any(|line| line["verified_cause"] == "forgotten-first-part")
+        })
+        .collect();
+    let jobs = include_str!("../../debar-comparisons.jsonl")
+        .lines()
+        .filter(|line| line.contains("debar-additions-forgotten-first-parts.jsonl"))
+        .count();
+
+    assert_eq!(admitting, ["debar-additions-forgotten-first-parts.jsonl"]);
+    assert_eq!(jobs, 1);
 }
