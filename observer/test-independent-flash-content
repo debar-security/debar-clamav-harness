@@ -155,7 +155,7 @@ class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
 
     def test_a_movie_that_carries_more_files_than_the_bound_stops_the_extractor(self):
         carried = binary_data(b"x")
-        self.assert_stopped(flash_file(carried * (MOST_PARTS + 1)), len(carried) * (MOST_PARTS + 2))
+        self.assert_stopped(flash_file(carried * (MOST_PARTS + 1)), len(carried) * (MOST_PARTS + 4))
 
 
 unittest.main(argv=sys.argv[:1])

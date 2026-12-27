@@ -1,10 +1,12 @@
 #!/usr/bin/python3 -I
+import resource
 import struct
 import sys
 import zlib
 
 NOT_AN_ACTIVE_MIME_FILE = 3
 STOPPED_BY_A_LIMIT = 4
+MOST_MEMORY = 4 << 30
 MOST_PARTS = 100000
 MOST_WRITTEN_FOR_THE_LARGEST_FILE = 2
 MARK = b"ActiveMime"
@@ -86,6 +88,7 @@ def starts_with_its_version(content):
 
 
 def main():
+    resource.setrlimit(resource.RLIMIT_AS, (MOST_MEMORY, MOST_MEMORY))
     source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
     with open(source, "rb") as file:
         content = file.read(largest + 1)
