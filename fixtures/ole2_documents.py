@@ -78,17 +78,25 @@ def in_directory_order(root):
     return nodes, right, child
 
 
-def ole2_document(*children, sector_bytes=512, linked_to_nothing=()):
+def ole2_document(*children, sector_bytes=512, linked_to_nothing=(), short_streams_at_sector=None):
     nodes, right, child = in_directory_order(Storage("Root Entry", *children, kind=ROOT))
     nodes += linked_to_nothing
     sectors, mini_sectors = Sectors(sector_bytes), Sectors(MINI_SECTOR_BYTES)
     starts = [0] * len(nodes)
     sizes = [len(node.contents) for node in nodes]
-    for index, node in enumerate(nodes):
-        if node.kind == STREAM:
-            holding = mini_sectors if sizes[index] < MINI_STREAM_CUTOFF else sectors
-            starts[index] = holding.chained(node.contents, node.last_sector_first)
-    starts[0], sizes[0] = sectors.chained(mini_sectors.content), len(mini_sectors.content)
+    streams = [index for index, node in enumerate(nodes) if node.kind == STREAM]
+    for index in streams:
+        if sizes[index] < MINI_STREAM_CUTOFF:
+            starts[index] = mini_sectors.chained(nodes[index].contents, nodes[index].last_sector_first)
+    if short_streams_at_sector is not None:
+        sectors.chained(bytes(sector_bytes * short_streams_at_sector))
+        starts[0] = sectors.chained(mini_sectors.content)
+    for index in streams:
+        if sizes[index] >= MINI_STREAM_CUTOFF:
+            starts[index] = sectors.chained(nodes[index].contents, nodes[index].last_sector_first)
+    if short_streams_at_sector is None:
+        starts[0] = sectors.chained(mini_sectors.content)
+    sizes[0] = len(mini_sectors.content)
     directory = b"".join(
         directory_entry(node, right.get(index, FREE), child.get(index, FREE), starts[index], sizes[index])
         for index, node in enumerate(nodes)
@@ -129,6 +137,12 @@ def ole2_document(*children, sector_bytes=512, linked_to_nothing=()):
 def filler(length, seed):
     line = f"filler {seed} for an OLE2 document, ".encode()
     return (line * (length // len(line) + 1))[:length]
+
+
+def document_with_a_signature_across_two_sectors(signature, seed, length=5000):
+    before = 512 - len(signature) // 2
+    contents = filler(before, seed) + signature + filler(length - before, f"after {seed}")
+    return ole2_document(Stream("Contents", contents, last_sector_first=True))
 
 
 def deflated(contents, block_bytes=LONGEST_STORED_BLOCK):
