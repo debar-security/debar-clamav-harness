@@ -1,5 +1,5 @@
 use std::env::consts::ARCH;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256 as Sha256Hasher};
 use crate::inputs::{Inputs, InputsError};
 
 const NAMED_BY_DIGEST: &str = "@sha256:";
+const EXTENDED_SIGNATURES_EXTENSION: &str = "ndb";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
@@ -141,6 +142,34 @@ impl Databases {
     #[must_use]
     pub fn directory(&self) -> &Path {
         &self.directory
+    }
+
+    pub fn signatures_if_all_are_extended(&self) -> Result<Option<Vec<String>>, InputsError> {
+        let unreadable = |path: &Path, error| InputsError::Unreadable {
+            path: path.to_owned(),
+            error,
+        };
+        let mut lines = Vec::new();
+        for entry in
+            fs::read_dir(&self.directory).map_err(|error| unreadable(&self.directory, error))?
+        {
+            let entry = entry.map_err(|error| unreadable(&self.directory, error))?;
+            let path = entry.path();
+            let is_a_file = entry
+                .file_type()
+                .map_err(|error| unreadable(&path, error))?
+                .is_file();
+            if !is_a_file || path.extension() != Some(EXTENDED_SIGNATURES_EXTENSION.as_ref()) {
+                return Ok(None);
+            }
+            let content = fs::read(&path).map_err(|error| unreadable(&path, error))?;
+            lines.extend(
+                String::from_utf8_lossy(&content)
+                    .lines()
+                    .map(ToOwned::to_owned),
+            );
+        }
+        Ok(Some(lines))
     }
 
     #[must_use]

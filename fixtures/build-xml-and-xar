@@ -10,6 +10,7 @@ import sys
 destination, fixtures = sys.argv[1:]
 sys.dont_write_bytecode = True
 sys.path.insert(0, fixtures)
+from active_mime_files import active_mime_file, packed_macros
 from xml_and_xar_documents import EXCEL, WORD, filler, hwpml, office_document, xar_of_members, xdp
 
 
@@ -32,6 +33,10 @@ for name, flavour in ("word", WORD), ("excel", EXCEL):
             drawings=[detected(f"{name}-drawing")],
         ),
     )
+write(
+    "xml-and-xar-active-mime-in-cdata.xml",
+    office_document(WORD, in_cdata=[active_mime_file(packed_macros(detected("word-active-mime-in-cdata")))]),
+)
 write("xml-and-xar-hwpml.hml", hwpml(detected("hwpml-binary-data")))
 write(
     "xml-and-xar-package.xdp",
