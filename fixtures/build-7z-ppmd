@@ -1,0 +1,41 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import struct
+import sys
+import zlib
+
+destination = sys.argv[1]
+SIGNATURE = b"7z\xbc\xaf\x27\x1c\x00\x04"
+TEST_FILE_PACKED_BY_PPMD = bytes.fromhex(
+    "0057dc6e67dd641e7ceaa54c6d3b1f6ced68509a30a9e766556dbed3d4436303"
+    "f7ad1fe14fbac9a795b9e161c3ad4de6a43c25d8a4ef58722b9ac39110a481e000"
+)
+BEFORE_THE_ORDER = bytes.fromhex("0104060001094100070b0100012303040105")
+BEHIND_THE_MEMORY = bytes.fromhex(
+    "0c4400080a013ccf5168000005011906000000000000111500650069006300610072002e0063006f006d0000"
+    "00150601002080a4810000"
+)
+MEBIBYTE = 1 << 20
+ORDER_AND_MEMORY_OF_EACH_LEVEL = {
+    5: (6, 16 * MEBIBYTE),
+    7: (16, 64 * MEBIBYTE),
+    8: (24, 128 * MEBIBYTE),
+    9: (32, 256 * MEBIBYTE),
+}
+
+
+def archive(order, memory):
+    header = BEFORE_THE_ORDER + struct.pack("<BI", order, memory) + BEHIND_THE_MEMORY
+    start = struct.pack("<QQI", len(TEST_FILE_PACKED_BY_PPMD), len(header), zlib.crc32(header))
+    return SIGNATURE + struct.pack("<I", zlib.crc32(start)) + start + TEST_FILE_PACKED_BY_PPMD + header
+
+
+for level, (order, memory) in ORDER_AND_MEMORY_OF_EACH_LEVEL.items():
+    with open(f"{destination}/7z-ppmd-level-{level}.7z", "wb") as file:
+        file.write(archive(order, memory))
+PYTHON

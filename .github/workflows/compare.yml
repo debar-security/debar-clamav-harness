@@ -131,6 +131,7 @@ on:
           small-gifs (GIF pictures of a few pixels a side, to scan with the databases
           fixtures/small-gifs-databases), long-searches (web pages whose regular expression searches
           are long, and look-alikes with nothing to find),
+          7z-ppmd (7z archives packed with PPMd that declare the model memory of 7-Zip's levels),
           behind-an-end (archives and documents with an object directly behind their end, and the
           look-alikes that hold none), switches (a file for each thing a line of a .cfg database
           turns off or changes, to scan with the databases fixtures/switches-off-databases or
