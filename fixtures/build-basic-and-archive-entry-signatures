@@ -82,6 +82,28 @@ write("of-a-page.html", PAGE)
 write("of-a-page-in-mail.eml",
       b"From: a@sender.test\nSubject: news\nMIME-Version: 1.0\nContent-Type: text/html\n"
       b"Content-Transfer-Encoding: base64\n\n" + base64.encodebytes(PAGE))
+
+
+def attachment(headers, content):
+    return b"--b\nContent-Type: " + headers + b"\nContent-Transfer-Encoding: base64\n\n" + base64.encodebytes(content)
+
+
+FORWARDED = b"From: c@sender.test\nSubject: news\nContent-Type: text/plain\n\nplain words\n"
+write("of-attachments.eml",
+      b"From: a@sender.test\nSubject: news\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=b\n\n"
+      b"--b\nContent-Type: text/plain\n\n" + WORDS + b"--b\nContent-Type: text/html\n\n" + PAGE
+      + attachment(b'application/octet-stream; name="invoice (1).txt"', FIRST)
+      + attachment(b"application/octet-stream\nContent-Disposition: attachment; "
+                   b"filename*=utf-8''second%20invoice.txt", SECOND)
+      + attachment(b'application/zip; name="=?utf-8?B?cGFja2VkLnppcA==?="', zip_of([(b"first.txt", FIRST, 0, first, first)]))
+      + attachment(b"application/octet-stream\nContent-Disposition: attachment", DIGEST)
+      + attachment(b"message/rfc822", FORWARDED) + b"--b--\n")
+write("of-an-attachment-alone.eml",
+      b"From: a@sender.test\nSubject: news\nMIME-Version: 1.0\nContent-Type: application/octet-stream; "
+      b"name=alone.txt\nContent-Transfer-Encoding: base64\n\n" + base64.encodebytes(FIRST))
+write("of-a-saved-web-page.mht",
+      b"MIME-Version: 1.0\nContent-Type: multipart/related; boundary=b\n\n"
+      + attachment(b"text/html\nContent-Location: page.html\nContent-Disposition: inline; filename=page.html", PAGE) + b"--b--\n")
 write("of-entries.zip", zip_of([(b"first.txt", FIRST, 0, first, first),
                                 (b"second.txt", SECOND, 0, second, second)]))
 write("of-entries-listed-otherwise.zip", zip_of([(b"first.txt", FIRST, 0, first, 0x01020304)]))

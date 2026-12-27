@@ -1,0 +1,19 @@
+# container signatures
+Own.Cdb.Any:*:*:^invoice__1_\.txt$:39:39:0:0:77:*
+Own.Cdb.Mail:CL_TYPE_MAIL:*:*:*:*:*:*:*:*
+Own.Cdb.Page:CL_TYPE_MHTML:*:^page\.html$:*:*:*:*:*:*
+Own.Cdb.Alone:CL_TYPE_MAIL:*:^alone\.txt$:39:*:*:*:*:*
+Own.Cdb.Extended:CL_TYPE_MAIL:*:^second_invoice\.txt$:*:15:0:*:*:*
+Own.Cdb.EncodedWord:CL_TYPE_MAIL:*:^packed\.zip$:*:*:*:*:*:*
+Own.Cdb.InTheZip:CL_TYPE_ZIP:*:^first\.txt$:*:39:*:*:*:*
+Own.Cdb.NoName:CL_TYPE_MAIL:*:^attachment$:*:*:*:*:*:*
+Own.Cdb.NoNameButADisposition:CL_TYPE_MAIL:*:^unknown$:32:*:*:*:*:*
+Own.Cdb.Shown:CL_TYPE_MAIL:*:^mixedtextportion$:*:*:*:*:*:*
+Own.Cdb.Attached:CL_TYPE_MAIL:*:^textportion$:*:*:*:*:*:*
+Own.Cdb.Large:CL_TYPE_MAIL:500-0:*:*:*:*:*:*:*
+Own.Cdb.Small:CL_TYPE_MAIL:0-500:*:*:*:*:*:*:*
+Own.Cdb.RangeOfNone:*:*:*:*:*:*:0-0:*:*
+Own.Cdb.NotADecodedSize:CL_TYPE_MAIL:*:*:53:*:*:*:*:*
+Own.Cdb.NameAsWritten:*:*:invoice \(1\):*:*:*:*:*:*
+Own.Cdb.Encrypted:CL_TYPE_MAIL:*:*:*:*:1:*:*:*
+Own.Cdb.Later:CL_TYPE_MAIL:*:*:*:*:*:1:*:*
