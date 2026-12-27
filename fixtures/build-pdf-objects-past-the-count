@@ -15,6 +15,7 @@ from deflate_blocks import code, detected, fixed_block, zlib_stream
 OBJECTS_THE_REFERENCE_READS = 65536
 QUIET = b"<< /Quiet 1 >>"
 CATALOGUE, PAGES, PAGE, OWN = 1, 2, 3, 4
+LAST_PAST_THE_COUNT = OWN + OBJECTS_THE_REFERENCE_READS + 1
 FLATE = b"/Filter /FlateDecode"
 LZW = b"/Filter /LZWDecode"
 LZW_CLEAR, LZW_END, LZW_CODES_OF_NINE_BITS = 256, 257, 250
@@ -54,20 +55,25 @@ def pages(*, catalogue=b"", page=b""):
     ]
 
 
-def written_out(objects):
+def written_out(objects, last=None):
     written = bytearray(b"%PDF-1.7\n")
     offsets = []
-    for number, content in enumerate(objects, 1):
+    numbers = [*range(1, len(objects)), last or len(objects)]
+    for number, content in zip(numbers, objects, strict=True):
         offsets.append(len(written))
         written += b"%d 0 obj\n" % number + content + b"\nendobj\n"
     return written, offsets
 
 
-def document(objects):
-    written, offsets = written_out(objects)
-    size = len(objects) + 1
-    table = b"xref\n0 %d\n0000000000 65535 f \n" % size + b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
-    trailer = b"trailer\n<< /Size %d /Root %d 0 R >>\n" % (size, CATALOGUE)
+def document(objects, last=None):
+    last = last or len(objects)
+    written, offsets = written_out(objects, last)
+    *earlier, of_the_last = (b"%010d 00000 n \n" % offset for offset in offsets)
+    numbers_are_left_out = last > len(objects)
+    first_run = len(objects) + (not numbers_are_left_out)
+    table = b"xref\n0 %d\n0000000000 65535 f \n" % first_run + b"".join(earlier)
+    table += b"%d 1\n" % last * numbers_are_left_out + of_the_last
+    trailer = b"trailer\n<< /Size %d /Root %d 0 R >>\n" % (last + 1, CATALOGUE)
     return written + table + trailer + b"startxref\n%d\n%%%%EOF\n" % len(written)
 
 
@@ -101,9 +107,9 @@ def a_script_naming_an_earlier_stream(quiet, last):
     return document([*pages(catalogue=b"/OpenAction %d 0 R" % last), earlier, *quiet, names_a_script(OWN)])
 
 
-def a_script_an_earlier_object_names(quiet, last):
+def a_script_an_earlier_object_names(quiet, _):
     later = stream(LZW, lzw(detected("a script written behind the object that names it")))
-    return document([*pages(catalogue=b"/OpenAction %d 0 R" % OWN), names_a_script(last), *quiet, later])
+    return document([*pages(catalogue=b"/OpenAction %d 0 R" % OWN), names_a_script(LAST_PAST_THE_COUNT), *quiet, later], LAST_PAST_THE_COUNT)
 
 
 def a_script_named_in_an_object_stream(quiet, _):

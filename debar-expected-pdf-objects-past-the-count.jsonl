@@ -1,3 +1,4 @@
+{"kind":"extra_object_required","input":"1c45f2b604ae2bf9f683443d7d4dad08029ebab71dd61094222c07cccdf43abc","debar_path":["cbe64a64e1dae1cc510bc02999223a6b4992dba54061168224583f4d4c7ffb47"],"detections":[]}
 {"kind":"extra_object_required","input":"1c45f2b604ae2bf9f683443d7d4dad08029ebab71dd61094222c07cccdf43abc","debar_path":["b7c219833d3d53faf5495bf25c8b4d306c67befe0f27ba9ead063eb09a6a603a"],"detections":["Win.Trojan.Trivial-1"]}
 {"kind":"extra_object_required","input":"00b905b6fafc6a8ba4f90232d34082ff90dcaa6383a36b3d6af4b74bb1c5ac18","debar_path":["11600b7315a8b952f43083e23a4523036f10e469a0b3786bf4157d775360ebca"],"detections":[]}
 {"kind":"extra_object_required","input":"ee291ce1a41261d73bbca241f053ea9541927c2f563050a542f682e803c2f55c","debar_path":["fc08e89cc7c3f1c950b8e7e9b277b4a45c472afdfa81301b3571a4f525ad3f2d"],"detections":["Win.Trojan.Trivial-1"]}
