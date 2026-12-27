@@ -27,6 +27,7 @@ const DOCKER: &str = r#"#!/bin/sh
 set -eu
 here="$(dirname "$0")"
 type=null
+given=" $* "
 case "$1" in
     create) echo databases; exit ;;
     cp) touch "$3/main.cvd"; exit ;;
@@ -44,7 +45,13 @@ while [ $# -gt 0 ]; do
             esac
             shift
             ;;
-        --input-type) type="\"$2\"" && shift ;;
+        --input-type)
+            for wanted in ${AS_DATA_WANTS}; do
+                case "$given" in *" $wanted "*) ;; *) exit 1 ;; esac
+            done
+            case "$given" in *" --first-match "*) exit 1 ;; esac
+            type="\"$2\"" && shift
+            ;;
         *"${UNREPORTED}") shift ;;
         /input/*)
             "$here/scan" reference "$input/${1#/input/}" "$reports/${2#/reports/}" "$type"
@@ -102,6 +109,10 @@ impl Scratch {
                 format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
             )
             .env("UNREPORTED", unreported)
+            .env(
+                "AS_DATA_WANTS",
+                "--alert-exceeds-max --max-files --max-scan-size --max-file-size --max-recursion --disable-cache",
+            )
             .output()
             .unwrap();
         (output, fs::read_to_string(&failures).ok())

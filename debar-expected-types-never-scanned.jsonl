@@ -5,3 +5,5 @@
 {"kind":"detection_required","input":"7e81f2b4d1d2885aa42beb768af08e95d07cf03e43ca38ea67113624608965e2","path":[],"signature":"Win.Trojan.Trivial-1"}
 {"kind":"detection_required","input":"7e57cbf28e6a174bb940690ef6f037fb0d7f76371864d90df2df4725d4807dc9","path":[],"signature":"Win.Trojan.Trivial-1"}
 {"kind":"detection_required","input":"832501fd785e0cba72d8465cd8737f77c1fd7a1e35c05fabb767e37e6160d31f","path":[],"signature":"Win.Trojan.Trivial-1"}
+{"kind":"detection_only_in_debar_required","input":"b81da7d62c138a5b440f2471fac65060fc3fa2ba959a7df2d151c67514a5e154","debar_path":["aed0b0dc26249009aa702cd73670ab353dbe766df323a2a6e05c36c946031094"],"signature":"Win.Trojan.Trivial-1"}
+{"kind":"detection_only_in_debar_required","input":"7d3d42bf917824261cfbb0048dbfb90bbc599ad16154b01353f6daca40998dd4","debar_path":["f2dbc8e413bca882682e1ccfd42f7c9eb76f63cab59a715641ffe3211e1ccf35","f2c9a8d794926788200ff0e0df3f1fdf1181c6c85c813f6fd31b35a2ad782ed1"],"signature":"Win.Trojan.Trivial-1"}

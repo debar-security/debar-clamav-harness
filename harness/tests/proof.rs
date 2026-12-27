@@ -4716,3 +4716,36 @@ fn another_name_than_the_reference_reported_without_every_match_is_never_proved_
     );
     assert_eq!(reference.scanned_as_data(), BTreeSet::new());
 }
+
+#[test]
+fn the_type_explains_a_miss_only_where_every_identical_sibling_is_left_out_for_it() {
+    let siblings = |never_scanned: &[usize], second: &[&'static str]| {
+        a_recording_never_scanned().scanning(
+            ARCHIVE,
+            sees(
+                Verdict::StrongIndicator,
+                &[
+                    (ARCHIVE, None, &[]),
+                    (RECORDING, Some(0), &[]),
+                    (RECORDING, Some(0), second),
+                ],
+            )
+            .never_scanning(never_scanned),
+        )
+    };
+    assert_eq!(
+        proof_on_the_recording_in_an_archive("siblings", &siblings(&[1, 2], &[])),
+        proved_as_data()
+    );
+    for (never_scanned, second) in [(&[1][..], &[][..]), (&[1][..], &[GENERIC][..])] {
+        let reference = siblings(never_scanned, second);
+        assert_eq!(
+            proof_on_the_recording_in_an_archive("a-sibling-scanned", &reference),
+            Proof::NotConfirmed(Unconfirmed::NotReportedInWholeInput {
+                object: content_of(RECORDING),
+                reported: BTreeSet::new(),
+            })
+        );
+        assert_eq!(reference.scanned_as_data(), BTreeSet::new());
+    }
+}
