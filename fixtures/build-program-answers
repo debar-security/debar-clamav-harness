@@ -1,0 +1,157 @@
+#!/bin/sh
+set -eu
+
+usage="usage: build-program-answers DESTINATION | build-program-answers --databases DIRECTORY"
+what=inputs
+if [ "${1:?$usage}" = --databases ]; then
+    what=databases
+    shift
+fi
+destination="${1:?$usage}"
+mkdir -p "$destination"
+
+python3 -I - "$what" "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import io
+import pathlib
+import struct
+import sys
+import zipfile
+
+what, destination, fixtures = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(fixtures))
+from signature_programs import BLOCK_BYTES, CALLS, NULL, OF_THE_FRAME, InABlock, asking
+
+ASKS_FOR_AN_ANSWER = b"ASKS-FOR-AN-ANSWER"
+ASKS_FOR_THE_SCANS_OPTIONS = b"ASKS-FOR-THE-SCANS-OPTIONS"
+ASKS_FOR_THE_DATABASES_OPTIONS = b"ASKS-FOR-THE-DATABASES-OPTIONS"
+ASKS_WHERE_IT_LAY = b"ASKS-WHERE-IT-LAY"
+ONLY_IN_WHAT_IS_UNPACKED = b"UNPACKEDUNPACKED"
+MINUS_ONE = -1
+NOTHING = 0
+
+ANSWERED_ANYHOW = {
+    "running_on_jit": (90, "i", NOTHING), "json_is_active": (92, "i", NOTHING),
+    "json_get_type": (94, "ii", MINUS_ONE), "json_get_array_length": (95, "ii", MINUS_ONE),
+    "json_get_array_idx": (96, "iii", MINUS_ONE), "json_get_string_length": (97, "ii", MINUS_ONE),
+    "json_get_boolean": (99, "ii", MINUS_ONE), "json_get_int": (100, "ii", MINUS_ONE),
+    "pdf_get_obj_num": (77, "i", MINUS_ONE), "pdf_get_flags": (78, "i", MINUS_ONE),
+    "pdf_set_flags": (79, "ii", MINUS_ONE), "pdf_lookupobj": (80, "ii", MINUS_ONE),
+    "pdf_getobjsize": (81, "ii", NOTHING), "pdf_getobjid": (83, "ii", MINUS_ONE),
+    "pdf_getobjflags": (84, "ii", MINUS_ONE), "pdf_setobjflags": (85, "iii", MINUS_ONE),
+    "pdf_get_offset": (86, "ii", MINUS_ONE), "pdf_get_phase": (87, "i", NOTHING),
+    "pdf_get_dumpedobjid": (88, "i", MINUS_ONE),
+}
+GIVEN_A_TEXT = {
+    **{called: (*CALLS[called], NOTHING) for called in CALLS if called.startswith("trace_")},
+    "engine_scan_options_ex": (101, "ipi", NOTHING),
+    "disable_bytecode_if": (73, "ipii", MINUS_ONE), "disable_jit_if": (74, "ipii", MINUS_ONE),
+    "json_get_object": (93, "ipii", MINUS_ONE), "json_get_string": (98, "ipii", MINUS_ONE),
+}
+ASKED_AT_EVERY_EDGE = ("trace_op", "engine_scan_options_ex", "json_get_string")
+TEXTS = {
+    "whole": (InABlock(), BLOCK_BYTES, True), "one-past-its-end": (InABlock(), BLOCK_BYTES + 1, False),
+    "nothing-of-it": (InABlock(), 0, True), "nothing-behind-it": (InABlock(BLOCK_BYTES), 0, False),
+    "null": (NULL, 0, False), "less-than-nothing": (InABlock(), -1, False), "as-long-as-can-be": (InABlock(), 2**31 - 1, False),
+}
+EVERY_CALL = {
+    **CALLS, **{called: (place, shape) for called, (place, shape, _) in {**ANSWERED_ANYHOW, **GIVEN_A_TEXT}.items()},
+    "engine_scan_options": (68, "i"), "engine_db_options": (69, "i"), "get_file_reliability": (91, "i"),
+    "pdf_getobj": (82, "pii"),
+}
+NUMBERS = [
+    ("test1.both", ("test1", 0xF00DBEEF, 0xBEEFF00D), 0x12345678), ("test1.swapped", ("test1", 0xBEEFF00D, 0xF00DBEEF), 0x55),
+    ("test1.only-the-first", ("test1", 0xF00DBEEF, 0), 0x55), ("test1.only-the-second", ("test1", 0, 0xBEEFF00D), 0x55),
+    ("test2.it", ("test2", 0xF00D), 0xD00F), ("test2.more", ("test2", 0x1F00D), 0x5555),
+    ("pdf_getobj.one-byte", ("pdf_getobj", 0, 1), NOTHING), ("pdf_getobj.many-bytes", ("pdf_getobj", 5, 2**31 - 1), NOTHING),
+]
+DEFAULT_OPTIONS = 0x3406237
+SCAN_OPTIONS = {
+    "default": DEFAULT_OPTIONS, "every-match": DEFAULT_OPTIONS | 0x200000, "alert": DEFAULT_OPTIONS | 0x100,
+    "every-match-and-alert": DEFAULT_OPTIONS | 0x200100, "raw": 0, "raw-and-every-match": 0x200000,
+}
+DATABASE_OPTIONS = {"signed-only": 0x240A, "unsigned-too": 0xA40A}
+ORIGINS = {"as-given": 0, "inside-another": 1, "unpacked": 2}
+
+
+def trigger(name, *patterns):
+    expression = "|".join(map(str, range(len(patterns))))
+    return ";".join([f"Trigger.{name}", "Engine:56-255,Target:0", expression, *(pattern.hex() for pattern in patterns)])
+
+
+def programs():
+    for name, question, answer in NUMBERS:
+        yield f"Answer.{name}", question, answer, (ASKS_FOR_AN_ANSWER,)
+    for called, (_, shape, answer) in ANSWERED_ANYHOW.items():
+        for given in ((0, -1) if len(shape) > 1 else (0,)):
+            arguments = (given,) * (len(shape) - 1)
+            yield f"Answer.{called}" + f".{given}" * bool(arguments), (called, *arguments), answer, (ASKS_FOR_AN_ANSWER,)
+    for called, (_, shape, answer) in GIVEN_A_TEXT.items():
+        for edge, (pointer, length, answered) in TEXTS.items():
+            if called in ASKED_AT_EVERY_EDGE or edge in ("whole", "one-past-its-end"):
+                question = (called, pointer, length, *(0,) * (len(shape) - 3))
+                yield (f"{'Answer' if answered else 'RanPast'}.{called}.{edge}", question,
+                       answer if answered else None, (ASKS_FOR_AN_ANSWER,))
+    yield "Answer.trace_op.of-the-frame", ("trace_op", OF_THE_FRAME, 3), NOTHING, (ASKS_FOR_AN_ANSWER,)
+    yield "RanPast.json_get_string.of-the-frame", ("json_get_string", OF_THE_FRAME, 3, 0), None, (ASKS_FOR_AN_ANSWER,)
+    for called, answers, mark in (("engine_scan_options", SCAN_OPTIONS, ASKS_FOR_THE_SCANS_OPTIONS),
+                                  ("engine_db_options", DATABASE_OPTIONS, ASKS_FOR_THE_DATABASES_OPTIONS)):
+        for case, answer in answers.items():
+            yield f"Answer.{called}.{case}", (called,), answer, (mark,)
+    for case, answer in ORIGINS.items():
+        yield (f"Answer.get_file_reliability.{case}", ("get_file_reliability",), answer,
+               (ASKS_WHERE_IT_LAY, ONLY_IN_WHAT_IS_UNPACKED))
+
+
+def executable(content):
+    file = bytearray(0x600)
+    file[:2] = b"MZ"
+    struct.pack_into("<I", file, 0x3C, 0x40)
+    file[0x40:0x44] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", file, 0x44, 0x14C, 1, 0, 0, 0, 0xE0, 0x0102)
+    struct.pack_into("<H", file, 0x58, 0x10B)
+    struct.pack_into("<I", file, 0x68, 0x1000)
+    struct.pack_into("<III", file, 0x74, 0x400000, 0x1000, 0x200)
+    struct.pack_into("<II", file, 0x90, 0x2000, 0x200)
+    struct.pack_into("<H", file, 0x9C, 3)
+    struct.pack_into("<I", file, 0xB4, 16)
+    struct.pack_into("<8sIIIIIIHHI", file, 0x138, b".text", 0x400, 0x1000, 0x400, 0x200, 0, 0, 0, 0, 0x60000020)
+    file[0x200:0x210] = b"\xc3" * 16
+    file[0x220:0x220 + len(content)] = content
+    return bytes(file)
+
+
+def archive(name, content):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as held:
+        held.writestr(zipfile.ZipInfo(name), content, compress_type=zipfile.ZIP_DEFLATED)
+    return out.getvalue()
+
+
+def inputs():
+    asks = executable(ASKS_WHERE_IT_LAY)
+    another = executable(b"another") + b"B" * 300
+    packed = (fixtures / "upx/synthetic-nrv2b-rebuilt.exe").read_bytes()
+    return {
+        "asks-for-an-answer.txt": ASKS_FOR_AN_ANSWER + b" of every call\n",
+        "asks-for-the-scans-options.txt": ASKS_FOR_THE_SCANS_OPTIONS + b" and no more\n",
+        "asks-for-the-databases-options.txt": ASKS_FOR_THE_DATABASES_OPTIONS + b" and no more\n",
+        "itself.exe": asks,
+        "in-an-executable.exe": another + asks,
+        "in-an-executable-in-an-archive.zip": archive("a.exe", another + asks),
+        "in-an-archive.zip": archive("a.exe", asks),
+        "in-an-archive-behind-an-executable.exe": another + archive("a.txt", ASKS_WHERE_IT_LAY * 9),
+        "behind-a-picture.gif": b"GIF89a" + bytes(506) + asks,
+        "unpacked.exe": packed,
+        "unpacked-in-an-executable.exe": another + packed,
+    }
+
+
+if what == "databases":
+    for name, question, answer, patterns in programs():
+        written = asking(name, question, answer, trigger(name, *patterns), EVERY_CALL)
+        (destination / f"{name}.cbc").write_text(written)
+else:
+    for name, content in inputs().items():
+        (destination / f"program-answers-{name}").write_bytes(content)
+PYTHON

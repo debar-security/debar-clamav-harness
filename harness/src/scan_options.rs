@@ -46,7 +46,8 @@ const REFERENCE_DEFAULT_MAX_SCAN_SIZE: u64 = 400 * 1024 * 1024;
 const REFERENCE_LARGEST_MAX_FILE_SIZE: u64 = 2_147_483_645;
 const RAW_ONLY: &str = "--raw-only";
 const ALERT_EXCEEDS_MAX: &str = "--alert-exceeds-max";
-const OPTIONS_ALONE: [&str; 2] = [RAW_ONLY, ALERT_EXCEEDS_MAX];
+const UNSIGNED_PROGRAMS: &str = "--unsigned-programs";
+const OPTIONS_ALONE: [&str; 3] = [RAW_ONLY, ALERT_EXCEEDS_MAX, UNSIGNED_PROGRAMS];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScanOptions {
@@ -163,6 +164,12 @@ impl ScanOptions {
             words.push(raised.to_owned());
         }
         words.extend(PROOF_FLAGS.iter().map(|flag| (*flag).to_owned()));
+        words.extend(
+            self.words
+                .iter()
+                .filter(|word| *word == UNSIGNED_PROGRAMS)
+                .cloned(),
+        );
         Some(words)
     }
 
