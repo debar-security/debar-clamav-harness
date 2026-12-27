@@ -100,7 +100,9 @@ on:
           packed-executables (32-bit Windows executables packed by UPX, and the reference's own
           samples of each packer it unpacks, decoded from its pinned source), own-types (archives
           before, beside and after the marks of an operator's own file types, to scan with the
-          databases fixtures/own-types-databases), mail-links (messages with links for each
+          databases fixtures/own-types-databases), basic-and-archive-entry-signatures (files,
+          a page and archives for each condition of a .db, .sdb, .zmd or .rmd line, to scan with
+          the databases fixtures/basic-and-archive-entry-databases), mail-links (messages with links for each
           kind of line in the lists of monitored and allowed addresses, and others no line
             reports, to scan with the databases fixtures/mail-links-databases), disk-images (ISO 9660 and
             UDF disk images with files the reference leaves out, and those it reads whole), pdf-streams (PDFs with an
@@ -116,11 +118,16 @@ on:
           form whose files both scanners read), symbian-content (packages of both forms holding what
           the reference leaves out, and others that hold nothing of it), install-shield (InstallShield packages, records
           and cabinets both scanners read), install-shield-content (setup streams, cabinets and
-          others holding what the reference leaves out, and some that hold nothing of it), old-archives (ARJ,
+          others holding what the reference leaves out, and some that hold nothing of it), zip-read-by-programs
+          (ZIP archives with a member programs in use extract and the reference does not, and the
+          look-alikes that hold none), old-archives (ARJ,
           LHA, EGG and ALZ archives, whole, damaged and with parts the reference leaves out), xml-and-xar (Word and
           Excel 2003 XML, HWPML and XDP documents and XAR archives with content the reference
           leaves out, and those it reads whole, to scan with the databases
-          fixtures/xml-and-xar-databases),
+          fixtures/xml-and-xar-databases), odd-pages (web pages in unusual spellings, to scan with
+          the databases fixtures/odd-pages-databases), nested-kinds (files within files, to scan with
+          the databases fixtures/nested-kinds-databases), several-programs (archives of executables
+          that keep a bytecode program busy for long, before one another program names),
           behind-an-end (archives and documents with an object directly behind their end, and the
           look-alikes that hold none), switches (a file for each thing a line of a .cfg database
           turns off or changes, to scan with the databases fixtures/switches-off-databases or
