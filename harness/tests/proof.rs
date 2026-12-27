@@ -2445,9 +2445,13 @@ const BINHEX_FILE: &[u8] = b"(This file must be converted with BinHex 4.0) two s
 const BINHEX_PART: &[u8] = b"the data fork of the second stream";
 const SYMBIAN_FILE: &[u8] = b"\x7a\x1a\x20\x10 a package of Symbian 9";
 const SYMBIAN_PART: &[u8] = b"a file of the package of Symbian 9";
+const ACTIVE_MIME_FILE: &[u8] = b"ActiveMime the macros of a page";
+const ACTIVE_MIME_DOCUMENT: &[u8] = b"the document that holds the macros";
+const FLASH_FILE: &[u8] = b"FWS a movie that carries a file";
+const FLASH_FILE_CARRIED: &[u8] = b"the file the movie carries";
 const INSTALL_SHIELD_FILE: &[u8] = b"ISSetupStream\0 the files of a setup";
 const INSTALL_SHIELD_PART: &[u8] = b"a file of the setup stream";
-const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 8] = [
+const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 10] = [
     (Extractor::TnefContent, TNEF_FILE, TNEF_BODY),
     (Extractor::HelpFileParts, HELP_FILE, HELP_FILE_STRETCH),
     (Extractor::SzddContent, SZDD_FILE, SZDD_CONTENT),
@@ -2464,6 +2468,12 @@ const CONTENT_ONLY_DEBAR_READS: [(Extractor, &[u8], &[u8]); 8] = [
         INSTALL_SHIELD_PART,
     ),
     (Extractor::SymbianContent, SYMBIAN_FILE, SYMBIAN_PART),
+    (
+        Extractor::ActiveMimeContent,
+        ACTIVE_MIME_FILE,
+        ACTIVE_MIME_DOCUMENT,
+    ),
+    (Extractor::FlashContent, FLASH_FILE, FLASH_FILE_CARRIED),
 ];
 
 #[test]

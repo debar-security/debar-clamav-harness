@@ -2157,10 +2157,12 @@ const SZDD_TYPE: &str = "CL_TYPE_MSSZDD";
 const ONENOTE_TYPE: &str = "CL_TYPE_ONENOTE";
 const BINHEX_TYPE: &str = "CL_TYPE_BINHEX";
 const SYMBIAN_TYPE: &str = "CL_TYPE_SIS";
+const ACTIVE_MIME_TYPE: &str = "CL_TYPE_BINARY_DATA";
+const FLASH_TYPE: &str = "CL_TYPE_SWF";
 const INSTALL_SHIELD_TYPE: &str = "CL_TYPE_ISHIELD_MSI";
 const BZIP2_TYPE: &str = "CL_TYPE_BZ";
 const XZ_TYPE: &str = "CL_TYPE_XZ";
-const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor, &str); 9] = [
+const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor, &str); 11] = [
     (
         TNEF_TYPE,
         "tnef-content",
@@ -2210,13 +2212,25 @@ const CONTENT_ONLY_DEBAR_READS: [(&str, &str, Extractor, &str); 9] = [
         include_str!("../../debar-additions-symbian.jsonl"),
     ),
     (
+        ACTIVE_MIME_TYPE,
+        "active-mime-content",
+        Extractor::ActiveMimeContent,
+        include_str!("../../debar-additions-active-mime.jsonl"),
+    ),
+    (
+        FLASH_TYPE,
+        "flash-content",
+        Extractor::FlashContent,
+        include_str!("../../debar-additions-flash.jsonl"),
+    ),
+    (
         INSTALL_SHIELD_TYPE,
         "install-shield-content",
         Extractor::InstallShieldContent,
         include_str!("../../debar-additions-install-shield.jsonl"),
     ),
 ];
-const ADDITIONS_OF_ONE_JOB: [(&str, &str); 3] = [
+const ADDITIONS_OF_ONE_JOB: [(&str, &str); 5] = [
     (
         BINHEX_TYPE,
         include_str!("../../debar-additions-binhex.jsonl"),
@@ -2224,6 +2238,14 @@ const ADDITIONS_OF_ONE_JOB: [(&str, &str); 3] = [
     (
         SYMBIAN_TYPE,
         include_str!("../../debar-additions-symbian.jsonl"),
+    ),
+    (
+        ACTIVE_MIME_TYPE,
+        include_str!("../../debar-additions-active-mime.jsonl"),
+    ),
+    (
+        FLASH_TYPE,
+        include_str!("../../debar-additions-flash.jsonl"),
     ),
     (
         INSTALL_SHIELD_TYPE,
@@ -2416,6 +2438,8 @@ fn only_a_mail_part_is_admitted_without_naming_the_type_of_its_container_and_it_
         "tnef-content",
         "zip-member-listed-behind-bytes",
         "compressed-streams",
+        "active-mime-content",
+        "flash-content",
         "rar-extra-content",
         "rar-ending-an-unsearched-object",
         "upx-lzma-image",

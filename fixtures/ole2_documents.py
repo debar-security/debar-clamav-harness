@@ -131,6 +131,12 @@ def filler(length, seed):
     return (line * (length // len(line) + 1))[:length]
 
 
+def document_with_a_signature_across_two_sectors(signature, seed, length=5000):
+    before = 512 - len(signature) // 2
+    contents = filler(before, seed) + signature + filler(length - before, f"after {seed}")
+    return ole2_document(Stream("Contents", contents, last_sector_first=True))
+
+
 def deflated(contents, block_bytes=LONGEST_STORED_BLOCK):
     blocks = b""
     for at in range(0, max(len(contents), 1), block_bytes):

@@ -1203,6 +1203,49 @@ jobs:
           test ! -e "$none/symbian-content.stopped"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Credit only what the extractors of ActiveMime and Flash files are sure of, with the image's own Python
+        run: |
+          for kind in active-mime-content flash-content; do
+            docker run --rm --network none \
+              --volume "$PWD/observer/test-independent-$kind:/test-independent-$kind:ro" \
+              --volume "$PWD/fixtures:/fixtures:ro" \
+              --entrypoint /usr/bin/python3 "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" \
+              -I "/test-independent-$kind" "/usr/local/bin/independent-$kind" /fixtures
+          done
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: Find what an ActiveMime file packs and a Flash file carries, never in a file that is neither
+        run: |
+          for kind in active-mime-content flash-content; do
+            input="$RUNNER_TEMP/$kind-input"
+            extracted="$RUNNER_TEMP/$kind-extracted"
+            mkdir -p "$input" "$extracted"
+            chmod 777 "$extracted"
+            "fixtures/build-$kind" "$input"
+            set --
+            for name in $(ls "$input"); do set -- "$@" "/input/$name" "/extracted/$name"; done
+            docker run --rm --network none --volume "$input:/input:ro" --volume "$extracted:/extracted" \
+              --entrypoint /usr/local/bin/independent-extract "$IMAGE:$GITHUB_SHA-$ARCHITECTURE" "$@"
+            jq --raw-output 'select(.debar_path | length == 1) | [.input, .debar_path[0]] | @tsv' "debar-expected-$kind.jsonl" > "$RUNNER_TEMP/$kind-expected"
+            test -s "$RUNNER_TEMP/$kind-expected"
+            while read -r file content; do
+              name="$(cd "$input" && sha256sum -- * | awk -v input="$file" '$1 == input { print $2 }')"
+              find "$extracted/$name/$kind" -type f -exec sha256sum {} + | cut -d ' ' -f 1 | grep --quiet "^$content$"
+            done < "$RUNNER_TEMP/$kind-expected"
+          done
+          grep --quiet cut-short "$RUNNER_TEMP/active-mime-content-extracted/active-mime-content-cut.mso/active-mime-content.failed"
+          grep --quiet cut-short "$RUNNER_TEMP/flash-content-extracted/flash-content-cut.swf/flash-content.failed"
+          keys="$RUNNER_TEMP/active-mime-content-extracted/active-mime-content-none-in-keys-alone.mso"
+          test -f "$keys/active-mime-content.opened"
+          test -z "$(find "$keys/active-mime-content" -type f)"
+          neither="$RUNNER_TEMP/active-mime-content-extracted/active-mime-content-none-in-a-text.txt"
+          test -f "$neither/extraction.finished"
+          for kind in active-mime-content flash-content; do
+            test ! -e "$neither/$kind.opened"
+            test ! -e "$neither/$kind.stopped"
+          done
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
       - name: Credit only what the extractor of InstallShield setups is sure of, with the image's own Python
         run: |
           docker run --rm --network none \
