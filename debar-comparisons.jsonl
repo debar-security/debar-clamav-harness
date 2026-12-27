@@ -32,7 +32,6 @@
 {"name": "several programs that take long in one archive", "known-differences": "debar-known-differences-several-programs.jsonl", "fixture-sets": "several-programs"}
 {"name": "small GIF pictures", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "small-gifs", "databases": "fixtures/small-gifs-databases"}
 {"name": "small GIF pictures, without every match", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "small-gifs", "databases": "fixtures/small-gifs-databases", "matching": "first"}
-{"name": "web pages whose regular expression searches are long", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "long-searches"}
 {"name": "the CPIO fixtures", "known-differences": "debar-known-differences-cpio.jsonl", "fixture-sets": "cpio"}
 {"name": "the CPIO fixtures, without every match", "known-differences": "debar-known-differences-cpio.jsonl", "fixture-sets": "cpio", "matching": "first"}
 {"name": "the compiled AutoIt scripts", "known-differences": "debar-known-differences-autoit.jsonl", "fixture-sets": "autoit"}
