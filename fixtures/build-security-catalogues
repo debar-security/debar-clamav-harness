@@ -1,0 +1,276 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+databases="${2:-}"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$databases" <<'PYTHON'
+import hashlib
+import io
+import struct
+import sys
+import zipfile
+
+destination, databases = sys.argv[1:]
+MARKER = b"MARKER THAT A SIGNATURE OF THE OWN DATABASE FINDS"
+SEQUENCE, SET, OCTETS, INTEGER, NAME = 0x30, 0x31, 4, 2, 0x0C
+SHA256, SHA384, SHA1 = "2.16.840.1.101.3.4.2.1", "2.16.840.1.101.3.4.2.2", "1.3.14.3.2.26"
+RSA, SIGNED_WITH_SHA256 = "1.2.840.113549.1.1.1", "1.2.840.113549.1.1.11"
+SIGNED_DATA, CATALOGUE = "1.2.840.113549.1.7.2", "1.3.6.1.4.1.311.10.1"
+CONTENT_TYPE, MESSAGE_DIGEST = "1.2.840.113549.1.9.3", "1.2.840.113549.1.9.4"
+INDIRECT_DATA, PROGRAM_DATA = "1.3.6.1.4.1.311.2.1.4", "1.3.6.1.4.1.311.2.1.15"
+CATALOGUE_LIST, CATALOGUE_MEMBER = "1.3.6.1.4.1.311.12.1.1", "1.3.6.1.4.1.311.12.1.3"
+CODE_SIGNING, CONSTRAINTS, EXTENDED_USES = "1.3.6.1.5.5.7.3.3", "2.5.29.19", "2.5.29.37"
+
+
+def element(tag, *contents):
+    contents = b"".join(contents)
+    if len(contents) < 0x80:
+        return bytes([tag, len(contents)]) + contents
+    length = len(contents).to_bytes((len(contents).bit_length() + 7) // 8, "big")
+    return bytes([tag, 0x80 | len(length)]) + length + contents
+
+
+def number(value):
+    return element(INTEGER, value.to_bytes(value.bit_length() // 8 + 1, "big"))
+
+
+def kind(dotted):
+    first, second, *others = map(int, dotted.split("."))
+    encoded = bytearray([first * 40 + second])
+    for part in others:
+        groups = [part & 0x7F]
+        while part := part >> 7:
+            groups.append(0x80 | part & 0x7F)
+        encoded += bytes(reversed(groups))
+    return element(6, bytes(encoded))
+
+
+def algorithm(dotted):
+    return element(SEQUENCE, kind(dotted), b"\5\0")
+
+
+def is_prime(candidate):
+    if any(candidate % small == 0 for small in (3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)):
+        return False
+    odd, halvings = candidate - 1, 0
+    while odd % 2 == 0:
+        odd, halvings = odd // 2, halvings + 1
+    for base in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37):
+        power = pow(base, odd, candidate)
+        if power not in (1, candidate - 1) and all(
+            (power := power * power % candidate) != candidate - 1 for _ in range(halvings - 1)
+        ):
+            return False
+    return True
+
+
+def prime_named(name):
+    stretched = b"".join(hashlib.sha256(f"{name} {part}".encode()).digest() for part in range(4))
+    candidate = int.from_bytes(stretched, "big") | 3 << 1022 | 1
+    while not (candidate % 65537 != 1 and is_prime(candidate)):
+        candidate += 2
+    return candidate
+
+
+class Certificate:
+    def __init__(self, name, issuer=None, years=("20", "48"), signs_certificates=False, serial=1):
+        primes = prime_named(name + " p"), prime_named(name + " q")
+        self.modulus = primes[0] * primes[1]
+        self.private = pow(65537, -1, (primes[0] - 1) * (primes[1] - 1))
+        self.name = element(SEQUENCE, element(SET, element(SEQUENCE, kind("2.5.4.3"), element(NAME, name.encode()))))
+        self.serial = serial
+        issuer = issuer or self
+        self.issuer = issuer.name
+        extensions = element(SEQUENCE, kind(CONSTRAINTS), b"\1\1\xff", element(OCTETS, element(SEQUENCE, b"\1\1\xff"[: 3 * signs_certificates])))
+        if not signs_certificates:
+            extensions += element(SEQUENCE, kind(EXTENDED_USES), element(OCTETS, element(SEQUENCE, kind(CODE_SIGNING))))
+        key = element(SEQUENCE, number(self.modulus), number(65537))
+        body = element(
+            SEQUENCE,
+            element(0xA0, number(2)),
+            number(serial),
+            algorithm(SIGNED_WITH_SHA256),
+            self.issuer,
+            element(SEQUENCE, *(element(0x17, f"{year}0101000000Z".encode()) for year in years)),
+            self.name,
+            element(SEQUENCE, algorithm(RSA), element(3, b"\0", key)),
+            element(0xA3, element(SEQUENCE, extensions)),
+        )
+        self.encoded = element(SEQUENCE, body, algorithm(SIGNED_WITH_SHA256), element(3, b"\0", issuer.sign(body)))
+
+    def sign(self, message):
+        digest = element(SEQUENCE, algorithm(SHA256), element(OCTETS, hashlib.sha256(message).digest()))
+        padded = b"\0\1".ljust(255 - len(digest), b"\xff") + b"\0" + digest
+        return pow(int.from_bytes(padded, "big"), self.private, self.modulus).to_bytes(256, "big")
+
+    def rule(self, name, trusted):
+        subject = hashlib.sha1(self.name[2:]).hexdigest()
+        serial = "" if trusted else hashlib.sha1(number(self.serial)[2:]).hexdigest()
+        return f"{name};{int(trusted)};{subject};{serial};{self.modulus:X};010001;1;0;1;;\n"
+
+
+def attribute(name, *values):
+    return element(SEQUENCE, kind(name), element(SET, *values))
+
+
+def entry(program, digest="sha256", stated=None):
+    algorithms = {"sha1": SHA1, "sha256": SHA256, "sha384": SHA384}
+    data = element(SEQUENCE, kind(PROGRAM_DATA), element(SEQUENCE, b"\3\1\0", element(0xA0, element(0xA2, element(0x80)))))
+    value = stated or hashlib.new(digest, digested_part(program)).digest()
+    listed = attribute(INDIRECT_DATA, element(SEQUENCE, data, element(SEQUENCE, algorithm(algorithms[digest]), element(OCTETS, value))))
+    return element(SEQUENCE, element(OCTETS, hashlib.sha1(listed).digest()), element(SET, listed))
+
+
+def catalogue(entries, signer, *others):
+    listed = (
+        element(SEQUENCE, kind(CATALOGUE_LIST))
+        + element(OCTETS, bytes(range(16)))
+        + element(0x17, b"260101000000Z")
+        + algorithm(CATALOGUE_MEMBER)
+        + element(SEQUENCE, *entries)
+    )
+    attributes = attribute(CONTENT_TYPE, kind(CATALOGUE)) + attribute(MESSAGE_DIGEST, element(OCTETS, hashlib.sha256(listed).digest()))
+    signed_by = element(
+        SEQUENCE,
+        number(1),
+        element(SEQUENCE, signer.issuer, number(signer.serial)),
+        algorithm(SHA256),
+        element(0xA0, attributes),
+        algorithm(RSA),
+        element(OCTETS, signer.sign(element(SET, attributes))),
+    )
+    return element(
+        SEQUENCE,
+        kind(SIGNED_DATA),
+        element(
+            0xA0,
+            element(
+                SEQUENCE,
+                number(1),
+                element(SET, algorithm(SHA256)),
+                element(SEQUENCE, kind(CATALOGUE), element(0xA0, element(SEQUENCE, listed))),
+                element(0xA0, *(certificate.encoded for certificate in (signer, *others))),
+                element(SET, signed_by),
+            ),
+        ),
+    )
+
+
+def program(name, wide=False, behind=b""):
+    file = bytearray(0x600)
+    file[:2] = b"MZ"
+    struct.pack_into("<I", file, 0x3C, 0x80)
+    file[0x80:0x84] = b"PE\0\0"
+    optional = 0xF0 if wide else 0xE0
+    struct.pack_into("<HHIIIHH", file, 0x84, 0x8664 if wide else 0x14C, 1, 0, 0, 0, optional, 0x22 if wide else 0x102)
+    struct.pack_into("<H", file, 0x98, 0x20B if wide else 0x10B)
+    for at, field in ((16, 0x1000), (32, 0x1000), (36, 0x200), (56, 0x2000), (60, 0x400), (68, 3)):
+        struct.pack_into("<I", file, 0x98 + at, field)
+    struct.pack_into("<Q" if wide else "<I", file, 0x98 + (24 if wide else 28), 0x400000)
+    struct.pack_into("<I", file, 0x98 + (108 if wide else 92), 16)
+    struct.pack_into("<8sIIIIIIHHI", file, 0x98 + optional, b".text", 0x200, 0x1000, 0x200, 0x400, 0, 0, 0, 0, 0x60000020)
+    words = b"\xc3" + MARKER + name.encode()
+    file[0x400 : 0x400 + len(words)] = words
+    return bytes(file) + behind
+
+
+def digested_part(file):
+    directories = 0x98 + (112 if struct.unpack_from("<H", file, 0x98)[0] == 0x20B else 96)
+    return file[: 0x98 + 64] + file[0x98 + 68 : directories + 32] + file[directories + 40 :]
+
+
+def with_another_checksum(file):
+    return file[: 0x98 + 64] + b"\1\2\3\4" + file[0x98 + 68 :]
+
+
+def zipped(name, contents):
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as file:
+        file.writestr(zipfile.ZipInfo(name), contents, zipfile.ZIP_DEFLATED)
+    return archive.getvalue()
+
+
+FILES = {
+    name + ".exe": program(name, wide="64" in name)
+    for name in (
+        "listed-by-sha-256",
+        "listed-by-sha-1",
+        "listed-of-64-bits",
+        "listed-in-no-catalogue",
+        "listed-by-a-signer-an-intermediate-names",
+        "listed-by-a-signer-no-rule-trusts",
+        "listed-by-an-expired-signer",
+        "listed-by-a-blocked-signer",
+        "listed-in-a-catalogue-changed-since",
+        "listed-in-a-catalogue-cut-short",
+        "listed-before-another-digest",
+        "listed-behind-another-digest",
+    )
+}
+listed = FILES["listed-by-sha-256.exe"]
+FILES |= {
+    "listed-with-bytes-behind.exe": program("with bytes behind", behind=b"32 bytes behind the last section"),
+    "listed-with-another-checksum.exe": with_another_checksum(listed),
+    "listed-and-changed.exe": listed[:-1] + b"!",
+    "listed-and-grown.exe": listed + bytes(8),
+    "listed.zip": zipped("listed.exe", listed),
+    "not-listed.zip": zipped("not-listed.exe", FILES["listed-in-no-catalogue.exe"]),
+    "marker.txt": MARKER,
+}
+for name, contents in FILES.items():
+    with open(f"{destination}/catalogue-{name}", "wb") as file:
+        file.write(contents)
+
+if databases:
+    root = Certificate("Fixture Root", signs_certificates=True)
+    intermediate = Certificate("Fixture Intermediate", root, signs_certificates=True, serial=2)
+    signer = Certificate("Fixture Signer", root, serial=3)
+    named_by_the_intermediate = Certificate("Fixture Signer Below", intermediate, serial=4)
+    expired = Certificate("Fixture Expired Signer", root, years=("20", "21"), serial=5)
+    blocked = Certificate("Fixture Blocked Signer", root, serial=6)
+    stranger = Certificate("Fixture Stranger", signs_certificates=True)
+    of_the_stranger = Certificate("Fixture Signer Of The Stranger", stranger, serial=7)
+
+    def entry_of(name, *digest):
+        return entry(FILES[name + ".exe"], *digest)
+
+    def between(name):
+        return catalogue([entry_of(name)], signer)
+
+    changed = bytearray(between("listed-in-a-catalogue-changed-since"))
+    changed[changed.index(bytes(range(16)))] ^= 1
+    KEPT = {
+        "own.ndb": f"Own.Marker:0:*:{MARKER.hex()}\n".encode(),
+        "own.crb": (root.rule("Own.Root", True) + blocked.rule("Own.Blocked", False)).encode(),
+        "own.cat": catalogue(
+            [
+                entry_of("listed-by-sha-256"),
+                entry_of("listed-by-sha-1", "sha1"),
+                entry_of("listed-of-64-bits"),
+                entry_of("listed-with-bytes-behind"),
+            ],
+            signer,
+        ),
+        "own-intermediate.cat": catalogue(
+            [entry_of("listed-by-a-signer-an-intermediate-names")], named_by_the_intermediate, intermediate
+        ),
+        "own-stranger.cat": catalogue([entry_of("listed-by-a-signer-no-rule-trusts")], of_the_stranger, stranger),
+        "own-expired.cat": catalogue([entry_of("listed-by-an-expired-signer")], expired),
+        "own-blocked.cat": catalogue([entry_of("listed-by-a-blocked-signer")], blocked),
+        "own-changed.cat": bytes(changed),
+        "own-cut-short.cat": between("listed-in-a-catalogue-cut-short")[:-40],
+        "own-another-digest.cat": catalogue(
+            [
+                entry_of("listed-before-another-digest"),
+                entry_of("listed-in-no-catalogue", "sha384"),
+                entry_of("listed-behind-another-digest"),
+            ],
+            signer,
+        ),
+    }
+    for name, contents in KEPT.items():
+        with open(f"{databases}/{name}", "wb") as file:
+            file.write(contents)
+PYTHON

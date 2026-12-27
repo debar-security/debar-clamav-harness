@@ -116,6 +116,8 @@ on:
           programs for each form of an import table, to scan with the databases
           fixtures/import-tables-databases), indicators (files whose
           hashes the .ioc documents of fixtures/indicator-databases state, to scan with those),
+          security-catalogues (Windows programs signed security catalogues list or do not, to scan with the databases
+          fixtures/security-catalogue-databases),
           mail-links (messages with links for each
           kind of line in the lists of monitored and allowed addresses, and others no line
             reports, to scan with the databases fixtures/mail-links-databases), disk-images (ISO 9660 and
