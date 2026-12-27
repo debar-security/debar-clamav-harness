@@ -4,58 +4,27 @@ set -eu
 destination="$1"
 mkdir -p "$destination"
 
-python3 -I - "$destination" <<'PYTHON'
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
 import struct
 import sys
 import zlib
 
-destination = sys.argv[1]
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from deflate_blocks import code, deflated, detected, filler, fixed_block, number
 
-GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
 STORED = 0
 DEFLATED = 8
 ENCRYPTED = 1
-END_OF_BLOCK = 256
-
-
-def code(value, count):
-    return f"{value:0{count}b}"
-
-
-def number(value, count):
-    return code(value, count)[::-1]
-
-
-def literal(byte):
-    return code(0x30 + byte, 8) if byte < 144 else code(0x190 + byte - 144, 9)
-
-
-def fixed_block(text, last):
-    return number(last, 1) + number(1, 2) + "".join(map(literal, text)) + code(0, 7)
-
 
 COPY_FROM_32_KIB_BACK = number(1, 1) + number(1, 2) + code(1, 7) + code(29, 5) + "1" * 13 + code(0, 7)
 BLOCK_WITH_NO_CODE_TO_END_IT = number(1, 1) + number(2, 2) + "0" * 400
 BLOCK_OF_NO_KIND = number(1, 1) + number(3, 2)
 
 
-def deflated(*blocks):
-    bits = "".join(blocks)
-    bits += "0" * (-len(bits) % 8)
-    return bytes(int(bits[at : at + 8][::-1], 2) for at in range(0, len(bits), 8))
-
-
 def damaged(text, damage):
     return deflated(fixed_block(text, 0), damage)
-
-
-def filler(length, seed):
-    line = f"a line of {seed}, which nothing detects. ".encode()
-    return (line * (length // len(line) + 1))[:length]
-
-
-def detected(seed):
-    return filler(600, seed) + GENERIC + filler(200, f"what follows in {seed}")
 
 
 class Member:

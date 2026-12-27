@@ -36,7 +36,8 @@ def finished(text):
 
 
 class Member:
-    def __init__(self, data, method=DEFLATED, size=None, name=b"m", flags=0, local=None, extra=b""):
+    def __init__(self, data, method=DEFLATED, size=None, name=b"m", flags=0, local=None, extra=b"", volume=0):
+        self.volume = volume
         self.data, self.method, self.name, self.flags, self.extra = data, method, name, flags, extra
         self.size = len(TEXT) if size is None else size
         self.local = local or {}
@@ -60,7 +61,7 @@ class Member:
         header = struct.pack(
             "<4sHHHHHHIIIHHHHHII",
             b"PK\x01\x02", 20, 20, self.flags, self.method, 0, 0x21, 0,
-            len(self.data), self.size, len(self.name), 0, 0, 0, 0, 0, offset,
+            len(self.data), self.size, len(self.name), 0, 0, self.volume, 0, 0, offset,
         )
         return header + self.name
 
@@ -153,6 +154,13 @@ class ZipContentBeforeDamage(unittest.TestCase):
         for local in ({"method": STORED}, {"compressed": 5}, {"size": 5}, {"name": b"x"}, {"compressed": 0, "size": 0}):
             with self.subTest(local=local):
                 self.assert_credited(archive(Member(damaged, local=local)), {}, ["1\theaders-disagree"])
+
+    def test_a_member_on_another_volume_is_not_credited_and_the_others_are(self):
+        damaged = flushed(TEXT) + BLOCK_OF_NO_KIND
+        for volume in (1, 0xFFFF):
+            with self.subTest(volume=volume):
+                members = archive(Member(damaged, volume=volume), Member(damaged, name=b"n"))
+                self.assert_credited(members, {"2": TEXT}, ["1\tanother-volume"])
 
     def test_a_member_whose_sizes_follow_its_data_is_credited(self):
         damaged = flushed(TEXT) + BLOCK_OF_NO_KIND

@@ -1,0 +1,59 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from symbian_packages import (
+    END_OF_CONDITION,
+    LATER_VERSION,
+    OLDER_PACKAGE,
+    OTHERWISE,
+    PACKAGE_IN_A_PACKAGE,
+    SHOWN_AS_TEXT,
+    archive,
+    bare,
+    condition,
+    file,
+    older_package,
+    text_of,
+    words,
+)
+
+EICAR = rb"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as written:
+        written.write(content)
+
+
+def detected(about, before=900, after=300):
+    return text_of(before, about) + GENERIC + text_of(after, f"what follows {about}")
+
+
+clean = text_of(1200, "a file with nothing in it")
+one = older_package(file(detected("the only file")))
+
+write("symbian-one-file.sis", one)
+write("symbian-several-files.sis", older_package(file(clean), file(detected("the second file")), file(EICAR)))
+write("symbian-stored-files.sis", older_package(file(clean), file(detected("a stored file")), packed=False))
+write("symbian-text-shown.sis", older_package(file(detected("a text shown before the files"), what=SHOWN_AS_TEXT)))
+write("symbian-in-a-condition.sis", older_package(condition(words(0, 1, 2)), file(detected("a file under a condition")), bare(OTHERWISE), file(clean), bare(END_OF_CONDITION)))
+write("symbian-package-in-a-package.sis", older_package(file(one, what=PACKAGE_IN_A_PACKAGE), packed=False))
+write("symbian-packed-package-in-a-package.sis", older_package(file(clean), file(one, what=PACKAGE_IN_A_PACKAGE)))
+write("symbian-holds-a-zip.sis", older_package(file(archive("member.bin", detected("a member")))))
+write("symbian-in-a-zip.zip", archive("one.sis", one))
+write("symbian-long-file.sis", older_package(file(detected("a long file", 200000))))
+write("symbian-empty-file.sis", older_package(file(b""), file(detected("a file behind an empty one"))))
+write("symbian-nothing-detected.sis", older_package(file(clean), file(clean[:700])))
+write("symbian-no-files.sis", older_package())
+write("symbian-names-the-mark-elsewhere.bin", bytes(4) + words(OLDER_PACKAGE, LATER_VERSION) + text_of(400, "a file that is no package"))
+PYTHON

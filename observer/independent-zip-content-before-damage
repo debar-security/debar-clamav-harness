@@ -12,6 +12,7 @@ LOCAL_HEADER = struct.Struct("<4sHHHHHIIIHH")
 LOCAL_HEADER_MARK = b"PK\x03\x04"
 END_OF_DIRECTORY_MARK = b"PK\x05\x06"
 FIRST_AND_ONLY_VOLUME = bytes(4)
+FIRST_VOLUME = 0
 DEFLATED = 8
 OTHER_COMPRESSION = {6: "imploded", 9: "deflate64", 12: "bzip2"}
 ENCRYPTED = 0x1 | 0x40 | 0x2000
@@ -138,6 +139,8 @@ def data_surely_of(content, member, start):
     )
     if (flags | member.flag_bits) & ENCRYPTED:
         raise NotSureOfTheMember("encrypted")
+    if member.volume != FIRST_VOLUME:
+        raise NotSureOfTheMember("another-volume")
     if method != member.compress_type:
         raise NotSureOfTheMember("headers-disagree")
     if method in OTHER_COMPRESSION:

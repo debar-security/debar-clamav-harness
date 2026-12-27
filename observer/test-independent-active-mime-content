@@ -1,0 +1,144 @@
+#!/usr/bin/python3 -I
+import pathlib
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+
+EXTRACTOR, FIXTURES = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, FIXTURES)
+from active_mime_files import (
+    EXCEL_MACROS,
+    KEYS,
+    MARK,
+    POWERPOINT_MACROS,
+    WORD_MACROS,
+    active_mime_file,
+    macros,
+    packed_macros,
+    record,
+    word_document,
+    zlib_stream,
+)
+from zip_archives import filler
+
+LARGEST_FILE = 1 << 16
+MOST_PARTS = 100000
+OPENED = 0
+NOT_AN_ACTIVE_MIME_FILE = 3
+STOPPED_BY_A_LIMIT = 4
+FIRST, SECOND, OTHER = filler(900, "the first file"), filler(500, "the second file"), filler(700, "something else")
+EMBEDDED_FONTS = 0xF005
+
+
+class Extraction:
+    def __init__(self, file, largest_file=LARGEST_FILE):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "file")
+            source.write_bytes(file)
+            found = pathlib.Path(scratch, "found")
+            found.mkdir()
+            run = subprocess.run(
+                [sys.executable, "-I", EXTRACTOR, source, found, str(largest_file)],
+                stderr=subprocess.PIPE,
+                timeout=60,
+            )
+            self.status = run.returncode
+            self.errors = run.stderr.decode()
+            self.credited = [
+                content.read_bytes() for content in sorted(found.iterdir(), key=lambda part: int(part.name))
+            ]
+            failed = pathlib.Path(scratch, "found.failed")
+            self.not_sure_of = [line.split("\t")[1] for line in failed.read_text().splitlines()] if failed.exists() else []
+
+
+class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
+    def assert_credited(self, file, parts, not_sure_of=()):
+        extraction = Extraction(file)
+        self.assertEqual(extraction.status, OPENED, extraction.errors)
+        self.assertEqual(extraction.credited, list(parts))
+        self.assertEqual(extraction.not_sure_of, list(not_sure_of))
+
+    def assert_not_opened(self, file):
+        extraction = Extraction(file)
+        self.assertEqual(extraction.status, NOT_AN_ACTIVE_MIME_FILE, extraction.errors)
+        self.assertEqual(extraction.credited, [])
+
+    def assert_stopped(self, file, largest_file=LARGEST_FILE):
+        extraction = Extraction(file, largest_file)
+        self.assertEqual(extraction.status, STOPPED_BY_A_LIMIT, extraction.errors)
+
+    def test_what_each_record_packs_is_credited(self):
+        for kind in (EXCEL_MACROS, WORD_MACROS, POWERPOINT_MACROS, KEYS):
+            with self.subTest(kind=hex(kind)):
+                file = active_mime_file(packed_macros(FIRST, kind=kind), record(KEYS, bytes(90)), packed_macros(SECOND, kind=kind))
+                self.assert_credited(file, [FIRST, SECOND])
+
+    def test_what_is_packed_behind_a_signature_is_credited_whatever_the_signature_holds(self):
+        for signature in (b"\x30" * 1600, b"\x30" * 9000, bytes(4) + zlib_stream(OTHER) + bytes(500)):
+            with self.subTest(length=len(signature)):
+                self.assert_credited(active_mime_file(packed_macros(FIRST, signature=signature)), [FIRST])
+
+    def test_a_record_of_another_kind_that_leads_to_no_sound_stream_packs_nothing(self):
+        for contents in (bytes(90), b"", macros(zlib_stream(FIRST)[:-9])[8:], macros(b"\x78\x01" + OTHER)[8:]):
+            with self.subTest(length=len(contents)):
+                self.assert_credited(active_mime_file(record(KEYS, contents), record(EMBEDDED_FONTS, contents)), [])
+
+    def test_a_stream_that_starts_where_no_record_says_is_never_credited(self):
+        for place in (0, 4, 9999, 0xFFFFFFFF):
+            with self.subTest(place=place):
+                moved = bytearray(active_mime_file(packed_macros(FIRST)))
+                struct.pack_into("<I", moved, moved.index(struct.pack("<H", WORD_MACROS)) + 6, place)
+                extraction = Extraction(bytes(moved))
+                self.assertEqual((extraction.status, extraction.errors), (OPENED, ""))
+                self.assertEqual(FIRST in extraction.credited, place == 4)
+
+    def test_macros_cut_short_are_credited_up_to_the_cut(self):
+        whole = active_mime_file(packed_macros(FIRST + OTHER))
+        extraction = Extraction(whole[:1200])
+        self.assertEqual(extraction.not_sure_of, ["cut-short"])
+        (before,) = extraction.credited
+        self.assertTrue(before.startswith(FIRST))
+        self.assertTrue((FIRST + OTHER).startswith(before))
+
+    def test_macros_that_are_damaged_are_credited_up_to_the_damage(self):
+        packed = bytearray(zlib_stream(FIRST))
+        packed[-1] ^= 1
+        self.assert_credited(active_mime_file(macros(bytes(packed)), packed_macros(SECOND)), [FIRST, SECOND], ["damaged-data"])
+
+    def test_bytes_that_belong_to_nothing_are_credited_from_the_first_that_is_no_zero_and_no_blank(self):
+        self.assert_credited(active_mime_file(packed_macros(FIRST)) + b"\0\r\n " + OTHER, [FIRST, OTHER], ["other-bytes"])
+        self.assert_credited(active_mime_file(packed_macros(FIRST)) + b"\0\r\n ", [FIRST])
+        self.assert_credited(active_mime_file(macros(zlib_stream(FIRST) + b"\0\0" + OTHER)), [FIRST, OTHER], ["other-bytes"])
+
+    def test_a_record_longer_than_the_file_is_named_and_what_it_packs_is_credited(self):
+        self.assert_credited(active_mime_file(packed_macros(FIRST, length=1 << 31), closed=False), [FIRST], ["cut-short"])
+
+    def test_a_file_cut_anywhere_never_breaks_the_reader(self):
+        whole = active_mime_file(record(KEYS, bytes(30)), packed_macros(FIRST[:90], signature=b"\x30" * 40))
+        for length in range(18, len(whole)):
+            with self.subTest(length=length):
+                extraction = Extraction(whole[:length])
+                self.assertEqual((extraction.status, extraction.errors, extraction.not_sure_of), (OPENED, "", ["cut-short"]))
+
+    def test_a_file_that_does_not_start_as_one_is_not_opened(self):
+        whole = active_mime_file(packed_macros(FIRST))
+        for other in (b"", MARK, MARK + b" is the name of a format.\n" * 20, whole[1:], b"\0" + whole, word_document(whole)):
+            with self.subTest(other=other[:24]):
+                self.assert_not_opened(other)
+
+    def test_a_file_or_what_it_packs_larger_than_the_bound_stops_the_extractor(self):
+        large = bytes(LARGEST_FILE + 1)
+        self.assert_stopped(active_mime_file(packed_macros(FIRST)) + large)
+        self.assert_stopped(active_mime_file(macros(zlib.compress(large))))
+        self.assert_stopped(active_mime_file(*[macros(zlib.compress(large[:-9]))] * 3))
+
+    def test_a_file_that_packs_more_parts_than_the_bound_stops_the_extractor(self):
+        file = active_mime_file(*[packed_macros(b"x")] * (MOST_PARTS + 1))
+        self.assert_stopped(file, len(file))
+
+
+unittest.main(argv=sys.argv[:1])

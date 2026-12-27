@@ -1,0 +1,16 @@
+Own.Zmd.Any:*:*:*:*:*:*:*:*
+Own.Zmd.Check:0:^first\.txt$:39:39:30F4456D:*:1:*
+Own.Zmd.CheckTurned:*:*:*:*:6d45f430:*:*:*
+Own.Zmd.CheckOther:*:*:*:*:01020304:*:*:*
+Own.Zmd.Digest:*:^digested:*:*:04030201:*:*:*
+Own.Zmd.CheckBefore:*:^unchecked:*:*:30f4456d:*:*:*
+Own.Zmd.CheckItself:*:^unchecked:*:*:4501f03d:*:*:*
+Own.Zmd.Encrypted:1:*:*:*:*:*:*:*
+Own.Zmd.EncryptedOrNot:2:*:*:*:*:*:*:*
+Own.Zmd.EncryptedNoEntryIs:3:*:*:*:*:*:*:*
+Own.Zmd.MethodAndDepth:*:*:*:*:*:77:*:0
+Own.Zmd.PositionAny:*:*:*:*:*:*:4294967295:*
+Own.Zmd.PositionTwo:*:*:*:*:*:*:2:*
+Own.Zmd.SizeAnother:*:*:40:*:*:*:*:*
+Own.Zmd.SizeNoEntryHas:*:*:4294967295:*:*:*:*:*
+Own.Zmd.SizePast32Bits:*:*:4294967335:*:*:*:*:*

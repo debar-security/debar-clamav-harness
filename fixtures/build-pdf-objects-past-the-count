@@ -1,0 +1,141 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from deflate_blocks import code, detected, fixed_block, zlib_stream
+
+OBJECTS_THE_REFERENCE_READS = 65536
+QUIET = b"<< /Quiet 1 >>"
+CATALOGUE, PAGES, PAGE, OWN = 1, 2, 3, 4
+LAST_PAST_THE_COUNT = OWN + OBJECTS_THE_REFERENCE_READS + 1
+FLATE = b"/Filter /FlateDecode"
+LZW = b"/Filter /LZWDecode"
+LZW_CLEAR, LZW_END, LZW_CODES_OF_NINE_BITS = 256, 257, 250
+IN_THE_FILE, IN_AN_OBJECT_STREAM = 1, 2
+
+
+def flated(text):
+    return zlib_stream(text, fixed_block(text, 1))
+
+
+def lzw(text):
+    codes = []
+    for at in range(0, len(text), LZW_CODES_OF_NINE_BITS):
+        codes += [LZW_CLEAR, *text[at : at + LZW_CODES_OF_NINE_BITS]]
+    bits = "".join(code(value, 9) for value in (*codes, LZW_END))
+    bits += "0" * (-len(bits) % 8)
+    return int(bits, 2).to_bytes(len(bits) // 8, "big")
+
+
+def stream(keys, data):
+    return b"<< " + keys + b" /Length %d >>\nstream\n" % len(data) + data + b"\nendstream"
+
+
+def script(value):
+    return b"<< /S /JavaScript /JS " + value + b" >>"
+
+
+def names_a_script(number):
+    return b"<< /JavaScript %d 0 R >>" % number
+
+
+def pages(*, catalogue=b"", page=b""):
+    return [
+        b"<< /Type /Catalog /Pages %d 0 R %s >>" % (PAGES, catalogue),
+        b"<< /Type /Pages /Kids [%d 0 R] /Count 1 >>" % PAGE,
+        b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 10 10] %s >>" % (PAGES, page),
+    ]
+
+
+def written_out(objects, last=None):
+    written = bytearray(b"%PDF-1.7\n")
+    offsets = []
+    numbers = [*range(1, len(objects)), last or len(objects)]
+    for number, content in zip(numbers, objects, strict=True):
+        offsets.append(len(written))
+        written += b"%d 0 obj\n" % number + content + b"\nendobj\n"
+    return written, offsets
+
+
+def document(objects, last=None):
+    last = last or len(objects)
+    written, offsets = written_out(objects, last)
+    *earlier, of_the_last = (b"%010d 00000 n \n" % offset for offset in offsets)
+    numbers_are_left_out = last > len(objects)
+    first_run = len(objects) + (not numbers_are_left_out)
+    table = b"xref\n0 %d\n0000000000 65535 f \n" % first_run + b"".join(earlier)
+    table += b"%d 1\n" % last * numbers_are_left_out + of_the_last
+    trailer = b"trailer\n<< /Size %d /Root %d 0 R >>\n" % (last + 1, CATALOGUE)
+    return written + table + trailer + b"startxref\n%d\n%%%%EOF\n" % len(written)
+
+
+def document_with_an_object_stream(before, members, after):
+    held_in = len(before) + 1
+    first_member = held_in + len(after) + 2
+    places, bodies = [], bytearray()
+    for number, member in enumerate(members, first_member):
+        places.append(b"%d %d " % (number, len(bodies)))
+        bodies += member + b" "
+    places = b"".join(places)
+    keys = b"/Type/ObjStm /N %d /First %d" % (len(members), len(places))
+    written, offsets = written_out([*before, stream(keys, places + bodies), *after])
+    entries = [(0, 0, 0)]
+    entries += [(IN_THE_FILE, offset, 0) for offset in (*offsets, len(written))]
+    entries += [(IN_AN_OBJECT_STREAM, held_in, index) for index in range(len(members))]
+    packed = b"".join(
+        kind.to_bytes(1, "big") + at.to_bytes(4, "big") + index.to_bytes(3, "big") for kind, at, index in entries
+    )
+    keys = b"/Type /XRef /W [1 4 3] /Size %d /Root %d 0 R" % (len(entries), CATALOGUE)
+    table = b"%d 0 obj\n" % (first_member - 1) + stream(keys, packed) + b"\nendobj\n"
+    return written + table + b"startxref\n%d\n%%%%EOF\n" % len(written)
+
+
+def a_stream(quiet, _):
+    return document([*pages(), *quiet, stream(FLATE, flated(detected("a stream behind many objects")))])
+
+
+def a_script_naming_an_earlier_stream(quiet, last):
+    earlier = stream(LZW, lzw(detected("a script written before the object that names it")))
+    return document([*pages(catalogue=b"/OpenAction %d 0 R" % last), earlier, *quiet, names_a_script(OWN)])
+
+
+def a_script_an_earlier_object_names(quiet, _):
+    later = stream(LZW, lzw(detected("a script written behind the object that names it")))
+    return document([*pages(catalogue=b"/OpenAction %d 0 R" % OWN), names_a_script(LAST_PAST_THE_COUNT), *quiet, later], LAST_PAST_THE_COUNT)
+
+
+def a_script_named_in_an_object_stream(quiet, _):
+    held = stream(LZW, lzw(detected("a script named in an object stream")))
+    return document_with_an_object_stream(pages(), [*quiet, names_a_script(OWN + 1)], [held])
+
+
+def a_script_in_hexadecimal(quiet, last):
+    text = script(b"<" + b"app.alert('a script in hexadecimal');".hex().encode() + b">")
+    return document([*pages(catalogue=b"/OpenAction %d 0 R" % last), QUIET, *quiet, text])
+
+
+def the_text_of_a_page(quiet, last):
+    content = b"BT /F1 12 Tf 72 712 Td\n[(Words) -250 (" + detected("the content of a page") + b")] TJ\nET\n"
+    return document([*pages(page=b"/Contents %d 0 R" % last), QUIET, *quiet, stream(FLATE, flated(content))])
+
+
+for name, layout in {
+    "script-naming-an-earlier-stream.pdf": a_script_naming_an_earlier_stream,
+    "script-an-earlier-object-names.pdf": a_script_an_earlier_object_names,
+    "script-named-in-an-object-stream.pdf": a_script_named_in_an_object_stream,
+    "script-in-hexadecimal.pdf": a_script_in_hexadecimal,
+    "text-of-a-page.pdf": the_text_of_a_page,
+    "stream.pdf": a_stream,
+}.items():
+    for place, quiet_objects in {"before": 10, "past": OBJECTS_THE_REFERENCE_READS}.items():
+        with open(f"{destination}/pdf-objects-{place}-the-count-{name}", "wb") as file:
+            file.write(layout([QUIET] * quiet_objects, OWN + quiet_objects + 1))
+PYTHON
