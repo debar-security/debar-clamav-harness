@@ -1,0 +1,235 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+databases="${2:-}"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$databases" <<'PYTHON'
+import gzip
+import hashlib
+import struct
+import sys
+
+destination, databases = sys.argv[1:]
+KEYS = {
+    "root": (
+        0xc4fad56fc7bfcbc7acf0a4152509a30cbecbca352a5d010de16373eeb3128fcb08c325ece1ed8b737d3e88205ad3df6316e64271975989d75a51c2ad7ef20eb749fa3bfe13fa9890b1dc5276009ace2aa7e6ef28a444b3870cb40ec0d085f7ecefe740ec9a18f52ffb5fb0c39a440dbc6825655cffb5d2a8b1600817eba811efbecd0fed27799d2027b496ce979b664128b6d0ba36a9ae1d74d6ecf3da54454645698f243ea41ed51d99db91b719f34c227467bd41dbf3f535d624c970f9d19f9d725e8fd0f6dc6a6c0a7e2b578fe557169952fe37156ed8145391a2ee838ad73ee3cf6ec1daac819dd861551d79c184ff4af7d31ebd05a8c641cd5b3f2d331f,
+        0x15ff68783d6798637a01e7b91573f58f00a70933c06c36d2c22c6a9a7f74b50a8e0b1e6af80776042ae4f7011ca8e8f0b67276d21ba906abe8ecbf8a6e3bac540b6c1413644f7486982e4c26871bc2a6b5d8798b36de6b3ecb8c377ce5ec9d758ae1c44e329ea891b8075ada0544d0a9e2919137d3b60e4aae2aff770dbcad15402c2ae384998291aad74e922b337ff2374b6a3b1a43e900fcadac6f767bdfc2bb71cb62516b247ec29fa5b73774d8dd3957350ce4cceed66c6f580f471f2fcf88efc901831cbbf936375d6f6585fa068be05db36dfc1a7c8b26bfc56d8332989360da37265d97038310b9ca944b1ae04ed5fabe9626016e66ef577b8099e821),
+    "other": (
+        0xb95b4b532a3fcf9de2c074846f76ef821cbf2d649281774f5ae4b289b0807037849d5221d9a03fc18a38ba252899fec12da312eea44fdd339b23a85336f85995117c450ee814bed852fa812cd8735d0849c1aecda87d3fa42635de6f4aa9fc12dddbcd5db7bb2fa7b954c76c11bef1b899205bc9c480813c08a814bccd9cf17c233028193ef857f46472b3250107e65ba960afa435632caef35a9e251cebc534a72063f31a68e985c2bf9f3826ca1fd1b5027cb5bf8ed05ae676317102c29d84fb72bbd208a1e1c7d4a8cce576f8e3eb2ed5c8d1c48ad97f15ec7add8ab29f8ad47cac90eda1b6e99b2f454128d45cbb926bf132ca23de422d639d07943758e7,
+        0x2996422036aa7a7a82158c0eeab354a96ca9b815888963ab7a4935858f04422932a7d9759ece457fb6f3635052fbba1cbd9088fee1fec9327aec5527d67d821be00071be1674111d98007c5b03755eba2d5237560d278ccfd782de9539bb49c331e3ceffe7e927980a0ceb7163c9e391f7493b4ed9b7bb472cea093d1324d349144718dff6886893180b307e549c715971f1c2560dd0308456d6aea2f252a9f04d451a1953267c73444a9ba4b64a8dce49d65611ee6eccd431344d6b72196d36a36552dcbe8c2c24f14a50ee1ccb63eb0af7ba83aafb3d164ec93523087d2090fcf0c0db49bd77ae365d777a50af872a5aacee22f5416d61d3947e240506531),
+    "signer": (
+        0xb83ac1c4bad0abcb4caf8139b09c3bcdcc20b5cd9faac88a2ab07191c7521d965e2dcd8455b5406d134c65281f46b946af98593644fca6bcd8b806d841e39dd6c390acef64834447ad6ce261f8d28c66f722a39f232901937b6f77af2a1ad104a2eaf51d5f3edea3fea1472169a2020dd18f28449b43fa5c35fee87f9019b5832dc963f59ff4ce29d6b4cdd8fcca21c9a05e97b1971b53e1590bd935f6c821e76c4ee219511219e680a805cf371741418ce8699e74f4b6e9fa059921fc3da476be433f19a3b82cb11ac18542b85598e3cda187332e378176f02b988b6b8cac4ab8a61af1d07c12fa8eedc5d9aec3e7f46ca1693f6c5a39fd55ac81a2b8e4393d,
+        0x58315dec07b7e2b082c2cc6209a1ebc9d6711cec955af4804574b76974b9b80af13036b4fb32b6e78082e48a132ee57dbe8c7813501882d98a05ced65d49d198562be972fb486664c9d383817dd437fd07f73fccec255d3e7500cf92bddd488cfcfb983664ba26c04077d9cd57a6d96f89650c29e10a3c77ed815cb11f12af9e8f4ed650f65560c0f808c604aab49761ada42af224cf72d9ee641fc65da37265a3f9366b07e77658d4d8b86d41a350e53a6bd39af2e3da08e8d88150b3a5ffbda6a758d722e50ef238855730abe1c9aac9f6b0e60efc573b95ae2df956838a92befa9c0ed2c0a2a0cdc6501afb776d32f71c2958bec3650854f2dde3523a4a1),
+}
+EXPONENT = 65537
+SIGNED_DATA = "1.2.840.113549.1.7.2"
+CONTENT_TYPE = "1.2.840.113549.1.9.3"
+MESSAGE_DIGEST = "1.2.840.113549.1.9.4"
+RSA = "1.2.840.113549.1.1.1"
+SHA256_WITH_RSA = "1.2.840.113549.1.1.11"
+SHA256 = "2.16.840.1.101.3.4.2.1"
+INDIRECT_DATA = "1.3.6.1.4.1.311.2.1.4"
+IMAGE_DATA = "1.3.6.1.4.1.311.2.1.15"
+COMMON_NAME = "2.5.4.3"
+BASIC_CONSTRAINTS = "2.5.29.19"
+EXTENDED_KEY_USAGE = "2.5.29.37"
+SIGNS_CODE = "1.3.6.1.5.5.7.3.3"
+MARKER = b"A PROGRAM ITS SIGNATURE DOES NOT TRUST"
+MARKER_AT = 0x300
+CHECKSUM_AT = 0x58 + 64
+TABLE_ENTRY_AT = 0x58 + 96 + 8 * 4
+
+
+def element(tag, *contents):
+    contents = b"".join(contents)
+    length = len(contents)
+    if length < 0x80:
+        return bytes([tag, length]) + contents
+    size = (length.bit_length() + 7) // 8
+    return bytes([tag, 0x80 | size]) + length.to_bytes(size, "big") + contents
+
+
+def sequence(*contents):
+    return element(0x30, *contents)
+
+
+def number(value):
+    return element(0x02, value.to_bytes(value.bit_length() // 8 + 1, "big"))
+
+
+def identifier(dotted):
+    first, second, *rest = map(int, dotted.split("."))
+    encoded = bytes([first * 40 + second])
+    for part in rest:
+        digits = [part & 0x7F]
+        while part := part >> 7:
+            digits.append(0x80 | part & 0x7F)
+        encoded += bytes(reversed(digits))
+    return element(0x06, encoded)
+
+
+def algorithm(name):
+    return sequence(identifier(name), element(0x05))
+
+
+def named(text):
+    return sequence(element(0x31, sequence(identifier(COMMON_NAME), element(0x0C, text.encode()))))
+
+
+def signature(key, message):
+    modulus, private_exponent = KEYS[key]
+    size = (modulus.bit_length() + 7) // 8
+    digest = sequence(algorithm(SHA256), element(0x04, hashlib.sha256(message).digest()))
+    padded = b"\0\1" + b"\xff" * (size - len(digest) - 3) + b"\0" + digest
+    return pow(int.from_bytes(padded, "big"), private_exponent, modulus).to_bytes(size, "big")
+
+
+class Certificate:
+    def __init__(self, subject, serial, key, issuer=None, signed_with=None, authority=False):
+        self.subject, self.serial, self.key, self.issuer = subject, serial, key, issuer or subject
+        if authority:
+            extension = sequence(identifier(BASIC_CONSTRAINTS), element(0x04, sequence(element(0x01, b"\xff"))))
+        else:
+            extension = sequence(identifier(EXTENDED_KEY_USAGE), element(0x04, sequence(identifier(SIGNS_CODE))))
+        contents = sequence(
+            element(0xA0, number(2)), number(serial), algorithm(SHA256_WITH_RSA), named(self.issuer),
+            sequence(element(0x17, b"200101000000Z"), element(0x17, b"491231000000Z")), named(subject),
+            sequence(algorithm(RSA), element(0x03, b"\0", sequence(number(KEYS[key][0]), number(EXPONENT)))),
+            element(0xA3, sequence(extension)))
+        self.encoded = sequence(contents, algorithm(SHA256_WITH_RSA), element(0x03, b"\0", signature(signed_with or key, contents)))
+
+    def rule(self, name, uses, serial=None):
+        subject = hashlib.sha1(named(self.subject)[2:]).hexdigest()
+        serial = hashlib.sha1(number(serial or self.serial)[2:]).hexdigest()
+        return f"{name};1;{subject};{serial};{KEYS[self.key][0]:X};010001;{uses};;\n"
+
+
+def program(marker=MARKER):
+    file = bytearray(0x600)
+    file[:2] = b"MZ"
+    struct.pack_into("<I", file, 0x3C, 0x40)
+    file[0x40:0x44] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", file, 0x44, 0x14C, 1, 0, 0, 0, 0xE0, 0x102)
+    struct.pack_into("<H", file, 0x58, 0x10B)
+    for at, field in ((16, 0x1000), (28, 0x400000), (32, 0x1000), (36, 0x200), (56, 0x2000), (60, 0x200), (68, 2), (92, 16)):
+        struct.pack_into("<I", file, 0x58 + at, field)
+    struct.pack_into("<8sIIIIIIHHI", file, 0x138, b".text", 0x400, 0x1000, 0x400, 0x200, 0, 0, 0, 0, 0x60000020)
+    file[0x200] = 0xC3
+    file[MARKER_AT:MARKER_AT + len(marker)] = marker
+    return bytes(file)
+
+
+def signed(*certificates, changed_after=False):
+    signer = certificates[0]
+    file = bytearray(program())
+    digested = file[:CHECKSUM_AT] + file[CHECKSUM_AT + 4:TABLE_ENTRY_AT] + file[TABLE_ENTRY_AT + 8:]
+    indirect = (sequence(identifier(IMAGE_DATA), sequence(element(0x03, b"\0"), element(0xA0, element(0xA2, element(0x80))))),
+                sequence(algorithm(SHA256), element(0x04, hashlib.sha256(digested).digest())))
+    attributes = (sequence(identifier(CONTENT_TYPE), element(0x31, identifier(INDIRECT_DATA))),
+                  sequence(identifier(MESSAGE_DIGEST), element(0x31, element(0x04, hashlib.sha256(b"".join(indirect)).digest()))))
+    signer_info = sequence(
+        number(1), sequence(named(signer.issuer), number(signer.serial)), algorithm(SHA256),
+        element(0xA0, *attributes), algorithm(RSA), element(0x04, signature(signer.key, element(0x31, *attributes))))
+    table = sequence(identifier(SIGNED_DATA), element(0xA0, sequence(
+        number(1), element(0x31, algorithm(SHA256)), sequence(identifier(INDIRECT_DATA), element(0xA0, sequence(*indirect))),
+        element(0xA0, *(certificate.encoded for certificate in certificates)), element(0x31, signer_info))))
+    table += bytes(-len(table) % 8)
+    struct.pack_into("<II", file, TABLE_ENTRY_AT, len(file), len(table) + 8)
+    if changed_after:
+        file[MARKER_AT + 0x80] ^= 1
+    return bytes(file) + struct.pack("<IHH", len(table) + 8, 0x200, 2) + table
+
+
+def signer_under(authority, serial, signed_with="root"):
+    return Certificate("A signer under " + authority.subject, serial, "signer", authority.subject, signed_with)
+
+
+stated = Certificate("An authority", 0x101, "root", authority=True)
+impostor = Certificate("An authority", 0x101, "other", authority=True)
+renewed = Certificate("An authority with a renewed certificate", 0x202, "root", authority=True)
+for_time = Certificate("An authority for time stamps", 0x301, "root", authority=True)
+middle = Certificate("An authority under another", 0x102, "other", stated.subject, "root", authority=True)
+low = signer_under(middle, 0x103, "other")
+forged = signer_under(stated, 0x105, "other")
+RULES = (stated.rule("Own.Authority", "1;0;1") + renewed.rule("Own.Authority.Renewed", "1;1;1", serial=0x201)
+         + for_time.rule("Own.Authority.ForTime", "0;1;1"))
+
+PAGE = b"<html><body><p>a page</p></body></html>\n"
+FILES = {
+    "signed-without-its-authority.exe": signed(signer_under(stated, 0x104)),
+    "signed-with-its-authority.exe": signed(signer_under(stated, 0x104), stated),
+    "signed-with-an-impostor-before-its-authority.exe": signed(signer_under(stated, 0x104), impostor, stated),
+    "signed-under-two-authorities.exe": signed(low, middle, stated),
+    "signed-under-a-renewed-authority.exe": signed(signer_under(renewed, 0x203), renewed),
+    "signed-under-an-authority-for-time.exe": signed(signer_under(for_time, 0x303), for_time),
+    "signed-under-an-impostor.exe": signed(forged, impostor),
+    "signed-under-an-impostor-beside-the-authority.exe": signed(forged, impostor, stated),
+    "signed-and-changed.exe": signed(signer_under(stated, 0x104), stated, changed_after=True),
+    "not-signed.exe": program(),
+    "without-the-marker.exe": program(b""),
+    "page.html": PAGE,
+    "page-behind-empty-lines.html": b"\n\n" + PAGE,
+    "words.txt": b"plain words with <h in them, in a file that is no page at all\n",
+    "first-stream.bin": b"\0\1 IN THE FIRST STREAM \xff",
+    "second-stream.bin": b"\0\1 IN THE SECOND STREAM \xff",
+    "last-stream.bin": b"\0\1 IN THE LAST STREAM \xff",
+    "plain-tar.bin": b"\0\1 IN A PLAIN TAR \xff",
+    "left-out-by-name.bin": b"\0\1 LEFT OUT BY NAME \xff",
+    "left-out-by-digest.bin": b"\0\1 LEFT OUT BY DIGEST \xff",
+    "kept-beside-one-left-out.bin": b"\0\1 KEPT BESIDE ONE LEFT OUT \xff",
+    "left-out-by-the-second-digest.bin": b"\0\1 LEFT OUT BY THE SECOND DIGEST \xff",
+    "kept-for-all-the-first-digest.bin": b"\0\1 KEPT FOR ALL THE FIRST DIGEST \xff",
+}
+
+
+def line(name, body, target="0", offset="*"):
+    return f"{name}:{target}:{offset}:{body.hex()}\n"
+
+
+def digest_of(text):
+    return hashlib.md5(text.rstrip("\n").encode()).hexdigest()
+
+
+def member(name, contents):
+    header = bytearray(512)
+    for at, field in ((0, name), (100, "0000644"), (124, f"{len(contents):011o}"), (148, " " * 8), (156, "0")):
+        header[at:at + len(field)] = field.encode()
+    header[148:156] = f"{sum(header):06o}\0 ".encode()
+    return bytes(header) + contents + bytes(-len(contents) % 512)
+
+
+def container(name, members, packed):
+    header = f"ClamAV-VDB:01 Jan 2026 00-00 +0000:1:{len(members)}:90:X:X:own:1767225600"
+    listed = header + "\n" + "".join(f"{file}:{len(text)}:{hashlib.sha256(text).hexdigest()}\n" for file, text in members)
+    return header.encode().ljust(512) + packed([member(name + ".info", listed.encode()), *(member(*each) for each in members), bytes(1024)])
+
+
+def stream(contents):
+    return gzip.compress(contents, mtime=0)
+
+
+ONE_OF_TWO = [line("Own.LeftOut.OneOfTwo", b"LEFT OUT BY DIGEST"), line("Own.LeftOut.OneOfTwo", b"KEPT BESIDE ONE LEFT OUT")]
+TWICE = [line("Own.LeftOut.Twice", b"KEPT FOR ALL THE FIRST DIGEST"), line("Own.LeftOut.Twice", b"LEFT OUT BY THE SECOND DIGEST")]
+DATABASES = {
+    "own.crb": RULES,
+    "own.ndb": "".join([
+        line("Own.NotTrusted", MARKER), line("Own.TwoBytes.Page", b"<h", "3"), line("Own.TwoBytes.PageStart", b"<h", "3", "0"),
+        line("Own.TwoBytes.PageRange", b"<h", "3", "0,4"), line("Own.TwoBytes.Text", b"<h", "7"), line("Own.TwoBytes.Program", b"MZ", "1"),
+        line("Own.TwoBytes.ProgramRange", b"MZ", "1", "0,4"), line("Own.LeftOut.ByName", b"LEFT OUT BY NAME"), *ONE_OF_TWO, *TWICE]),
+    "own.ign2": (f"Own.LeftOut.ByName\nOwn.LeftOut.OneOfTwo\nOwn.LeftOut.OneOfTwo:{digest_of(ONE_OF_TWO[0])}\n"
+                 f"Own.LeftOut.Twice:{digest_of(TWICE[0])}\nOwn.LeftOut.Twice:{digest_of(TWICE[1])}\n"),
+    "streams.cud": container("streams", [
+        ("first.ndb", line("Own.Stream.First", b"IN THE FIRST STREAM").encode()),
+        ("second.ndb", line("Own.Stream.Second", b"IN THE SECOND STREAM").encode()),
+        ("last.ndb", line("Own.Stream.Last", b"IN THE LAST STREAM").encode())], lambda parts: b"".join(map(stream, parts))),
+    "tar.cud": container("tar", [("plain.ndb", line("Own.PlainTar", b"IN A PLAIN TAR").encode())], b"".join),
+}
+for name, contents in FILES.items():
+    with open(f"{destination}/database-forms-{name}", "wb") as file:
+        file.write(contents)
+for name, contents in DATABASES.items() if databases else ():
+    with open(f"{databases}/{name}", "wb") as file:
+        file.write(contents if isinstance(contents, bytes) else contents.encode())
+PYTHON
