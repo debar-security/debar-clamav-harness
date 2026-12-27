@@ -1,0 +1,179 @@
+#!/bin/sh
+set -eu
+
+usage="usage: build-programs-with-pipes DESTINATION | build-programs-with-pipes --databases DIRECTORY"
+what=inputs
+if [ "${1:?$usage}" = --databases ]; then
+    what=databases
+    shift
+fi
+destination="${1:?$usage}"
+mkdir -p "$destination"
+
+python3 -I - "$what" "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import pathlib
+import sys
+
+what, destination, fixtures = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(fixtures))
+from signature_programs import PointerFrom, asking_in_turn
+
+ASKS_ITS_PIPES = b"ASKS-ITS-PIPES"
+CALLS = {
+    "read": (2, "ipi"), "seek": (4, "iii"), "memstr": (51, "ipipi"),
+    "buffer_pipe_new": (30, "ii"), "buffer_pipe_new_fromfile": (31, "ii"), "buffer_pipe_read_avail": (32, "ii"),
+    "buffer_pipe_read_get": (33, "pii"), "buffer_pipe_read_stopped": (34, "iii"), "buffer_pipe_write_avail": (35, "ii"),
+    "buffer_pipe_write_get": (36, "pii"), "buffer_pipe_write_stopped": (37, "iii"), "buffer_pipe_done": (38, "ii"),
+    "inflate_init": (39, "iiii"), "inflate_process": (40, "ii"), "inflate_done": (41, "ii"),
+    "lzma_init": (102, "iii"), "lzma_process": (103, "ii"), "lzma_done": (104, "ii"),
+    "bzip2_init": (105, "iii"), "bzip2_process": (106, "ii"), "bzip2_done": (107, "ii"),
+}
+TEXT = b"One text, packed in several ways. " * 3
+RAW = bytes.fromhex("f3cf4b552849ad28d15128484cce4e4d51c8cc53284e2d4b2d4acc51284fac2cd653f0a7820a00")
+ZLIB = b"\x78\xda" + RAW + bytes.fromhex("3d1623e3")
+GZIP = bytes.fromhex("1f8b08000000000002ff") + RAW + bytes.fromhex("52ae524b66000000")
+BZIP2 = bytes.fromhex(
+    "425a683131415926535946f62df000000d158040050000ae2d5de02000419ffaa934698431342984d3406989ba48ac9acbae9bd5"
+    "d9789a8c32a2aab09b2cb855a6ed208a0824fc5dc914e142411bd8b7c0")
+LZMA = bytes.fromhex(
+    "5d00008000ffffffffffffffff00279b88a2033dd663c94ba9f8940ec87c1fca371330009e2d0943326f8f0c3c166aadd7080550"
+    "66e37ffffeb1c800")
+FLUSHED = b"\x00\x00\x00\xff\xff"
+DAMAGED = b"\x07\x07\x07" + FLUSHED + RAW
+WRONG_BYTE_OF_THE_MARK = b"BZ?" + BZIP2[2:]
+STREAMS = {"raw": RAW, "zlib": ZLIB, "gzip": GZIP, "bzip2": BZIP2, "lzma": LZMA, "damaged": DAMAGED,
+           "wrong-byte": WRONG_BYTE_OF_THE_MARK}
+HEAD = (ASKS_ITS_PIPES + b" one after another, about what lies behind this line\n").ljust(1100, b".") + b"\n"
+BEHIND = b"\nwhat lies behind the last\n"
+
+
+def laid_out():
+    whole, places = HEAD, {}
+    for name, stream in STREAMS.items():
+        places[name] = len(whole)
+        whole += stream + BEHIND
+    return whole, places
+
+
+WHOLE, PLACES = laid_out()
+
+
+def new(size, answer=0):
+    return ("buffer_pipe_new", size, answer)
+
+
+def over_the_file(at, answer=0):
+    return ("buffer_pipe_new_fromfile", at, answer)
+
+
+def unread(pipe, answer):
+    return ("buffer_pipe_read_avail", pipe, answer)
+
+
+def room(pipe, answer):
+    return ("buffer_pipe_write_avail", pipe, answer)
+
+
+def was_read(pipe, count, answer=0):
+    return ("buffer_pipe_read_stopped", pipe, count, answer)
+
+
+def was_written(pipe, count, answer=0):
+    return ("buffer_pipe_write_stopped", pipe, count, answer)
+
+
+def look(pipe, count, answer=None):
+    return ("buffer_pipe_read_get", pipe, count, answer)
+
+
+def holds(asked, pipe, expected):
+    """`expected`, at most 32 bytes, is what `pipe` offers next; `asked` is how many questions came before."""
+    return [look(pipe, len(expected)), ("memstr", PointerFrom(asked), len(expected), expected, len(expected), 0)]
+
+
+def fed(asked, pipe, at, count):
+    """`count` bytes of the file, from `at`, are written to `pipe`; four questions."""
+    return [("seek", at, 0, at), ("buffer_pipe_write_get", pipe, count, None),
+            ("read", PointerFrom(asked + 1), count, count), was_written(pipe, count)]
+
+
+def then(*parts):
+    """The questions of `parts`; a part that is a function is given how many questions came before it."""
+    questions = []
+    for part in parts:
+        made = part(len(questions)) if callable(part) else part
+        questions += made if isinstance(made, list) else [made]
+    return questions
+
+
+def questions_of_pipes():
+    first = HEAD[:20]
+    yield "hands-on-in-order", then(
+        new(40), room(0, 40), unread(0, 0), lambda n: fed(n, 0, 0, 20), room(0, 20), unread(0, 20),
+        lambda n: holds(n, 0, first), was_read(0, 5), lambda n: holds(n, 0, first[5:]), unread(0, 15), was_read(0, 15),
+        unread(0, 0), room(0, 20))
+    yield "more-than-there-is", then(
+        new(40), lambda n: fed(n, 0, 0, 20), look(0, 21, 0), look(0, 0, 0), ("buffer_pipe_write_get", 0, 21, 0))
+    yield "over-the-file", then(
+        over_the_file(5), lambda n: holds(n, 0, WHOLE[5:30]), was_read(0, 7), lambda n: holds(n, 0, WHOLE[12:40]),
+        unread(0, len(WHOLE) - 12), room(0, 0))
+    yield "none-of-that-number", then(
+        unread(0, 0), room(0, 0), look(0, 1, 0), was_read(0, 1, -1), was_written(0, 1, -1), ("buffer_pipe_done", 0, -1),
+        ("inflate_init", 0, 0, 15, -1), ("bzip2_init", 0, 0, -1), ("lzma_init", 0, 0, -1), ("inflate_process", 0, -1),
+        ("bzip2_process", 0, -1), ("lzma_process", 0, -1))
+
+
+def opened(kind, name, window):
+    given = (window,) if kind == "inflate" else ()
+    return [over_the_file(PLACES[name]), new(200, 1), (f"{kind}_init", 0, 1, *given, 0)]
+
+
+def text_is_there():
+    return [lambda n: holds(n, 1, TEXT[:32]), was_read(1, 32), lambda n: holds(n, 1, TEXT[32:64]), was_read(1, 32),
+            lambda n: holds(n, 1, TEXT[64:96]), was_read(1, 32), lambda n: holds(n, 1, TEXT[96:]), was_read(1, len(TEXT) - 96),
+            unread(1, 0)]
+
+
+def what_follows(name):
+    return lambda n: holds(n, 0, WHOLE[PLACES[name] + len(STREAMS[name]):][:20])
+
+
+def questions_of_streams():
+    for kind, name, window, end in (
+            ("inflate", "raw", -15, 1), ("inflate", "zlib", 15, 1), ("inflate", "zlib", 47, 1), ("inflate", "gzip", 31, 1),
+            ("inflate", "gzip", 47, 1), ("inflate", "damaged", -15, 1), ("bzip2", "bzip2", None, 4), ("lzma", "lzma", None, 2)):
+        case = name if window is None else f"{name}-as-{window}".replace("--", "-less-")
+        yield f"decodes-{case}", then(
+            opened(kind, name, window), (f"{kind}_process", 0, end), unread(1, len(TEXT)), *text_is_there(), what_follows(name),
+            (f"{kind}_process", 0, {"inflate": -1, "bzip2": -1, "lzma": 2}[kind]))
+        size = len(STREAMS[name])
+        half = size // 2
+        yield f"decodes-{case}-in-pieces", then(
+            new(size), new(200, 1), lambda n: fed(n, 0, PLACES[name], half),
+            (f"{kind}_init", 0, 1, *((window,) if kind == "inflate" else ()), 0), (f"{kind}_process", 0, 0),
+            lambda n: fed(n, 0, PLACES[name] + half, size - half), (f"{kind}_process", 0, end), unread(1, len(TEXT)),
+            *text_is_there())
+    yield "goes-on-behind-a-wrong-byte", then(
+        opened("bzip2", "wrong-byte", None), ("bzip2_process", 0, -5), ("bzip2_process", 0, 4), unread(1, len(TEXT)))
+    yield "finished", then(
+        opened("inflate", "zlib", 15), ("inflate_done", 0, 0), ("inflate_done", 0, -1), ("inflate_process", 0, -1),
+        ("inflate_init", 0, 1, 15, 1))
+    yield "of-no-such-window", then(
+        over_the_file(PLACES["zlib"]), new(200, 1), ("inflate_init", 0, 1, 99, -1), ("inflate_process", 0, -2),
+        ("inflate_done", 0, -2), ("inflate_done", 0, -1), ("inflate_init", 0, 1, 15, 1))
+
+
+def programs():
+    for kind, questions in (("Pipe", questions_of_pipes()), ("Stream", questions_of_streams())):
+        for name, asked in questions:
+            yield f"Answer.{kind}.{name}", asked
+
+
+if what == "databases":
+    for name, questions in programs():
+        trigger = f"Trigger.{name};Engine:56-255,Target:0;0;{ASKS_ITS_PIPES.hex()}"
+        (destination / f"{name}.cbc").write_text(asking_in_turn(name, questions, trigger, CALLS))
+else:
+    (destination / "programs-with-pipes-asks-them.bin").write_bytes(WHOLE)
+PYTHON
