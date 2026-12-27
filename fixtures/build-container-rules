@@ -1,0 +1,152 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import struct
+import sys
+import zlib
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from help_files import HelpFile
+from install_shield_setups import program, record
+
+FIRST = b"the first of the files of a container\n"
+SECOND = b"and the second (1)\n"
+FILES = [(b"first.txt", FIRST), (b"dir/empty.txt", b""), (b"dir/Second (1).exe", SECOND)]
+
+
+def write(name, content):
+    with open(f"{destination}/container-{name}", "wb") as file:
+        file.write(content)
+
+
+def padded(content, unit):
+    return content + bytes(-len(content) % unit)
+
+
+def tar_of(files, magic):
+    archive = b""
+    for name, content in files:
+        header = bytearray(512)
+        header[:len(name)] = name
+        header[100:136] = b"0000644\x000000000\x000000000\x00%011o\x00" % len(content)
+        header[136:157] = b"00000000000\x00" + b" " * 8 + b"0"
+        header[257:257 + len(magic)] = magic
+        header[148:156] = b"%06o\x00 " % sum(header)
+        archive += header + padded(content, 512)
+    return archive + bytes(1024)
+
+
+def cpio_newc_of(files):
+    archive = b""
+    for name, content in [*files, (b"TRAILER!!!", b"")]:
+        fields = (1, 0o100644, 0, 0, 1, 0, len(content), 0, 0, 0, 0, len(name) + 1, 0)
+        header = b"070701" + b"".join(b"%08X" % field for field in fields)
+        archive += padded(header + name + b"\x00", 4) + padded(content, 4)
+    return archive
+
+
+def cpio_old_of(files):
+    archive = b""
+    for name, content in [*files, (b"TRAILER!!!", b"")]:
+        header = struct.pack("<13H", 0o70707, 1, 1, 0o100644, 0, 0, 1, 0, 0, 0, len(name) + 1, 0,
+                             len(content))
+        archive += header + padded(name + b"\x00", 2) + padded(content, 2)
+    return archive
+
+
+def cabinet_of(files, length=None):
+    content = b"".join(content for _, content in files)
+    listed, offset = b"", 0
+    for name, held in files:
+        listed += struct.pack("<IIHHHH", len(held), offset, 0, 0x21, 0, 0x20) + name + b"\x00"
+        offset += len(held)
+    data_at = 44 + len(listed)
+    block = struct.pack("<IHH", 0, len(content), len(content)) + content
+    whole = data_at + len(block)
+    return (b"MSCF" + struct.pack("<IIIIIBBHHHHH", 0, whole if length is None else length, 0, 44,
+                                  0, 3, 1, 1, len(files), 0, 0, 0)
+            + struct.pack("<IHH", data_at, 1, 0) + listed + block)
+
+
+def iso_of(files):
+    def both(number, form):
+        return struct.pack("<" + form, number) + struct.pack(">" + form, number)
+
+    def entry(name, sector, length, flags):
+        fields = (b"\x00" + both(sector, "I") + both(length, "I") + bytes(7) + bytes([flags, 0, 0])
+                  + both(1, "H") + bytes([len(name)]) + name)
+        fields += bytes((len(fields) + 1) % 2)
+        return bytes([len(fields) + 1]) + fields
+
+    folder = entry(b"\x00", 18, 2048, 2) + entry(b"\x01", 18, 2048, 2)
+    data = b""
+    for index, (name, content) in enumerate(files):
+        folder += entry(name, 19 + index, len(content), 0)
+        data += content.ljust(2048, b"\x00")
+    volume = bytearray(2048)
+    volume[:7] = b"\x01CD001\x01"
+    volume[80:88], volume[128:132] = both(19 + len(files), "I"), both(2048, "H")
+    volume[156:190] = entry(b"\x00", 18, 2048, 2)
+    return (bytes(16 * 2048) + bytes(volume) + b"\xffCD001\x01".ljust(2048, b"\x00")
+            + folder.ljust(2048, b"\x00") + data)
+
+
+def seven_zip_of(files, encrypted_from=None):
+    held = [(name, content) for name, content in files if content]
+    folders = b""
+    for index, _ in enumerate(held):
+        hidden = encrypted_from is not None and index >= encrypted_from
+        folders += b"\x01\x24\x06\xf1\x07\x01\x02\x40\x00" if hidden else b"\x01\x01\x00"
+    packed = [content.ljust(-(-len(content) // 16) * 16, b"\x00")
+              if encrypted_from is not None and index >= encrypted_from else content
+              for index, (_, content) in enumerate(held)]
+    count = bytes([len(held)])
+    streams = (b"\x04\x06\x00" + count + b"\x09" + bytes(map(len, packed)) + b"\x00"
+               + b"\x07\x0b" + count + b"\x00" + folders + b"\x0c"
+               + bytes(len(content) for _, content in held) + b"\x00\x08\x0a\x01"
+               + b"".join(struct.pack("<I", zlib.crc32(content)) for _, content in held)
+               + b"\x00\x00")
+    names = b"".join(name.decode().encode("utf-16-le") + b"\x00\x00" for name, _ in files)
+    empty = [not content for _, content in files]
+    bits = bytes([sum(0x80 >> index for index, one in enumerate(empty) if one)])
+    listed = bytes([5, len(files)]) + b"\x0e\x01" + bits
+    listed += b"\x0f\x01" + bytes([0x80])
+    listed += b"\x11" + bytes([0x80 | (len(names) + 1) >> 8, (len(names) + 1) & 0xff]) + b"\x00" + names + b"\x00"
+    header, data = b"\x01" + streams + listed + b"\x00", b"".join(packed)
+    start = struct.pack("<QQI", len(data), len(header), zlib.crc32(header))
+    return b"7z\xbc\xaf\x27\x1c\x00\x04" + struct.pack("<I", zlib.crc32(start)) + start + data + header
+
+
+def help_file_of(files):
+    help_file = HelpFile()
+    for index, (name, content) in enumerate(files):
+        help_file = (help_file.store if index else help_file.compress)(b"/" + name, content)
+    return help_file.written()
+
+
+host, behind = b"\x01 bytes of a host \x02" * 20, b"\x03 what follows \x04" * 20
+write("tar-posix.tar", tar_of(FILES, b"ustar\x0000"))
+write("tar-old.tar", tar_of(FILES, b""))
+write("cpio-newc.cpio", cpio_newc_of(FILES))
+write("cpio-old.cpio", cpio_old_of(FILES))
+write("cabinet.cab", cabinet_of(FILES))
+write("cabinet-behind-a-host.bin", host + cabinet_of(FILES) + behind)
+write("cabinet-behind-a-host-states-no-length.bin", host + cabinet_of(FILES, length=0) + behind)
+write("cabinet-behind-a-host-states-a-length-of-one.bin", host + cabinet_of(FILES, length=1) + behind)
+write("cabinet-behind-a-host-states-one-byte-less-than-its-header.bin",
+      host + cabinet_of(FILES, length=35) + behind)
+write("two-cabinets-behind-a-host-state-no-length.bin",
+      host + cabinet_of(FILES[:1], length=0) + behind + cabinet_of(FILES[2:], length=0) + behind)
+write("iso-9660.iso", iso_of([(b"FIRST.TXT;1", FIRST), (b"SECOND.EXE;1", SECOND)]))
+write("seven-zip.7z", seven_zip_of(FILES))
+write("seven-zip-encrypted.7z", seven_zip_of(FILES, encrypted_from=1))
+write("help-file.chm", help_file_of(FILES))
+write("install-shield-records.exe", program(
+    b"".join(record(name, content) for name, content in FILES) + b"\x00"))
+PYTHON
