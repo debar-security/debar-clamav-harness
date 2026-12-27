@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import sys
+
+destination = sys.argv[1]
+FIRST_PART = b"ABCD"
+SECOND_PART = b"ZZZZ"
+DISTANCE = 90
+
+
+def content(before, too_close):
+    between = FIRST_PART * too_close
+    return (before + FIRST_PART + b"." * (DISTANCE - len(between)) + between
+            + SECOND_PART + b"." * 20)
+
+
+FAR_ONE = FIRST_PART + b"." * 300
+for name, written in {
+    "first-part-before-seven-too-close": content(FAR_ONE, 7),
+    "first-part-before-eight-too-close": content(FAR_ONE, 8),
+    "first-part-before-ten-too-close": content(FAR_ONE, 10),
+    "earliest-first-part-before-ten-too-close": content(b"", 10),
+    "no-first-part-near-before-ten-too-close": FAR_ONE + FIRST_PART * 10 + SECOND_PART,
+}.items():
+    with open(f"{destination}/body-{name}.bin", "wb") as file:
+        file.write(written)
+PYTHON
