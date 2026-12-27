@@ -25,7 +25,9 @@
 {"name": "databases that switch how a scan matches", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "switches", "databases": "fixtures/switches-changed-databases", "additions": ""}
 {"name": "the mail messages the reference does not type as mail", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "mail-not-typed", "expectations": "debar-expected-mail-parts.jsonl debar-refused-mail-look-alikes.jsonl"}
 {"name": "the content of mail messages the reference leaves out", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "mail-content", "expectations": "debar-expected-mail-content.jsonl debar-refused-mail-content.jsonl"}
+{"name": "the alerts ClamAV makes by itself", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "built-in-alerts"}
 {"name": "basic, .sdb and archive entry signatures", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "basic-and-archive-entry-signatures", "databases": "fixtures/basic-and-archive-entry-databases"}
+{"name": "container rules on the files of each container", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "container-rules", "databases": "fixtures/container-rules-databases"}
 {"name": "the forms of regular expressions", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "regular-expressions", "databases": "fixtures/regular-expression-databases"}
 {"name": "hashes of import tables", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "import-tables", "databases": "fixtures/import-tables-databases"}
 {"name": "the hashes in .ioc documents", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "indicators", "databases": "fixtures/indicator-databases"}
