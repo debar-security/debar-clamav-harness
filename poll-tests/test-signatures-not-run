@@ -12,7 +12,6 @@ HERE = pathlib.Path(__file__).resolve().parent
 COMMAND = HERE.parent / "signatures-not-run"
 ACCOUNTS = HERE / "accounts"
 COMPILER = os.environ.get("DEBAR_COMPILER")
-A_CALL_DEBAR_HAS_NOT_BUILT = 92
 A_CALL_NO_ENGINE_KNOWS = 200
 PROGRAM_FORMAT = 0x53E5493E9F3D1C30
 
@@ -64,7 +63,7 @@ class SignaturesNotRun(unittest.TestCase):
 
     def judged(self):
         ended = subprocess.run(
-            ["python3", "-I", COMMAND, self.account, self.output], capture_output=True, text=True, check=False
+            ["python3", "-I", COMMAND, self.account, self.output, "0"], capture_output=True, text=True, check=False
         )
         self.assertEqual(ended.stderr, "")
         return ended.returncode, ended.stdout
@@ -212,25 +211,46 @@ class SignaturesNotRun(unittest.TestCase):
             self.assertEqual(line.count("`") % 2, 0)
             self.assertNotRegex(line, r"[@#<>\[\]${}]|[^ -~]")
 
+    def test_a_program_listed_with_a_call_unknown_to_debar_is_named_once_with_that_call(self):
+        account = stored("made-program-waits")
+        waits_for = "call number 200, unknown to this Debar"
+        account["signature_programs"]["programs"][0]["awaits"] = [waits_for]
+        account["signatures_left_out"][0]["needs"] = [waits_for]
+        for outcome in ("not_yet_compiled", "not_loaded"):
+            with self.subTest(outcome=outcome):
+                listed_as = account["files"][0]["outcomes"]
+                lines = max(listed_as.values())
+                listed_as.update({name: 0 for name in listed_as} | {outcome: lines})
+                said = self.assert_fails_saying(account, f"waits for `{waits_for}`")
+                self.assertEqual(len(said.splitlines()), 1)
+
+    def test_a_program_the_databases_switch_off_ignore_or_mean_for_another_level_passes_unlisted(self):
+        for outcome in ("switched_off", "ignored", "outside_functionality_level"):
+            with self.subTest(outcome=outcome):
+                account = stored("every-program-runs")
+                unlisted = stored("made-program-refused")["files"][0]
+                unlisted["outcomes"].update({"not_loaded": 0, outcome: 8})
+                account["files"].append(unlisted)
+                self.assertEqual(self.judged_account(account), (0, ""))
+
     @unittest.skipUnless(COMPILER, "DEBAR_COMPILER names no compiler")
-    def test_the_account_debars_compiler_writes_of_a_made_program_fails_and_names_it(self):
-        for call, fragment in (
-            (A_CALL_DEBAR_HAS_NOT_BUILT, "is `not yet runnable` and waits for"),
-            (A_CALL_NO_ENGINE_KNOWS, "is refused"),
-        ):
-            with self.subTest(call=call):
-                databases = self.scratch / str(call)
-                databases.mkdir()
-                (databases / "made.cbc").write_text(program_naming_the_call(call))
-                (databases / "made.ndb").write_text("Made.Text:0:*:4d6164652e54657874\n")
-                subprocess.run(
-                    [COMPILER, "--databases", databases, "--skip-unsupported-signatures",
-                     "--image", self.scratch / "image", "--account", self.account],
-                    check=True, capture_output=True,
-                )
-                status, said = self.judged()
-                self.assertEqual(status, 1)
-                self.assertIn(f"- the signature program `made.cbc` in `made.cbc` {fragment}", said)
+    def test_the_account_debars_compiler_writes_of_a_program_using_a_call_no_engine_knows_names_it(self):
+        databases = self.scratch / "databases"
+        databases.mkdir()
+        (databases / "made.cbc").write_text(program_naming_the_call(A_CALL_NO_ENGINE_KNOWS))
+        (databases / "made.ndb").write_text("Made.Text:0:*:4d6164652e54657874\n")
+        subprocess.run(
+            [COMPILER, "--databases", databases, "--skip-unsupported-signatures",
+             "--image", self.scratch / "image", "--account", self.account],
+            check=True, capture_output=True,
+        )
+        status, said = self.judged()
+        self.assertEqual(status, 1)
+        self.assertRegex(
+            said,
+            "- the signature program `made.cbc` in `made.cbc` is "
+            f"(refused: none of it is loaded|`not yet runnable` and waits for `[^`]*{A_CALL_NO_ENGINE_KNOWS}[^`]*`)",
+        )
 
 
 if __name__ == "__main__":

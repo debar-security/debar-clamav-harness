@@ -3,11 +3,12 @@ import json
 import re
 import sys
 
-USAGE = """usage: signatures-not-run ACCOUNT COMPILER_OUTPUT
+USAGE = """usage: signatures-not-run ACCOUNT COMPILER_OUTPUT COMPILER_STATUS
   Reads the ACCOUNT debar-compiler wrote and prints one Markdown line for each signature program that
   does not run, each file whose signatures are left out, and each thing about the ACCOUNT that cannot
-  be read; without a readable ACCOUNT, also the last line of COMPILER_OUTPUT. Every name is quoted.
-  Ends with 0 only when the ACCOUNT was read whole and there is nothing to print."""
+  be read. When the compiler ended with another COMPILER_STATUS than 0, or left no readable ACCOUNT,
+  also the last line of COMPILER_OUTPUT. Every name is quoted. Ends with 0 only when COMPILER_STATUS
+  is 0, the ACCOUNT was read whole and there is nothing to print."""
 NAMED_AT_MOST = 40
 NEEDS_NAMED_AT_MOST = 6
 LONGEST_NAME = 80
@@ -16,7 +17,7 @@ LARGEST_COUNT = 2**64 - 1
 SIGNATURE_PROGRAMS = "signature programs"
 WAITING = "not yet runnable"
 COUNTED_AS = {"runnable": "runnable", "inert": "inert", WAITING: "not_yet_runnable"}
-NOT_FOR_THIS_ENGINE = {"outside_functionality_level", "ignored"}
+LEFT_BY_THE_DATABASES = {"outside_functionality_level", "ignored", "switched_off"}
 
 
 class Unreadable(Exception):
@@ -109,7 +110,7 @@ class Reading:
             return
         outcomes = field(file, "outcomes", dict, where)
         given = {outcome for outcome in outcomes if field(outcomes, outcome, int, where) > 0}
-        if given and given <= NOT_FOR_THIS_ENGINE:
+        if given and given <= LEFT_BY_THE_DATABASES:
             return
         named = f"the signature program {quoted(identifier)} in {quoted(container)} is refused: none of it is loaded"
         if given == {"not_loaded"}:
@@ -177,16 +178,17 @@ def last_said(path):
     return [f"the compiler's last words were {quoted(lines[-1], LONGEST_OUTPUT_LINE)}"] if lines else []
 
 
-def lines_about(account_path, output_path):
+def lines_about(account_path, output_path, compiler_status):
     reading = Reading()
+    failed = [] if compiler_status == "0" else [f"the compiler failed with exit status {compiler_status}"]
     account = reading.part(opened, account_path)
-    if account is None:
-        return reading.unreadable + last_said(output_path)
-    listed = set()
-    reading.part(reading.programs, account, listed)
-    reading.part(reading.files, account, listed)
-    reading.part(reading.signatures, account, listed)
-    return bounded(reading.left_out) + bounded(reading.unreadable)
+    if account is not None:
+        listed = set()
+        reading.part(reading.programs, account, listed)
+        reading.part(reading.files, account, listed)
+        reading.part(reading.signatures, account, listed)
+    said = last_said(output_path) if failed or account is None else []
+    return failed + bounded(reading.left_out) + bounded(reading.unreadable) + said
 
 
 def bounded(lines):
@@ -195,7 +197,7 @@ def bounded(lines):
 
 
 def main(arguments):
-    if len(arguments) != 2:
+    if len(arguments) != 3 or not re.fullmatch("[0-9]{1,3}", arguments[2]):
         print(USAGE, file=sys.stderr)
         return 2
     lines = lines_about(*arguments)

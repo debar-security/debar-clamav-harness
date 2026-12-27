@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage="usage: live-databases-night update DEBAR DATABASES DIRECTORY
+       live-databases-night account DEBAR_COMPILER DATABASES DIRECTORY
+       live-databases-night failed-steps
+       live-databases-night report
+  The steps of live-databases.yml that decide what a night says.
+  update: runs debar update into the new DIRECTORY and ends as it did. It says published=true in
+  GITHUB_OUTPUT when the update published an image, also when it then warned (exit status 2), so that
+  the image is compared; an update that says it passed and published none fails.
+  account: compiles the DATABASES and fails unless the compiler passed and its account, written now,
+  names nothing left out; GITHUB_OUTPUT gets what signatures-not-run says as not-run.
+  failed-steps: prints the steps that failed, from BUILD, UPDATE, ACCOUNT and COMPARE.
+  report: opens, comments on, closes or leaves the issue, from JOB_RESULT, DATABASE_VERSIONS,
+  FAILED_STEPS, NOT_RUN, COMPARED, DEBAR_SHA and RUN_URL."
+here="$(cd "$(dirname "$0")" && pwd)"
+published_with_warnings=2
+
+update() {
+    local debar="$1" databases="$2" directory status=0
+    mkdir -m 755 "$3" "$3/published" "$3/updates"
+    directory="$(cd "$3" && pwd)"
+    "$debar" update --from "$databases" \
+        --update.directory="$directory/updates" --image.path="$directory/published/image" || status=$?
+    if [ "$status" -eq 0 ] || [ "$status" -eq "$published_with_warnings" ]; then
+        if [ -s "$directory/published/image" ]; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+        elif [ "$status" -eq 0 ]; then
+            echo "live-databases-night: the update passed and published no image" >&2
+            status=1
+        fi
+    fi
+    return "$status"
+}
+
+account() {
+    local compiler="$1" databases="$2" directory="$3" status=0 judged=0 delimiter
+    mkdir -p "$directory"
+    rm -f "$directory/image" "$directory/account.json" "$directory/output" "$directory/not-run"
+    "$compiler" --databases "$databases" \
+        --skip-unsupported-signatures --allow-expired-database-certificates \
+        --image "$directory/image" --account "$directory/account.json" > "$directory/output" 2>&1 || status=$?
+    rm -f "$directory/image"
+    cat "$directory/output"
+    "$here/signatures-not-run" "$directory/account.json" "$directory/output" "$status" > "$directory/not-run" || judged=$?
+    delimiter="not-run-$(cat /proc/sys/kernel/random/uuid)"
+    {
+        echo "not-run<<$delimiter"
+        cat "$directory/not-run"
+        echo "$delimiter"
+    } >> "$GITHUB_OUTPUT"
+    tee -a "$GITHUB_STEP_SUMMARY" < "$directory/not-run"
+    [ "$status" -eq 0 ] && [ "$judged" -eq 0 ]
+}
+
+failed_steps() {
+    local outcome steps=
+    for outcome in "build $BUILD" "update $UPDATE" "account $ACCOUNT" "compare $COMPARE"; do
+        if [ "${outcome#* }" = failure ]; then steps="$steps${steps:+, }${outcome% *}"; fi
+    done
+    echo "$steps"
+}
+
+leave_the_issue() {
+    echo "::warning::$1, so Debar was not judged; the issue stays as it is." | tee -a "$GITHUB_STEP_SUMMARY"
+}
+
+report() {
+    if [ -z "$DATABASE_VERSIONS" ]; then
+        leave_the_issue "No databases were fetched"
+    elif [ -n "$FAILED_STEPS" ]; then
+        "$here/report-judgement" --live-databases failed "$DEBAR_SHA" "$RUN_URL" "$DATABASE_VERSIONS" "$FAILED_STEPS" "$NOT_RUN"
+    elif [ "$JOB_RESULT" != success ]; then
+        leave_the_issue "The run failed or was cancelled before a step that judges Debar failed"
+    elif [ "$COMPARED" != success ]; then
+        leave_the_issue "The comparison did not finish"
+    else
+        "$here/report-judgement" --live-databases passed "$DEBAR_SHA" "$RUN_URL" "$DATABASE_VERSIONS" none
+    fi
+}
+
+case "$#:${1:-}" in
+    4:update) shift; update "$@" ;;
+    4:account) shift; account "$@" ;;
+    1:failed-steps) failed_steps ;;
+    1:report) report ;;
+    *)
+        echo "$usage" >&2
+        exit 2
+        ;;
+esac

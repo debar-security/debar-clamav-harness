@@ -68,31 +68,13 @@ jobs:
       - name: Verify, compile and publish the databases with debar update
         if: steps.fetch.outcome == 'success'
         id: update
-        run: |
-          mkdir -m 755 live live/published live/updates
-          debar/target/release/debar update --from live-databases \
-            --update.directory="$PWD/live/updates" --image.path="$PWD/live/published/image"
+        run: harness/live-databases-night update debar/target/release/debar live-databases live
       - name: Name what of the databases Debar does not run
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.fetch.outcome == 'success' && steps.build.outcome == 'success' }}
         id: account
-        run: |
-          mkdir account
-          debar/target/release/debar-compiler --databases live-databases \
-            --skip-unsupported-signatures --allow-expired-database-certificates \
-            --image account/image --account account/account.json 2>&1 | tee account/output || true
-          rm -f account/image
-          status=0
-          harness/signatures-not-run account/account.json account/output > account/not-run || status=$?
-          delimiter="not-run-$(cat /proc/sys/kernel/random/uuid)"
-          {
-            echo "not-run<<$delimiter"
-            cat account/not-run
-            echo "$delimiter"
-          } >> "$GITHUB_OUTPUT"
-          tee -a "$GITHUB_STEP_SUMMARY" < account/not-run
-          exit "$status"
+        run: harness/live-databases-night account debar/target/release/debar-compiler live-databases account
       - name: Compare the published image with the reference scanner on the same databases
-        if: ${{ !cancelled() && steps.update.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.update.outputs.published == 'true' }}
         id: compare
         run: |
           mkdir reference-databases
@@ -152,12 +134,7 @@ jobs:
       - name: Name the steps that failed
         id: failed
         if: always()
-        run: |
-          steps=
-          for outcome in "build $BUILD" "update $UPDATE" "account $ACCOUNT" "compare $COMPARE"; do
-            if [ "${outcome#* }" = failure ]; then steps="$steps${steps:+, }${outcome% *}"; fi
-          done
-          echo "steps=$steps" >> "$GITHUB_OUTPUT"
+        run: echo "steps=$(harness/live-databases-night failed-steps)" >> "$GITHUB_OUTPUT"
         env:
           BUILD: ${{ steps.build.outcome }}
           UPDATE: ${{ steps.update.outcome }}
@@ -179,18 +156,7 @@ jobs:
           persist-credentials: false
       - name: Keep the issue up to date
         if: github.ref == 'refs/heads/main' && (inputs.debar-ref == '' || inputs.debar-ref == 'main')
-        run: |
-          if [ "$JOB_RESULT" = success ] && [ -z "$DATABASE_VERSIONS" ]; then
-            echo "Nothing was judged tonight; the issue stays as it is."
-          elif [ "$JOB_RESULT" = success ] && [ "$COMPARED" != success ]; then
-            echo "::warning::The comparison did not finish, so Debar was not judged; the issue stays as it is." | tee -a "$GITHUB_STEP_SUMMARY"
-          elif [ "$JOB_RESULT" = success ]; then
-            ./report-judgement --live-databases passed "$DEBAR_SHA" "$RUN_URL" "$DATABASE_VERSIONS" none
-          elif [ -z "$FAILED_STEPS" ]; then
-            echo "::warning::The run failed or was cancelled before a step that judges Debar failed, so Debar was not judged; the issue stays as it is." | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            ./report-judgement --live-databases failed "$DEBAR_SHA" "$RUN_URL" "${DATABASE_VERSIONS:-none fetched}" "$FAILED_STEPS" "$NOT_RUN"
-          fi
+        run: ./live-databases-night report
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

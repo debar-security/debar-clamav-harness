@@ -63,7 +63,7 @@ report "[]" --attributing passed c1 https://example.test/run/1 '#1'
 expect_not_logged "a passing judgement that attributes a failure writes nothing when no issue is open" 'gh issue c'
 
 live_title="Debar fails on the databases the publisher ships now"
-waits="$("$repository/signatures-not-run" "$here/accounts/3986188-waits.json" /dev/null || true)"
+waits="$("$repository/signatures-not-run" "$here/accounts/3986188-waits.json" /dev/null 0 || true)"
 
 report "[]" --live-databases failed c1 https://example.test/run/1 'bytecode 339' account "$waits"
 expect_logged "a program that does not run opens the issue of the current databases" \
