@@ -75,7 +75,7 @@ on:
         description: >-
           Without inputs-directory or built-target, the fixture sets to build and scan, separated
           by spaces: basic (the harness's own fixtures), scan-core (binary data, compiled Python,
-          AI models, ignored kinds, objects at offsets and handler-type rescans), containers
+          AI models, objects at offsets and handler-type rescans), containers
           (archives, documents and executables), cpio (CPIO archives of every variant, with
           damaged headers, nested archives and large entries), autoit (compiled AutoIt scripts of
           both formats, whole, damaged, nested and in a program), ole2 (Word, Excel and PowerPoint
@@ -101,12 +101,13 @@ on:
           packed-executables (32-bit Windows executables packed by UPX, and the reference's own
           samples of each packer it unpacks, decoded from its pinned source), own-types (archives
           before, beside and after the marks of an operator's own file types, to scan with the
-          databases fixtures/own-types-databases), basic-and-archive-entry-signatures (files,
-          a page and archives for each condition of a .db, .sdb, .zmd or .rmd line, to scan with
-          the databases fixtures/basic-and-archive-entry-databases), body-parts (files for body signatures whose parts
+          databases fixtures/own-types-databases), body-parts (files for body signatures whose parts
           stand at a bounded distance, to scan with the databases fixtures/body-parts-databases),
           forgotten-first-parts (such files where the reference forgets the first part, to scan with
-          the databases fixtures/forgotten-first-parts-databases), regular-expressions (for each form of a regular
+          the databases fixtures/forgotten-first-parts-databases), types-never-scanned (files the
+          databases type so that the reference matches nothing of them), basic-and-archive-entry-signatures (files,
+          a page and archives for each condition of a .db, .sdb, .zmd or .rmd line, to scan with
+          the databases fixtures/basic-and-archive-entry-databases), regular-expressions (for each form of a regular
           expression a file it matches and one it does not, archives with such entry names, and mail with such links, to scan with the databases
           fixtures/regular-expression-databases), import-tables (Windows
           programs for each form of an import table, to scan with the databases

@@ -92,7 +92,7 @@ jobs:
               --input "fixtures/$name" \
               --databases "$GITHUB_WORKSPACE/reference-databases" \
               --known-differences "harness/$known" \
-              --additions harness/debar-additions.jsonl \
+              --additions "harness/${ADDITIONS:-debar-additions.jsonl}" \
               --debar-command "$DEBAR_COMMAND" \
               --work-directory "$GITHUB_WORKSPACE/harness-work" \
               "$@" || status=1
@@ -100,6 +100,10 @@ jobs:
           }
           FIXTURE_SETS=basic judge basic debar-known-differences.jsonl
           FIXTURE_SETS=scan-core judge scan-core debar-known-differences-scan-core.jsonl
+          ADDITIONS=debar-additions-types-never-scanned.jsonl FIXTURE_SETS=types-never-scanned \
+            judge types-never-scanned debar-known-differences-scan-core.jsonl \
+            --expectations harness/debar-expected-types-never-scanned.jsonl \
+            --expectations harness/debar-expected-types-never-scanned-beside-a-file-scanned.jsonl
           FIXTURE_SETS=cpio judge cpio debar-known-differences-cpio.jsonl
           FIXTURE_SETS=ole2 judge ole2 debar-known-differences-ole2.jsonl
           FIXTURE_SETS=tnef judge tnef debar-known-differences-tnef.jsonl \
@@ -117,7 +121,7 @@ jobs:
           FIXTURE_SETS=install-shield judge install-shield debar-known-differences-install-shield.jsonl \
             --expectations harness/debar-refused-install-shield.jsonl
           FIXTURE_SETS=rar judge rar debar-known-differences-rar.jsonl
-          FIXTURE_SETS="basic scan-core containers" judge raw-only debar-known-differences-scan-core.jsonl \
+          FIXTURE_SETS="basic scan-core containers types-never-scanned" judge raw-only debar-known-differences-scan-core.jsonl \
             --scan-options --raw-only
           exit "$status"
         env:

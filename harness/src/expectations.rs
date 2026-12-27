@@ -28,9 +28,14 @@ enum Required {
         debar_path: ObjectPath,
         signature: String,
     },
+    DetectionOnlyInDebar {
+        debar_path: ObjectPath,
+        signature: String,
+    },
 }
 
 type DetectionsOfTheObjectsReported<'d> = BTreeMap<(Sha256, &'d ObjectPath), Vec<&'d [String]>>;
+type DetectionsOnlyInDebar<'d> = BTreeSet<(Sha256, &'d ObjectPath, &'d str)>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unmet {
@@ -51,6 +56,11 @@ pub enum Unmet {
         debar_path: ObjectPath,
     },
     DetectionNotReported {
+        input: Sha256,
+        debar_path: ObjectPath,
+        signature: String,
+    },
+    DetectionOnlyInDebarNotReported {
         input: Sha256,
         debar_path: ObjectPath,
         signature: String,
@@ -88,6 +98,12 @@ enum Line {
         path: ObjectPath,
         signature: String,
     },
+    #[serde(rename = "detection_only_in_debar_required")]
+    DetectionOnlyInDebarRequired {
+        input: Sha256,
+        debar_path: ObjectPath,
+        signature: String,
+    },
     #[serde(rename = "extra_content_refused")]
     ContentRefused { input: Sha256 },
 }
@@ -120,12 +136,7 @@ impl Expectations {
                     debar_path,
                     detections,
                 } => {
-                    if debar_path.0.is_empty() {
-                        return Err(ExpectationsError::Malformed {
-                            line: number,
-                            reason: "debar_path names no object".to_owned(),
-                        });
-                    }
+                    refuse_no_object(number, &debar_path)?;
                     expectations
                         .required
                         .entry(input)
@@ -147,6 +158,19 @@ impl Expectations {
                         debar_path: path,
                         signature,
                     }),
+                Line::DetectionOnlyInDebarRequired {
+                    input,
+                    debar_path,
+                    signature,
+                } => {
+                    refuse_no_object(number, &debar_path)?;
+                    expectations.required.entry(input).or_default().push(
+                        Required::DetectionOnlyInDebar {
+                            debar_path,
+                            signature,
+                        },
+                    );
+                }
                 Line::ContentRefused { input } => {
                     expectations.refused.insert(input);
                 }
@@ -190,6 +214,7 @@ impl Expectations {
         differences: &[Difference],
     ) -> Vec<Unmet> {
         let mut reported = DetectionsOfTheObjectsReported::new();
+        let mut only_in_debar = DetectionsOnlyInDebar::new();
         for difference in differences {
             if let DifferenceKind::ObjectOnlyInDebar {
                 debar_path,
@@ -207,12 +232,14 @@ impl Expectations {
                 signature,
                 ..
             } = &difference.kind
-                && debar_path.0.is_empty()
             {
-                reported
-                    .entry((difference.input, debar_path))
-                    .or_default()
-                    .push(std::slice::from_ref(signature));
+                only_in_debar.insert((difference.input, debar_path, signature.as_str()));
+                if debar_path.0.is_empty() {
+                    reported
+                        .entry((difference.input, debar_path))
+                        .or_default()
+                        .push(std::slice::from_ref(signature));
+                }
             }
         }
         let mut unmet: Vec<Unmet> = self
@@ -225,7 +252,7 @@ impl Expectations {
                 continue;
             }
             for required in required {
-                required.check(*input, &reported, &mut unmet);
+                required.check(*input, &reported, &only_in_debar, &mut unmet);
             }
         }
         for difference in differences {
@@ -247,6 +274,7 @@ impl Required {
         &self,
         input: Sha256,
         reported: &DetectionsOfTheObjectsReported<'_>,
+        only_in_debar: &DetectionsOnlyInDebar<'_>,
         unmet: &mut Vec<Unmet>,
     ) {
         match self {
@@ -307,8 +335,30 @@ impl Required {
                     });
                 }
             }
+            Self::DetectionOnlyInDebar {
+                debar_path,
+                signature,
+            } => {
+                if !only_in_debar.contains(&(input, debar_path, signature.as_str())) {
+                    unmet.push(Unmet::DetectionOnlyInDebarNotReported {
+                        input,
+                        debar_path: debar_path.clone(),
+                        signature: signature.clone(),
+                    });
+                }
+            }
         }
     }
+}
+
+fn refuse_no_object(line: usize, debar_path: &ObjectPath) -> Result<(), ExpectationsError> {
+    if debar_path.0.is_empty() {
+        return Err(ExpectationsError::Malformed {
+            line,
+            reason: "debar_path names no object".to_owned(),
+        });
+    }
+    Ok(())
 }
 
 struct Along<'p>(&'p ObjectPath);
@@ -360,6 +410,16 @@ impl fmt::Display for Unmet {
                 printable(signature),
                 Along(debar_path)
             ),
+            Self::DetectionOnlyInDebarNotReported {
+                input,
+                debar_path,
+                signature,
+            } => write!(
+                formatter,
+                "input {input}: Debar alone must detect {} in the object at {}, and no such difference was found",
+                printable(signature),
+                Along(debar_path)
+            ),
             Self::ClaimedOnARefusedInput { input, debar_path } => write!(
                 formatter,
                 "input {input}: Debar claimed an object the reference did not reach where it must claim none, at {}",
@@ -391,6 +451,7 @@ impl Unmet {
             | Self::FileNotReported { input, .. }
             | Self::ObjectNotReported { input, .. }
             | Self::DetectionNotReported { input, .. }
+            | Self::DetectionOnlyInDebarNotReported { input, .. }
             | Self::ClaimedOnARefusedInput { input, .. } => *input,
         }
     }

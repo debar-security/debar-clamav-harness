@@ -1,0 +1,54 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import random
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from zip_archives import DEFLATED, Member, archive
+
+generator = random.Random("debar-clamav-harness-types-never-scanned-1")
+KIB = 1024
+CHUNK = 128 * KIB
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+
+
+def binary(length):
+    return bytes(0 if index % 8 == 0 else generator.getrandbits(8) for index in range(length))
+
+
+def write(name, content):
+    with open(f"{destination}/never-scanned-{name}", "wb") as file:
+        file.write(content)
+
+
+def zip_holding(*members):
+    return archive(*(Member(name, content, DEFLATED) for name, content in members))
+
+
+TAGGED = b"ID3\x03\x00\x00\x00\x00\x00\x00"
+STARTS = {
+    "tagged.mp3": TAGGED,
+    "frame.mp3": b"\xff\xfb\x90",
+    "recording.ogg": b"OggS\x00\x02",
+    "recording.rm": b".RMF\x00\x00\x00\x12",
+    "database.sqlite": b"SQLite format 3\x00",
+    "script.js": b"ID3 = 1;\n",
+}
+for name, start in STARTS.items():
+    write(name, start + binary(4 * KIB) + GENERIC)
+write("across-a-chunk.mp3", TAGGED + binary(CHUNK - len(TAGGED) - 9) + GENERIC + binary(4 * KIB))
+write("in-an-archive.zip", zip_holding(("song.mp3", TAGGED + binary(2 * KIB) + GENERIC)))
+write("in-an-archive-in-an-archive.zip",
+      zip_holding(("inner.zip", zip_holding(("song.ogg", STARTS["recording.ogg"] + binary(2 * KIB) + GENERIC)))))
+write("beside-a-file-scanned.zip",
+      zip_holding(("song.mp3", TAGGED + binary(2 * KIB) + GENERIC), ("data.bin", binary(2 * KIB) + GENERIC)))
+write("clean.mp3", TAGGED + binary(4 * KIB))
+write("look-alike-scanned.bin", b"ID4\x03\x00\x00\x00\x00\x00\x00" + binary(4 * KIB) + GENERIC)
+PYTHON
