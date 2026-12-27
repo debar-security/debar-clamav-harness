@@ -62,7 +62,7 @@ pub trait ProofReference {
 }
 
 impl Extractor {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 33] = [
         Self::Zip,
         Self::Zip64Entries,
         Self::PdfAttachments,
@@ -92,6 +92,8 @@ impl Extractor {
         Self::CompressedStreams,
         Self::BinHexContent,
         Self::SymbianContent,
+        Self::ActiveMimeContent,
+        Self::FlashContent,
         Self::PdfStreams,
         Self::InstallShieldContent,
     ];
@@ -128,6 +130,8 @@ impl Extractor {
             Self::CompressedStreams => "compressed-streams",
             Self::BinHexContent => "binhex-content",
             Self::SymbianContent => "symbian-content",
+            Self::ActiveMimeContent => "active-mime-content",
+            Self::FlashContent => "flash-content",
             Self::PdfStreams => "pdf-streams",
             Self::InstallShieldContent => "install-shield-content",
         }
@@ -158,6 +162,8 @@ impl Extractor {
             | Self::TnefContent
             | Self::BinHexContent
             | Self::SymbianContent
+            | Self::ActiveMimeContent
+            | Self::FlashContent
             | Self::InstallShieldContent
             | Self::ZipMembersListedBehindBytes
             | Self::PdfStreams
@@ -201,6 +207,8 @@ impl Extractor {
             | Self::TnefContent
             | Self::BinHexContent
             | Self::SymbianContent
+            | Self::ActiveMimeContent
+            | Self::FlashContent
             | Self::InstallShieldContent
             | Self::ZipMembersListedBehindBytes
             | Self::PdfStreams
@@ -289,6 +297,8 @@ pub enum Extractor {
     CompressedStreams,
     BinHexContent,
     SymbianContent,
+    ActiveMimeContent,
+    FlashContent,
     PdfStreams,
     InstallShieldContent,
 }

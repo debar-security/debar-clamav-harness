@@ -1,0 +1,151 @@
+#!/usr/bin/python3 -I
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+EXTRACTOR, FIXTURES = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, FIXTURES)
+from active_mime_files import zlib_stream
+from flash_files import (
+    BINARY_DATA_TAG,
+    FORMS,
+    FRAME_SIZE_RATE_AND_COUNT,
+    HEADER,
+    background,
+    binary_data,
+    flash_file,
+    sprite,
+    tag,
+)
+from zip_archives import filler
+
+LARGEST_FILE = 1 << 16
+OPENED = 0
+NOT_A_FLASH_FILE = 3
+STOPPED_BY_A_LIMIT = 4
+FIRST, SECOND, OTHER = filler(900, "the first file"), filler(500, "the second file"), filler(700, "something else")
+MAIN_CLASS_TAG = 76
+MOST_SPRITES = 64
+
+
+class Extraction:
+    def __init__(self, file):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "file")
+            source.write_bytes(file)
+            found = pathlib.Path(scratch, "found")
+            found.mkdir()
+            run = subprocess.run(
+                [sys.executable, "-I", EXTRACTOR, source, found, str(LARGEST_FILE)],
+                stderr=subprocess.PIPE,
+                timeout=60,
+            )
+            self.status = run.returncode
+            self.errors = run.stderr.decode()
+            self.credited = [
+                content.read_bytes() for content in sorted(found.iterdir(), key=lambda part: int(part.name))
+            ]
+            failed = pathlib.Path(scratch, "found.failed")
+            self.not_sure_of = [line.split("\t")[1] for line in failed.read_text().splitlines()] if failed.exists() else []
+
+
+class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
+    def assert_credited(self, file, parts, not_sure_of=()):
+        extraction = Extraction(file)
+        self.assertEqual(extraction.status, OPENED, extraction.errors)
+        self.assertEqual(extraction.credited, list(parts))
+        self.assertEqual(extraction.not_sure_of, list(not_sure_of))
+
+    def assert_not_opened(self, file):
+        extraction = Extraction(file)
+        self.assertEqual(extraction.status, NOT_A_FLASH_FILE, extraction.errors)
+        self.assertEqual(extraction.credited, [])
+
+    def assert_stopped(self, file):
+        extraction = Extraction(file)
+        self.assertEqual(extraction.status, STOPPED_BY_A_LIMIT, extraction.errors)
+
+    def test_each_file_an_uncompressed_movie_carries_is_credited(self):
+        self.assert_credited(flash_file(background(), binary_data(FIRST), tag(MAIN_CLASS_TAG, OTHER), binary_data(b""), binary_data(SECOND)), [FIRST, SECOND])
+
+    def test_a_compressed_movie_is_credited_as_the_uncompressed_movie_it_holds_and_never_what_that_carries(self):
+        tags = (background(), binary_data(FIRST))
+        uncompressed = flash_file(*tags)
+        for form in ("CWS", "ZWS"):
+            with self.subTest(form=form):
+                self.assert_credited(flash_file(*tags, form=form), [uncompressed])
+
+    def test_a_file_in_sprites_within_one_another_is_credited(self):
+        self.assert_credited(flash_file(sprite(background(), binary_data(FIRST)), binary_data(SECOND)), [FIRST, SECOND])
+        carried = binary_data(FIRST)
+        for _ in range(MOST_SPRITES):
+            carried = sprite(carried)
+        self.assert_credited(flash_file(carried, binary_data(SECOND)), [FIRST, SECOND])
+        self.assert_credited(flash_file(sprite(carried), binary_data(SECOND)), [SECOND], ["too-many-sprites"])
+
+    def test_a_carried_file_cut_short_is_credited_up_to_the_cut(self):
+        self.assert_credited(flash_file(binary_data(FIRST))[:500], [FIRST[: 500 - len(flash_file(binary_data(b""), ended=False))]], ["cut-short"])
+
+    def test_a_tag_too_short_to_carry_a_file_carries_none(self):
+        self.assert_credited(flash_file(tag(BINARY_DATA_TAG, b"\1\0\0"), binary_data(FIRST)), [FIRST])
+
+    def test_what_no_tag_that_can_be_reached_carries_is_never_credited(self):
+        self.assert_credited(flash_file(tag(MAIN_CLASS_TAG, binary_data(FIRST))), [])
+        self.assert_credited(flash_file(tag(MAIN_CLASS_TAG, binary_data(FIRST), length=1 << 30)), [], ["cut-short"])
+        self.assert_credited(flash_file() + binary_data(FIRST), [])
+
+    def test_the_tags_behind_a_damaged_sprite_are_still_read(self):
+        unended = tag(39, b"\1\0\1\0" + binary_data(FIRST))
+        self.assert_credited(flash_file(unended, binary_data(SECOND)), [FIRST, SECOND], ["damaged-structure"])
+
+    def test_a_compressed_movie_that_is_damaged_is_named_and_never_credited(self):
+        for form in ("CWS", "ZWS"):
+            whole = flash_file(binary_data(FIRST), form=form)
+            damaged = whole[:20] + b"\xff" * 9 + whole[29:]
+            with self.subTest(form=form):
+                self.assert_credited(damaged, [], ["damaged-structure"])
+
+    def test_a_compressed_movie_cut_short_is_credited_up_to_the_cut(self):
+        uncompressed = flash_file(binary_data(FIRST))
+        for form in ("CWS", "ZWS"):
+            whole = flash_file(binary_data(FIRST), form=form)
+            with self.subTest(form=form):
+                extraction = Extraction(whole[:-30])
+                self.assertEqual(extraction.not_sure_of, ["cut-short"])
+                (before,) = extraction.credited
+                self.assertTrue(HEADER.size + 9 < len(before) < len(uncompressed))
+                self.assertTrue(uncompressed.startswith(before))
+
+    def test_the_length_a_movie_states_ends_what_lzma_packs_and_not_what_zlib_packs(self):
+        movie = FRAME_SIZE_RATE_AND_COUNT + binary_data(FIRST) + tag(0)
+        short = HEADER.size + len(movie) - 100
+        for form, credited in (("CWS", movie), ("ZWS", movie[:-100])):
+            with self.subTest(form=form):
+                head = HEADER.pack(form.encode(), 13, short)
+                self.assert_credited(head + FORMS[form](movie), [b"FWS" + head[3:] + credited])
+
+    def test_a_movie_cut_anywhere_never_breaks_the_reader(self):
+        for form in FORMS:
+            whole = flash_file(background(), sprite(binary_data(FIRST[:40])), form=form)
+            for length in range(8, len(whole)):
+                with self.subTest(form=form, length=length):
+                    extraction = Extraction(whole[:length])
+                    self.assertEqual((extraction.status, extraction.errors), (OPENED, ""))
+
+    def test_a_file_that_does_not_start_as_one_is_not_opened(self):
+        whole = flash_file(binary_data(FIRST))
+        for other in (b"", b"FWS", whole[1:], b"\0" + whole, b"GWS" + whole[3:], zlib_stream(whole)):
+            with self.subTest(other=other[:12]):
+                self.assert_not_opened(other)
+
+    def test_a_movie_or_what_it_holds_larger_than_the_bound_stops_the_extractor(self):
+        large = bytes(LARGEST_FILE + 1)
+        self.assert_stopped(flash_file(binary_data(large)))
+        for form in ("CWS", "ZWS"):
+            self.assert_stopped(flash_file(binary_data(large), form=form))
+
+
+unittest.main(argv=sys.argv[:1])

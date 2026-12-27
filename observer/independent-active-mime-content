@@ -1,0 +1,113 @@
+#!/usr/bin/python3 -I
+import struct
+import sys
+import zlib
+
+NOT_AN_ACTIVE_MIME_FILE = 3
+STOPPED_BY_A_LIMIT = 4
+MOST_PARTS = 100000
+MOST_WRITTEN_FOR_THE_LARGEST_FILE = 2
+MARK = b"ActiveMime"
+RECORD = struct.Struct("<HHI")
+VERSION, LAST_RECORD = 0xF001, 0xF00B
+MACROS_OF_EXCEL_WORD_AND_POWERPOINT = (0xF006, 0xF007, 0xF008)
+PLACE_OF_THE_DATA = struct.Struct("<4I")
+SHORTEST_STREAM = 2
+READ_AT_ONCE = 4096
+ZEROS_AND_BLANKS = b"\x00\t\n\x0b\x0c\r "
+
+
+class TooLarge(Exception):
+    pass
+
+
+class ActiveMimeFile:
+    def __init__(self, content, largest):
+        self.content = content
+        self.largest = largest
+        self.not_sure_of = []
+
+    def parts(self):
+        at, kind = len(MARK), VERSION
+        while kind != LAST_RECORD:
+            if at + RECORD.size > len(self.content):
+                self.not_sure_of.append("cut-short")
+                return
+            _, kind, length = RECORD.unpack_from(self.content, at)
+            start, at = at + RECORD.size, at + RECORD.size + length
+            if at > len(self.content):
+                self.not_sure_of.append("cut-short")
+            yield from self.packed_data(kind, start, min(at, len(self.content)))
+        yield from self.belonging_to_nothing(at, len(self.content))
+
+    def packed_data(self, kind, start, end):
+        if start + PLACE_OF_THE_DATA.size > end:
+            return
+        up_to_the_data, _, signature, _ = PLACE_OF_THE_DATA.unpack_from(self.content, start)
+        data_at = start + PLACE_OF_THE_DATA.size + signature + up_to_the_data
+        if data_at + SHORTEST_STREAM > end:
+            return
+        unpacked, stream_end, is_sound = self.unpacked(data_at, end)
+        if stream_end:
+            yield unpacked
+            yield from self.belonging_to_nothing(stream_end, end)
+        elif kind in MACROS_OF_EXCEL_WORD_AND_POWERPOINT:
+            self.not_sure_of.append("cut-short" if is_sound else "damaged-data")
+            yield unpacked
+
+    def unpacked(self, at, end):
+        unpacking = zlib.decompressobj()
+        written, step = bytearray(), READ_AT_ONCE
+        while at < end and not unpacking.eof:
+            tried = unpacking.copy()
+            piece = self.content[at : min(at + step, end)]
+            try:
+                written += tried.decompress(piece, self.largest + 1 - len(written))
+            except zlib.error:
+                if step == 1:
+                    return bytes(written), None, False
+                step = 1
+                continue
+            if len(written) > self.largest:
+                raise TooLarge
+            unpacking, at = tried, at + len(piece)
+        return bytes(written), at - len(unpacking.unused_data) if unpacking.eof else None, True
+
+    def belonging_to_nothing(self, start, end):
+        other = self.content[start:end].lstrip(ZEROS_AND_BLANKS)
+        if other:
+            self.not_sure_of.append("other-bytes")
+            yield other
+
+
+def starts_with_its_version(content):
+    head = content[len(MARK) : len(MARK) + RECORD.size]
+    return content.startswith(MARK) and len(head) == RECORD.size and RECORD.unpack(head)[1] == VERSION
+
+
+def main():
+    source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as file:
+        content = file.read(largest + 1)
+    if not starts_with_its_version(content):
+        return NOT_AN_ACTIVE_MIME_FILE
+    if len(content) > largest:
+        return STOPPED_BY_A_LIMIT
+    file = ActiveMimeFile(content, largest)
+    left = MOST_WRITTEN_FOR_THE_LARGEST_FILE * largest
+    for number, part in enumerate(filter(None, file.parts()), 1):
+        left -= len(part)
+        if number > MOST_PARTS or left < 0:
+            raise TooLarge
+        with open(f"{directory}/{number}", "xb") as written:
+            written.write(part)
+    with open(directory + ".failed", "w", encoding="ascii") as not_sure:
+        for why in dict.fromkeys(file.not_sure_of):
+            not_sure.write(f"0\t{why}\n")
+    return 0
+
+
+try:
+    sys.exit(main())
+except (MemoryError, TooLarge):
+    sys.exit(STOPPED_BY_A_LIMIT)

@@ -1,0 +1,152 @@
+#!/usr/bin/python3 -I
+import lzma
+import resource
+import struct
+import sys
+import zlib
+
+NOT_A_FLASH_FILE = 3
+STOPPED_BY_A_LIMIT = 4
+MOST_PARTS = 100000
+MOST_WRITTEN_FOR_THE_LARGEST_FILE = 2
+MOST_MEMORY = 4 << 30
+HEADER = struct.Struct("<3sBI")
+PLAIN, DEFLATED, PACKED_BY_LZMA = b"FWS", b"CWS", b"ZWS"
+FRAME_RATE_AND_COUNT_BYTES = 4
+LZMA_PROPERTIES_AT, LZMA_PROPERTIES_BYTES = 12, 5
+LENGTH_NOT_TOLD = b"\xff" * 8
+LONG_TAG = 0x3F
+END, SPRITE, BINARY_DATA = 0, 39, 87
+SPRITE_NUMBER_AND_FRAMES_BYTES, NUMBER_AND_RESERVED_BYTES = 4, 6
+MOST_SPRITES_WITHIN_ONE_ANOTHER = 64
+
+
+class NotAsDefined(Exception):
+    pass
+
+
+class TooLarge(Exception):
+    pass
+
+
+class FlashFile:
+    def __init__(self, content, largest):
+        self.content = content
+        self.largest = largest
+        self.not_sure_of = []
+
+    def parts(self):
+        try:
+            if self.content.startswith(PLAIN):
+                yield from self.carried(self.first_tag_at(), len(self.content), 0)
+            elif self.content.startswith(DEFLATED):
+                yield self.uncompressed(self.inflated())
+            else:
+                yield self.uncompressed(self.unpacked_by_lzma())
+        except NotAsDefined:
+            self.not_sure_of.append("damaged-structure")
+
+    def first_tag_at(self):
+        if len(self.content) == HEADER.size:
+            raise NotAsDefined
+        bits_of_the_frame_size = 5 + 4 * (self.content[HEADER.size] >> 3)
+        return HEADER.size + (bits_of_the_frame_size + 7) // 8 + FRAME_RATE_AND_COUNT_BYTES
+
+    def carried(self, at, end, sprites):
+        while True:
+            kind, at, length = self.tag(at, end)
+            if kind == END:
+                return
+            if kind == BINARY_DATA:
+                yield self.content[at + NUMBER_AND_RESERVED_BYTES : min(at + length, end)]
+            if at + length > end:
+                self.not_sure_of.append("cut-short")
+                return
+            if kind == SPRITE:
+                yield from self.carried_in_a_sprite(at + SPRITE_NUMBER_AND_FRAMES_BYTES, at + length, sprites + 1)
+            at += length
+
+    def carried_in_a_sprite(self, at, end, sprites):
+        if sprites > MOST_SPRITES_WITHIN_ONE_ANOTHER:
+            self.not_sure_of.append("too-many-sprites")
+            return
+        try:
+            yield from self.carried(at, end, sprites)
+        except NotAsDefined:
+            self.not_sure_of.append("damaged-structure")
+
+    def tag(self, at, end):
+        if at + 2 > end:
+            raise NotAsDefined
+        (kind_and_length,) = struct.unpack_from("<H", self.content, at)
+        kind, length, at = kind_and_length >> 6, kind_and_length & LONG_TAG, at + 2
+        if length == LONG_TAG:
+            if at + 4 > end:
+                raise NotAsDefined
+            (length,) = struct.unpack_from("<I", self.content, at)
+            at += 4
+        return kind, at, length
+
+    def uncompressed(self, movie):
+        return PLAIN + self.content[len(PLAIN) : HEADER.size] + movie
+
+    def inflated(self):
+        inflating = zlib.decompressobj()
+        try:
+            movie = inflating.decompress(self.content[HEADER.size :], self.largest + 1)
+        except zlib.error as error:
+            raise NotAsDefined from error
+        if not inflating.eof:
+            self.not_sure_of.append("cut-short")
+        return self.within_the_bound(movie)
+
+    def unpacked_by_lzma(self):
+        movie_bytes = HEADER.unpack_from(self.content)[2] - HEADER.size
+        data_at = LZMA_PROPERTIES_AT + LZMA_PROPERTIES_BYTES
+        if movie_bytes <= 0 or data_at >= len(self.content):
+            raise NotAsDefined
+        if movie_bytes > self.largest:
+            raise TooLarge
+        unpacking = lzma.LZMADecompressor(lzma.FORMAT_ALONE)
+        packed = self.content[LZMA_PROPERTIES_AT:data_at] + LENGTH_NOT_TOLD + self.content[data_at:]
+        try:
+            movie = unpacking.decompress(packed, movie_bytes)
+        except lzma.LZMAError as error:
+            raise NotAsDefined from error
+        if len(movie) < movie_bytes and not unpacking.eof:
+            self.not_sure_of.append("cut-short")
+        return movie
+
+    def within_the_bound(self, movie):
+        if len(movie) > self.largest:
+            raise TooLarge
+        return movie
+
+
+def main():
+    resource.setrlimit(resource.RLIMIT_AS, (MOST_MEMORY, MOST_MEMORY))
+    source, directory, largest = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as file:
+        content = file.read(largest + 1)
+    if len(content) < HEADER.size or not content.startswith((PLAIN, DEFLATED, PACKED_BY_LZMA)):
+        return NOT_A_FLASH_FILE
+    if len(content) > largest:
+        return STOPPED_BY_A_LIMIT
+    file = FlashFile(content, largest)
+    left = MOST_WRITTEN_FOR_THE_LARGEST_FILE * largest
+    for number, part in enumerate(filter(None, file.parts()), 1):
+        left -= len(part)
+        if number > MOST_PARTS or left < 0:
+            raise TooLarge
+        with open(f"{directory}/{number}", "xb") as written:
+            written.write(part)
+    with open(directory + ".failed", "w", encoding="ascii") as not_sure:
+        for why in dict.fromkeys(file.not_sure_of):
+            not_sure.write(f"0\t{why}\n")
+    return 0
+
+
+try:
+    sys.exit(main())
+except (MemoryError, TooLarge):
+    sys.exit(STOPPED_BY_A_LIMIT)

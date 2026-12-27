@@ -121,7 +121,11 @@ on:
           forks both scanners read), binhex-content (such files holding what the reference leaves
           out, and others that hold nothing of it), symbian (Symbian packages of the older
           form whose files both scanners read), symbian-content (packages of both forms holding what
-          the reference leaves out, and others that hold nothing of it), install-shield (InstallShield packages, records
+          the reference leaves out, and others that hold nothing of it), active-mime-content (ActiveMime
+          files, which Word, Excel and PowerPoint pack macros in, and others that pack nothing, beside
+          the same documents unpacked), flash (Flash files whose carried files the reference finds
+          too), flash-content (Flash files that carry files, and others that
+          carry none, beside the same files alone), install-shield (InstallShield packages, records
           and cabinets both scanners read), install-shield-content (setup streams, cabinets and
           others holding what the reference leaves out, and some that hold nothing of it), zip-read-by-programs
           (ZIP archives with a member programs in use extract and the reference does not, and the

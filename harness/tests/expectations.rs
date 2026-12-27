@@ -546,6 +546,20 @@ fn every_fixture_holding_what_only_debar_reads_is_held_to_what_debar_must_report
             2,
         ),
         (
+            include_str!("../../debar-expected-active-mime-content.jsonl"),
+            include_str!("../../debar-refused-active-mime-content.jsonl"),
+            include_str!("../../debar-refused-active-mime-content-in-a-normal-scan.jsonl"),
+            16,
+            7,
+        ),
+        (
+            include_str!("../../debar-expected-flash-content.jsonl"),
+            include_str!("../../debar-refused-flash-content.jsonl"),
+            include_str!("../../debar-refused-flash-content-in-a-normal-scan.jsonl"),
+            18,
+            6,
+        ),
+        (
             include_str!("../../debar-expected-install-shield-content.jsonl"),
             include_str!("../../debar-refused-install-shield-content.jsonl"),
             include_str!("../../debar-refused-install-shield-content-in-a-normal-scan.jsonl"),
@@ -575,6 +589,7 @@ fn every_fixture_holding_what_only_debar_reads_is_held_to_what_debar_must_report
         (include_str!("../../debar-refused-onenote.jsonl"), 45),
         (include_str!("../../debar-refused-binhex.jsonl"), 23),
         (include_str!("../../debar-refused-symbian.jsonl"), 14),
+        (include_str!("../../debar-refused-flash.jsonl"), 10),
         (include_str!("../../debar-refused-install-shield.jsonl"), 18),
     ] {
         let refused = read(refused);
