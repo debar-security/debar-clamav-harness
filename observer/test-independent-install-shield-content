@@ -1,0 +1,209 @@
+#!/usr/bin/python3 -I
+import itertools
+import pathlib
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+EXTRACTOR, FIXTURES = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, FIXTURES)
+from install_shield_setups import (
+    AS_IT_IS,
+    AS_ONE_STREAM,
+    IN_CHUNKS,
+    NEWER,
+    OLDER,
+    CabinetFile,
+    CabinetSet,
+    one_cabinet,
+    package,
+    packed_file,
+    program,
+    record,
+    setup_stream,
+    stored_file,
+    text_of,
+)
+
+LARGEST_FILE = 1 << 16
+OPENED = 0
+NOT_A_SETUP = 3
+STOPPED_BY_A_LIMIT = 4
+FIRST, SECOND, OTHER = text_of(900, "the first file"), text_of(500, "the second file"), text_of(700, "something else")
+LONG = text_of(24000, "a file of several chunks")
+VERSIONS = {"older": OLDER, "newer": NEWER}
+PACKINGS = (IN_CHUNKS, AS_ONE_STREAM, AS_IT_IS)
+
+
+class Extraction:
+    def __init__(self, package):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = pathlib.Path(scratch, "file")
+            source.write_bytes(package)
+            found = pathlib.Path(scratch, "found")
+            found.mkdir()
+            run = subprocess.run(
+                [sys.executable, "-I", EXTRACTOR, source, found, str(LARGEST_FILE)],
+                stderr=subprocess.PIPE,
+                timeout=60,
+            )
+            self.status = run.returncode
+            self.errors = run.stderr.decode()
+            self.credited = [
+                content.read_bytes() for content in sorted(found.iterdir(), key=lambda part: int(part.name))
+            ]
+            failed = pathlib.Path(scratch, "found.failed")
+            self.not_sure_of = [line.split("\t")[1] for line in failed.read_text().splitlines()] if failed.exists() else []
+
+
+class CreditsOnlyWhatItIsSureOf(unittest.TestCase):
+    def assert_credited(self, setup, parts, not_sure_of=()):
+        extraction = Extraction(setup)
+        self.assertEqual(extraction.status, OPENED, extraction.errors)
+        self.assertEqual(extraction.credited, list(parts))
+        self.assertEqual(extraction.not_sure_of, list(not_sure_of))
+
+    def assert_not_opened(self, setup):
+        extraction = Extraction(setup)
+        self.assertEqual(extraction.status, NOT_A_SETUP, extraction.errors)
+        self.assertEqual(extraction.credited, [])
+
+    def assert_stopped(self, setup):
+        extraction = Extraction(setup)
+        self.assertEqual(extraction.status, STOPPED_BY_A_LIMIT, extraction.errors)
+
+    def test_each_file_of_a_package_and_of_a_stream_is_credited(self):
+        for name in (b"a", b"setup.exe", b"a name of some length.msi"):
+            with self.subTest(name=name):
+                self.assert_credited(package(packed_file(name, FIRST), packed_file(b"b", LONG)), [FIRST, LONG])
+                self.assert_credited(package(stored_file(name, FIRST), packed_file(b"b", SECOND)), [FIRST, SECOND])
+                self.assert_credited(setup_stream((name, FIRST), (b"b", LONG)), [FIRST, LONG])
+
+    def test_an_empty_file_of_a_package_is_passed_over(self):
+        self.assert_credited(package(stored_file(b"empty", b""), packed_file(b"b", SECOND)), [SECOND])
+
+    def test_files_past_the_count_of_a_package_are_credited_and_named(self):
+        setup = package(packed_file(b"a", FIRST), packed_file(b"b", SECOND), counted=1)
+        self.assert_credited(setup, [FIRST, SECOND], ["more-files-than-counted"])
+
+    def test_what_follows_a_setup_is_credited_as_it_stands(self):
+        first, second = package(packed_file(b"a", FIRST)), setup_stream((b"b", SECOND))
+        self.assert_credited(first + second, [FIRST, second])
+        self.assert_credited(first + OTHER, [FIRST, OTHER], ["other-bytes"])
+        self.assert_credited(first + bytes(90), [FIRST])
+
+    def test_a_file_of_a_package_is_credited_up_to_its_damage(self):
+        whole = package(packed_file(b"a", text_of(9000, "a long file")), packed_file(b"b", SECOND))
+        damaged = bytearray(whole)
+        damaged[600:640] = bytes(40)
+        extraction = Extraction(bytes(damaged))
+        self.assertEqual(extraction.credited[-1], SECOND)
+        self.assertNotIn(text_of(9000, "a long file"), extraction.credited)
+        self.assertEqual(extraction.not_sure_of, ["damaged-data"])
+
+    def test_a_cut_package_credits_what_is_there(self):
+        extraction = Extraction(package(packed_file(b"a", FIRST), packed_file(b"b", LONG))[:-300])
+        self.assertEqual(extraction.credited[0], FIRST)
+        self.assertTrue(LONG.startswith(extraction.credited[1]))
+        self.assertEqual(extraction.not_sure_of, ["cut-short", "damaged-data"])
+
+    def test_the_files_of_a_cabinet_are_credited_however_they_are_packed(self):
+        for (edition, version), packed, scrambled in itertools.product(VERSIONS.items(), PACKINGS, (False, True)):
+            with self.subTest(edition=edition, packed=packed, scrambled=scrambled):
+                files = [CabinetFile(b"a", LONG, packed, scrambled), CabinetFile(b"b", SECOND, packed, scrambled)]
+                self.assert_credited(one_cabinet(*files, version=version), [LONG, SECOND])
+
+    def test_a_deleted_file_is_credited(self):
+        for edition, version in VERSIONS.items():
+            with self.subTest(edition=edition):
+                files = [CabinetFile(b"a", FIRST, deleted=True), CabinetFile(b"b", SECOND)]
+                self.assert_credited(one_cabinet(*files, version=version), [FIRST, SECOND])
+
+    def test_a_file_with_the_data_of_another_is_credited_once(self):
+        files = [CabinetFile(b"a", FIRST), CabinetFile(b"b", FIRST, linked_to=0)]
+        self.assert_credited(one_cabinet(*files, version=NEWER), [FIRST])
+
+    def test_a_file_no_table_lists_is_credited_and_named(self):
+        hidden, listed = CabinetFile(b"a", LONG, listed=False), CabinetFile(b"b", SECOND)
+        for edition, version in VERSIONS.items():
+            for files in ((hidden, listed), (listed, hidden)):
+                with self.subTest(edition=edition, first=files[0].name):
+                    self.assert_credited(one_cabinet(*files, version=version), [SECOND, LONG], ["unlisted-file"])
+
+    def test_bytes_of_a_cabinet_no_table_lists_are_credited_as_they_stand(self):
+        self.assert_credited(one_cabinet(CabinetFile(b"a", FIRST)) + OTHER, [FIRST, OTHER], ["other-bytes"])
+
+    def test_a_file_cut_over_cabinets_is_credited_whole(self):
+        for (edition, version), packed, scrambled in itertools.product(VERSIONS.items(), PACKINGS, (False, True)):
+            with self.subTest(edition=edition, packed=packed, scrambled=scrambled):
+                files = [CabinetFile(b"a", FIRST, packed), CabinetFile(b"b", LONG, packed, scrambled), CabinetFile(b"c", SECOND, packed)]
+                cabinets = CabinetSet(*files, version=version, bytes_a_volume=700)
+                self.assertGreater(len(cabinets.volumes()), 2)
+                extraction = Extraction(cabinets.records())
+                self.assertEqual(extraction.credited[-3:], [FIRST, LONG, SECOND])
+                self.assertEqual(extraction.credited[:-3], [cabinets.header(), *cabinets.volumes()])
+                self.assertEqual(extraction.not_sure_of, [])
+
+    def test_a_file_whose_next_cabinet_is_missing_is_credited_as_far_as_it_goes(self):
+        for edition, version in VERSIONS.items():
+            with self.subTest(edition=edition):
+                cabinets = CabinetSet(CabinetFile(b"a", LONG, AS_ONE_STREAM), version=version, bytes_a_volume=700)
+                records = record(b"data1.hdr", cabinets.header()) + record(b"data1.cab", cabinets.volumes()[0])
+                extraction = Extraction(records)
+                self.assertTrue(extraction.credited[-1] and LONG.startswith(extraction.credited[-1]))
+                self.assertEqual(extraction.not_sure_of, ["cut-short", "another-length"])
+
+    def test_each_record_is_credited(self):
+        self.assert_credited(record(b"a.txt", FIRST) + record(b"b.txt", SECOND), [FIRST, SECOND])
+
+    def test_the_setup_a_program_carries_is_credited_up_to_its_end_and_to_the_end_of_the_file(self):
+        for setup in (package(stored_file(b"a", FIRST)), setup_stream((b"a", FIRST)), record(b"a.txt", FIRST)):
+            with self.subTest(start=setup[:14]):
+                self.assert_credited(program(setup), [setup])
+                self.assert_credited(program(setup + bytes(9)), [setup, setup + bytes(9)])
+        for setup in (package(stored_file(b"a", FIRST)), setup_stream((b"a", FIRST))):
+            carrying = program(section=OTHER[:77] + setup)
+            extraction = Extraction(carrying)
+            self.assertIn(setup, extraction.credited)
+            self.assertIn(carrying[carrying.index(setup) :], extraction.credited)
+
+    def test_the_setup_of_a_signed_program_is_credited_up_to_its_certificates(self):
+        setup = record(b"a.txt", FIRST) + b"\x00"
+        signed = bytearray(program(setup + OTHER))
+        signed[0x40 + 24 + 128 : 0x40 + 24 + 136] = struct.pack("<II", len(program(setup)), len(OTHER))
+        self.assert_credited(bytes(signed), [setup[:-1], setup, setup + OTHER])
+
+    def test_a_program_without_a_setup_is_not_opened(self):
+        for behind in (b"", OTHER, b"InstallShield\x00" + OTHER, b"ISSetupStream\x00", b"a\x00b\x001.0\x0099999\x00short"):
+            with self.subTest(behind=behind[:20]):
+                self.assert_not_opened(program(behind))
+
+    def test_a_file_that_only_names_a_mark_is_not_opened(self):
+        for other in (b"", b"InstallShield\x00", b"InstallShield\x00" + OTHER, b"ISc(", OTHER, b"MZ" + OTHER, setup_stream((b"a", FIRST))[1:]):
+            with self.subTest(other=other[:20]):
+                self.assert_not_opened(other)
+
+    def test_a_setup_cut_anywhere_never_breaks_the_reader(self):
+        cabinets = CabinetSet(CabinetFile(b"a", FIRST), version=OLDER, bytes_a_volume=90)
+        wholes = [package(packed_file(b"a", FIRST)), setup_stream((b"a", FIRST)), one_cabinet(CabinetFile(b"a", FIRST), version=NEWER), program(cabinets.records())]
+        wholes += [one_cabinet(CabinetFile(b"a", FIRST, AS_IT_IS), CabinetFile(b"b", SECOND, AS_IT_IS), version=version) for version in VERSIONS.values()]
+        for whole in wholes:
+            for length in range(0, len(whole), 41):
+                with self.subTest(start=whole[:14], length=length):
+                    extraction = Extraction(whole[:length])
+                    self.assertIn(extraction.status, (OPENED, NOT_A_SETUP))
+                    self.assertEqual(extraction.errors, "")
+
+    def test_a_setup_or_what_it_holds_larger_than_the_bound_stops_the_extractor(self):
+        large = bytes(LARGEST_FILE + 1)
+        self.assert_stopped(package(packed_file(b"a", FIRST)) + large)
+        self.assert_stopped(package(packed_file(b"a", large)))
+        self.assert_stopped(one_cabinet(CabinetFile(b"a", large)))
+        self.assert_stopped(one_cabinet(CabinetFile(b"a", large, AS_ONE_STREAM)))
+        self.assert_stopped(package(*[packed_file(b"a", large[:-9])] * 3))
+
+
+unittest.main(argv=sys.argv[:1])

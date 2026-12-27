@@ -1,0 +1,73 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import sys
+import zlib
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from symbian_packages import (
+    FIRST_VERSION,
+    SYMBIAN_9_PACKAGE,
+    archive,
+    condition,
+    file,
+    file_for_each_language,
+    older_package,
+    options,
+    packed_field,
+    symbian_9_package,
+    symbian_9_package_of_fields,
+    text_of,
+    words,
+)
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as written:
+        written.write(content)
+
+
+def detected(about, before=900, after=300):
+    return text_of(before, about) + GENERIC + text_of(after, f"what follows {about}")
+
+
+def in_whole_words(content):
+    return content + bytes(-len(content) % 8)
+
+
+clean = text_of(1200, "a file with nothing in it")
+only_file = detected("the only file")
+symbian_9 = symbian_9_package(detected("the controller"), [detected("the first file"), clean], [detected("a file of the second unit")])
+damaged = bytearray(zlib.compress(detected("a file before its damage", 900, 9000)))
+damaged[-60:-30] = bytes([0xFF]) * 30
+
+write("symbian-content-first-version.sis", older_package(file(clean), file(detected("a file of the first version")), version=FIRST_VERSION))
+write("symbian-content-first-version-in-a-zip.zip", archive("one.sis", older_package(file(detected("a file of a member")), version=FIRST_VERSION)))
+write("symbian-content-several-languages.sis", older_package(file_for_each_language(detected("the file in English"), detected("the file in French")), file(clean), languages=2))
+write("symbian-content-behind-options.sis", older_package(options(2), file(detected("a file behind options"))))
+write("symbian-content-beside-a-detection.sis", older_package(file(detected("a file the reference reads")), options(1), file(detected("a file behind options"))))
+write("symbian-content-in-a-condition.sis", older_package(condition(in_whole_words(detected("a condition"))), file(clean), version=FIRST_VERSION))
+write("symbian-content-packed-in-a-condition.sis", older_package(options(1), condition(in_whole_words(zlib.compress(detected("what a condition packs")))), file(clean)))
+write("symbian-content-in-the-capabilities.sis", older_package(options(1), file(clean), capabilities=in_whole_words(detected("the capabilities"))))
+write("symbian-content-shown-as-a-document.sis", older_package(condition(in_whole_words(b"%PDF-1.4\n" + clean)), file(only_file)))
+write("symbian-content-shown-as-a-program.sis", older_package(condition(in_whole_words(b"MZ" + clean[:98] + b"PE\x00\x00" + clean)), file(only_file)))
+write("symbian-content-before-the-damage.sis", older_package(file(only_file, stored=bytes(damaged), declared=[9900])))
+write("symbian-content-symbian-9.sisx", symbian_9)
+write("symbian-content-symbian-9-in-a-zip.zip", archive("one.sisx", symbian_9))
+write("symbian-content-symbian-9-stored.sisx", symbian_9_package(detected("a stored controller"), [detected("a stored file")], packed=False))
+write("symbian-content-symbian-9-long-length.sisx", symbian_9_package(clean, [detected("a file below a long length")], long_length=True))
+write("symbian-content-symbian-9-with-the-older-mark.sisx", symbian_9_package(clean, [detected("a file of a package with both marks")], older_mark=True))
+write("symbian-content-symbian-9-holds-a-zip.sisx", symbian_9_package(clean, [archive("member.bin", detected("a member"))]))
+write("symbian-content-symbian-9-before-the-damage.sisx", symbian_9_package_of_fields(clean, [packed_field(only_file, stored=bytes(damaged))]))
+write("symbian-content-symbian-9-nothing-detected.sisx", symbian_9_package(clean, [clean[:800]]))
+write("symbian-content-none-in-a-whole-package.sis", older_package(file(clean), file(only_file)))
+write("symbian-content-none-in-half-a-mark.bin", words(SYMBIAN_9_PACKAGE)[:3] + b"\x00" + text_of(400, "a file that is no package") + GENERIC)
+PYTHON

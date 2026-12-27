@@ -30,7 +30,7 @@ case "$side:$content" in
     reference:never-the-same*) names="\"Number.$(ls "$SEEN" | wc -l)\""; mktemp "$SEEN/unstable.XXXXXX" > /dev/null ;;
     reference:signed*) if [ "${EXPIRED:-}" ]; then names='"Found"'; fi ;;
     debar:lost-by-debar*) names= ;;
-    debar:hiding*) hidden="$content" ;;
+    debar:hiding*) hidden="within $content" ;;
     reference:lost-by-debar*) names='"Lost"' ;;
 esac
 if [ -n "$names" ]; then verdict=strong_indicator; fi

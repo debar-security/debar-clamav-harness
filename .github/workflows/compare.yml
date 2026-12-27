@@ -94,6 +94,9 @@ on:
           names, comments, encryption, compression, damage and a lone first volume),
           rar-carriers (a RAR 1.5-4 or RAR 5 archive ending a ZIP, gzip, tar, old CPIO, Office Open
           XML, Hangul or TNEF object, and the look-alikes that no archive ends),
+          rar-carriers-behind-a-whole-zip (such look-alikes directly behind the end of a ZIP),
+          encrypted-pdfs (PDFs under every revision of the standard security handler, as they are
+          and saved for fast web view, and one that needs a password),
           packed-executables (32-bit Windows executables packed by UPX, and the reference's own
           samples of each packer it unpacks, decoded from its pinned source), own-types (archives
           before, beside and after the marks of an operator's own file types, to scan with the
@@ -103,20 +106,35 @@ on:
           hashes the .ioc documents of fixtures/indicator-databases state, to scan with those),
           mail-links (messages with links for each kind of line in the lists of monitored and allowed addresses, and others no line
             reports, to scan with the databases fixtures/mail-links-databases), disk-images (ISO 9660 and
-            UDF disk images with files the reference leaves out, and those it reads whole), zip-damage (ZIP and
+            UDF disk images with files the reference leaves out, and those it reads whole), pdf-streams (PDFs with an
+          attached file the reference does not read whole, and look-alikes it does), zip-damage (ZIP and
           Office Open XML archives with a member whose compressed data is damaged part way, and
           the look-alikes the reference scans or that hold nothing to scan), zip-behind-bytes (ZIP
           archives behind other bytes, such as Java module files, with members only the directory
           tells of, and the look-alikes that hold none), zip-behind-bytes-told-otherwise (such
           archives whose end records do not agree), compressed-streams (bzip2
-            and xz files with streams the reference leaves out, and others with none), old-archives (ARJ,
+            and xz files with streams the reference leaves out, and others with none), binhex (BinHex 4.0 files whose
+          forks both scanners read), binhex-content (such files holding what the reference leaves
+          out, and others that hold nothing of it), symbian (Symbian packages of the older
+          form whose files both scanners read), symbian-content (packages of both forms holding what
+          the reference leaves out, and others that hold nothing of it), install-shield (InstallShield packages, records
+          and cabinets both scanners read), install-shield-content (setup streams, cabinets and
+          others holding what the reference leaves out, and some that hold nothing of it), zip-read-by-programs
+          (ZIP archives with a member programs in use extract and the reference does not, and the
+          look-alikes that hold none), old-archives (ARJ,
           LHA, EGG and ALZ archives, whole, damaged and with parts the reference leaves out), xml-and-xar (Word and
           Excel 2003 XML, HWPML and XDP documents and XAR archives with content the reference
           leaves out, and those it reads whole, to scan with the databases
-          fixtures/xml-and-xar-databases) and
-          switches (a file for each thing a line of a .cfg database turns off or changes, to scan
-          with the databases fixtures/switches-off-databases or
-          fixtures/switches-changed-databases).
+          fixtures/xml-and-xar-databases), odd-pages (web pages in unusual spellings, to scan with
+          the databases fixtures/odd-pages-databases), nested-kinds (files within files, to scan with
+          the databases fixtures/nested-kinds-databases), several-programs (archives of executables
+          that keep a bytecode program busy for long, before one another program names),
+          behind-an-end (archives and documents with an object directly behind their end, and the
+          look-alikes that hold none), switches (a file for each thing a line of a .cfg database
+          turns off or changes, to scan with the databases fixtures/switches-off-databases or
+          fixtures/switches-changed-databases), mail-not-typed (mail messages the reference does
+          not type as mail, and look-alikes that are none) and mail-content (mail messages with
+          content the reference leaves out, and files that hold the same bytes and are no message).
         required: false
         type: string
         default: basic
