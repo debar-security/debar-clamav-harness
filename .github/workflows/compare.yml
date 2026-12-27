@@ -144,6 +144,8 @@ on:
           the databases fixtures/odd-pages-databases), nested-kinds (files within files, to scan with
           the databases fixtures/nested-kinds-databases), several-programs (archives of executables
           that keep a bytecode program busy for long, before one another program names),
+          small-gifs (GIF pictures of a few pixels a side, to scan with the databases
+          fixtures/small-gifs-databases),
           behind-an-end (archives and documents with an object directly behind their end, and the
           look-alikes that hold none), switches (a file for each thing a line of a .cfg database
           turns off or changes, to scan with the databases fixtures/switches-off-databases or
