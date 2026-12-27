@@ -5,6 +5,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -82,26 +83,86 @@ class SignaturesNotRun(unittest.TestCase):
     def test_an_account_whose_every_program_runs_passes(self):
         self.assertEqual(self.judged_account(stored("every-program-runs")), (0, ""))
 
-    def test_an_official_program_not_yet_runnable_is_named_with_its_database_and_what_it_waits_for(self):
-        self.assertEqual(
-            self.judged_account(stored("3986188-waits")),
-            (
-                1,
-                "- the signature program `3986188.cbc` in `bytecode.cvd` is `not yet runnable`"
-                " and waits for `host call: matchicon`\n",
-            ),
-        )
+    def test_a_program_not_yet_runnable_is_named_once_with_its_database_and_the_kind_and_name_of_what_it_waits_for(self):
+        for name, container, awaited in (
+            ("a-program-in-a-container-waits", "made.cud", "call: json_is_active"),
+            ("a-call-beyond-debar", "made.cbc", "call: calls up to number 200, where this Debar knows 107"),
+            ("a-place-not-built", "made.cbc", "place: elf"),
+            ("a-program-of-ones-own-left-out", "made.cbc", "call: json_is_active"),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    self.judged_account(stored(name)),
+                    (
+                        1,
+                        f"- the signature program `made.cbc` in `{container}` is `not yet runnable`"
+                        f" and waits for `{awaited}`\n",
+                    ),
+                )
 
-    def test_a_made_program_that_uses_a_call_not_built_is_named_once(self):
-        account = stored("made-program-waits")
-        self.assertEqual(account["signatures_left_out"][0]["member"], None)
-        said = self.assert_fails_saying(account, "`made.cbc`", "waits for `the call json_is_active`")
+    def test_a_refused_compile_which_leaves_no_account_is_told_with_the_program_and_what_it_needs(self):
+        self.output.write_bytes((ACCOUNTS / "a-program-of-ones-own-refused.output").read_bytes())
+        status, said = self.judged()
+        self.assertEqual(status, 1)
+        self.assertIn("made.cbc (signature programs, 8 lines, not built yet: the call json_is_active)", said)
+
+    def test_a_kind_of_need_this_check_does_not_know_is_still_named(self):
+        account = stored("a-place-not-built")
+        account["signature_programs"]["programs"][0]["awaits"] = [
+            {"kind": "moon", "name": "full"},
+            {"kind": "call", "name": "json_is_active", "since": 3},
+        ]
+        said = self.assert_fails_saying(account, "waits for `moon: full`, `call: json_is_active`")
         self.assertEqual(len(said.splitlines()), 1)
+
+    def test_a_need_of_another_form_fails_as_unreadable_and_the_program_is_still_named(self):
+        for awaits in (["the call x"], [{"kind": "call"}], [{"name": "x"}], [{"kind": 1, "name": "x"}], [None], "x"):
+            with self.subTest(awaits=awaits):
+                account = stored("a-place-not-built")
+                account["signature_programs"]["programs"][0]["awaits"] = awaits
+                self.assert_fails_saying(account, "`made.cbc` in `made.cbc`", "the account cannot be relied on")
+
+    def test_a_program_listed_as_runnable_that_the_rest_of_the_account_says_is_left_out_fails(self):
+        whole = stored("a-program-in-a-container-waits")
+        waiting = next(p for p in whole["signature_programs"]["programs"] if "awaits" in p)
+        waiting["state"] = "runnable"
+        whole["signature_programs"]["not_yet_runnable"] -= 1
+        whole["signature_programs"]["runnable"] += 1
+        whole["line_totals"]["not_yet_compiled"] = 0
+        said_by_files = copy.deepcopy(whole)
+        said_by_files["signatures_left_out"] = []
+        self.assert_fails_saying(said_by_files, "`made.cbc` in `made.cud`", "`not_yet_compiled`")
+        said_by_the_list = copy.deepcopy(whole)
+        said_by_the_list["line_totals"]["not_yet_compiled"] = whole["signatures_left_out"][0]["lines"]
+        own = next(f for f in said_by_the_list["files"] if f["file"] == "made.cud" and f["member"] == "made.cbc")
+        own["outcomes"] = {"compiled": 8, "not_yet_compiled": 0}
+        self.assert_fails_saying(said_by_the_list, "8 lines of `made.cbc` in `made.cud`", "the call json_is_active")
+        for outcome in ("not_loaded", "switched_off", "outside_functionality_level", "ignored"):
+            with self.subTest(outcome=outcome):
+                own["outcomes"] = {"compiled": 0, outcome: 8}
+                said_by_the_list["signatures_left_out"] = []
+                said_by_the_list["line_totals"]["not_yet_compiled"] = 0
+                self.assert_fails_saying(said_by_the_list, "`made.cbc` in `made.cud`", f"`{outcome}`")
+
+    def test_a_waiting_program_hides_no_other_program_of_its_container_or_of_its_name(self):
+        for file, member in (("made.cud", "other.cbc"), ("other.cud", "made.cbc")):
+            with self.subTest(file=file, member=member):
+                account = stored("a-program-in-a-container-waits")
+                other = next(f for f in account["files"] if f["file"] == "made.cud" and f["member"] == "made.cbc")
+                account["files"].append(other | {"file": file, "member": member})
+                self.assert_fails_saying(account, f"`{member}` in `{file}`", "`made.cbc` in `made.cud`")
+                account = stored("a-program-in-a-container-waits")
+                left_out = account["signatures_left_out"][0]
+                account["signatures_left_out"].append(left_out | {"file": file, "member": member})
+                account["line_totals"]["not_yet_compiled"] *= 2
+                self.assert_fails_saying(account, f"lines of `{member}` in `{file}`", "is `not yet runnable`")
 
     def test_a_program_the_compiler_refuses_is_named_though_no_list_of_the_account_holds_it(self):
         account = stored("every-program-runs")
-        account["files"] += stored("made-program-refused")["files"]
-        said = self.assert_fails_saying(account, "`made.cbc`", "is refused", "beyond those Debar knows")
+        refused = stored("a-call-beyond-debar")["files"][0]
+        refused["outcomes"].update({"not_yet_compiled": 0, "not_loaded": 8})
+        account["files"].append(refused)
+        said = self.assert_fails_saying(account, "`made.cbc`", "`not_loaded`")
         self.assertEqual(len(said.splitlines()), 1)
 
     def test_a_program_in_a_state_this_check_does_not_know_fails(self):
@@ -171,13 +232,24 @@ class SignaturesNotRun(unittest.TestCase):
         account["line_totals"]["not_yet_compiled"] = 7
         self.assert_fails_saying(account, "counts 7 lines as not_yet_compiled and lists 0")
 
+    def test_an_account_of_no_program_or_of_no_file_fails_though_its_counts_agree(self):
+        account = stored("every-program-runs")
+        account["signature_programs"] = {"programs": [], "runnable": 0, "inert": 0, "not_yet_runnable": 0}
+        account["files"] = [file for file in account["files"] if file["kind"] != "signature programs"] or [
+            {"file": "daily.cvd", "member": "daily.ldb", "kind": "logical signatures"}
+        ]
+        self.assert_fails_saying(account, "it lists no signature program at all")
+        account = stored("every-program-runs")
+        account["files"] = []
+        self.assert_fails_saying(account, "it lists no file at all")
+
     def test_an_unreadable_part_does_not_hide_a_program_not_yet_runnable(self):
-        account = stored("3986188-waits")
+        account = stored("a-program-in-a-container-waits")
         del account["signatures_left_out"]
-        self.assert_fails_saying(account, "`3986188.cbc`", "has no `signatures_left_out`")
-        account = stored("3986188-waits")
-        next(p for p in account["signature_programs"]["programs"] if "awaits" in p)["awaits"] = "matchicon"
-        self.assert_fails_saying(account, "`3986188.cbc`", "a `awaits` of another form")
+        self.assert_fails_saying(account, "`made.cbc` in `made.cud`", "has no `signatures_left_out`")
+        account = stored("a-program-in-a-container-waits")
+        next(p for p in account["signature_programs"]["programs"] if "awaits" in p)["awaits"] = "json_is_active"
+        self.assert_fails_saying(account, "`made.cbc` in `made.cud`", "a `awaits` of another form")
 
     def test_an_account_missing_empty_cut_or_of_another_shape_fails_with_the_compilers_last_words(self):
         self.output.write_text("debar-compiler: reading\ndebar-compiler: cannot compile: cut.cbc: @someone `x`\n\n")
@@ -199,7 +271,7 @@ class SignaturesNotRun(unittest.TestCase):
         for index in range(60):
             account["signature_programs"]["programs"].append(
                 {"container": hostile, "identifier": hostile + str(index), "state": "not yet runnable",
-                 "awaits": [hostile] * 50}
+                 "awaits": [{"kind": hostile, "name": hostile}] * 50}
             )
         account["signature_programs"]["not_yet_runnable"] = 60
         said = self.assert_fails_saying(account, "and 44 more", "\n- and 20 more\n")
@@ -211,30 +283,17 @@ class SignaturesNotRun(unittest.TestCase):
             self.assertEqual(line.count("`") % 2, 0)
             self.assertNotRegex(line, r"[@#<>\[\]${}]|[^ -~]")
 
-    def test_a_program_listed_with_a_call_unknown_to_debar_is_named_once_with_that_call(self):
-        account = stored("made-program-waits")
-        waits_for = "call number 200, unknown to this Debar"
-        account["signature_programs"]["programs"][0]["awaits"] = [waits_for]
-        account["signatures_left_out"][0]["needs"] = [waits_for]
-        for outcome in ("not_yet_compiled", "not_loaded"):
-            with self.subTest(outcome=outcome):
-                listed_as = account["files"][0]["outcomes"]
-                lines = max(listed_as.values())
-                listed_as.update({name: 0 for name in listed_as} | {outcome: lines})
-                said = self.assert_fails_saying(account, f"waits for `{waits_for}`")
-                self.assertEqual(len(said.splitlines()), 1)
-
     def test_a_program_the_databases_switch_off_ignore_or_mean_for_another_level_passes_unlisted(self):
         for outcome in ("switched_off", "ignored", "outside_functionality_level"):
             with self.subTest(outcome=outcome):
                 account = stored("every-program-runs")
-                unlisted = stored("made-program-refused")["files"][0]
-                unlisted["outcomes"].update({"not_loaded": 0, outcome: 8})
+                unlisted = stored("a-call-beyond-debar")["files"][0]
+                unlisted["outcomes"].update({"not_yet_compiled": 0, outcome: 8})
                 account["files"].append(unlisted)
                 self.assertEqual(self.judged_account(account), (0, ""))
 
     @unittest.skipUnless(COMPILER, "DEBAR_COMPILER names no compiler")
-    def test_the_account_debars_compiler_writes_of_a_program_using_a_call_no_engine_knows_names_it(self):
+    def test_debars_compiler_writes_an_account_that_names_a_made_program_and_what_it_waits_for(self):
         databases = self.scratch / "databases"
         databases.mkdir()
         (databases / "made.cbc").write_text(program_naming_the_call(A_CALL_NO_ENGINE_KNOWS))
@@ -248,10 +307,13 @@ class SignaturesNotRun(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertRegex(
             said,
-            "- the signature program `made.cbc` in `made.cbc` is "
-            f"(refused: none of it is loaded|`not yet runnable` and waits for `[^`]*{A_CALL_NO_ENGINE_KNOWS}[^`]*`)",
+            r"\A- the signature program `made.cbc` in `made.cbc` is `not yet runnable`"
+            rf" and waits for `call: [^`]*\b{A_CALL_NO_ENGINE_KNOWS}\b[^`]*`\n\Z",
         )
 
 
 if __name__ == "__main__":
+    if not COMPILER:
+        mark = "::warning::" if os.environ.get("GITHUB_ACTIONS") else "SKIPPED: "
+        print(f"{mark}no made program was compiled: DEBAR_COMPILER names no debar-compiler", file=sys.stderr, flush=True)
     unittest.main()

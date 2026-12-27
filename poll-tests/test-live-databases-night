@@ -52,15 +52,52 @@ NIGHTS = {
 }
 
 
+TEXT = WORKFLOW.read_text()
+JUDGE, REPORT = re.split(r"^  report:$", TEXT.split("\njobs:\n")[1], flags=re.MULTILINE)
+
+
+def steps_of(job):
+    return job.split("\n      - ")[1:]
+
+
+def step_of(job, wanted):
+    return next(step for step in steps_of(job) if re.search(wanted, step, re.MULTILINE))
+
+
+def identifier_of(step):
+    found = re.search(r"^        id: (\S+)$", step, re.MULTILINE)
+    return found and found[1]
+
+
+def mapping(text, name, indent):
+    block = re.search(rf"^{indent}{name}:\n((?:{indent}  .+\n)+)", text, re.MULTILINE)[1]
+    return dict(line.strip().split(": ", 1) for line in block.splitlines())
+
+
 def conditions():
     found = {"checkouts": "success()"}
-    for step in WORKFLOW.read_text().split("\n      - ")[1:]:
-        identifier = re.search(r"^        id: (\S+)$", step, re.MULTILINE)
+    for step in steps_of(JUDGE):
         condition = re.search(r"^        if: (.+)$", step, re.MULTILINE)
-        if identifier and identifier[1] in ENDINGS:
+        if identifier_of(step) in ENDINGS:
             text = condition[1].removeprefix("${{").removesuffix("}}").strip() if condition else "success()"
-            found[identifier[1]] = text if re.search(r"(success|cancelled|always)\(\)", text) else f"success() && {text}"
+            found[identifier_of(step)] = text if re.search(r"(success|cancelled|always)\(\)", text) else f"success() && {text}"
     return found
+
+
+def outputs_written_by(step):
+    text = step
+    for command in re.findall(r"live-databases-night (\w+) ", step):
+        text += re.search(rf"^{command}\(\) {{\n.*?^}}$", NIGHT.read_text(), re.MULTILINE | re.DOTALL)[0]
+    return set(re.findall(r'echo "([\w-]+)(?:=|<<)', text))
+
+
+def given_by(values, known):
+    given = {}
+    for name, value in values.items():
+        expression = re.fullmatch(r"\$\{\{ ((?:steps|needs)\.[\w.-]+) \}\}", value)
+        if expression:
+            given[name] = known[expression[1]]
+    return given
 
 
 def runs(condition, endings):
@@ -129,12 +166,20 @@ class LiveDatabasesNight(unittest.TestCase):
         for ended, (failed_steps, choice) in NIGHTS.items():
             endings = dict(zip(ENDINGS, ended.split()))
             outcomes = {step: OUTCOMES.get(ending, ending) for step, ending in endings.items()}
-            named = self.night(
-                "failed-steps",
-                **{step.upper(): outcome for step, outcome in outcomes.items() if step not in ("checkouts", "fetch")},
-            )
+            known = {f"steps.{step}.outcome": outcome for step, outcome in outcomes.items() if step != "checkouts"}
+            known["steps.debar.outputs.sha"] = "c1"
+            known["steps.fetch.outputs.versions"] = "main 63" if endings["fetch"] == "passed" else ""
+            known["steps.account.outputs.not-run"] = "- `x.cbc` waits" if endings["account"] == "failed" else ""
+            naming = step_of(JUDGE, "live-databases-night failed-steps")
+            named = self.night("failed-steps", **given_by(mapping(naming, "env", " " * 8), known))
+            known["steps.failed.outputs.steps"] = named.stdout.strip()
             counted = [outcome for step, outcome in outcomes.items() if step != "fetch" or outcome == "cancelled"]
             result = next((worst for worst in ("failure", "cancelled") if worst in counted), "success")
+            passed_on = given_by(mapping(JUDGE, "outputs", " " * 4), known)
+            known_to_report = {f"needs.judge.outputs.{name}": value for name, value in passed_on.items()}
+            known_to_report["needs.judge.result"] = result
+            reporting = step_of(REPORT, "live-databases-night report")
+            environment = given_by(mapping(reporting, "env", " " * 8), known_to_report)
             for issue_open in (False, True):
                 with self.subTest(ended=ended, issue_open=issue_open):
                     self.assertEqual((named.returncode, named.stdout), (0, f"{failed_steps}\n"))
@@ -142,13 +187,8 @@ class LiveDatabasesNight(unittest.TestCase):
                     (self.scratch / "world").write_text(json.dumps({"open_issues": issues}))
                     reported = self.night(
                         "report",
-                        JOB_RESULT=result,
-                        DEBAR_SHA="c1",
                         RUN_URL="https://example.test/run/1",
-                        DATABASE_VERSIONS="main 63" if endings["fetch"] == "passed" else "",
-                        FAILED_STEPS=failed_steps,
-                        NOT_RUN="- `x.cbc` waits" if endings["account"] == "failed" else "",
-                        COMPARED=outcomes["compare"],
+                        **environment,
                     )
                     self.assertEqual(reported.returncode, 0, reported.stderr)
                     log = self.log.read_text()
@@ -158,6 +198,26 @@ class LiveDatabasesNight(unittest.TestCase):
                     if choice == REPORTED:
                         self.assertIn(f"at: {failed_steps}", log)
                         self.assertEqual("`x.cbc` waits" in log, endings["account"] == "failed")
+
+    def test_every_step_and_output_the_workflow_reads_exists_and_every_output_is_written(self):
+        steps = {identifier_of(step): step for step in steps_of(JUDGE) if identifier_of(step)}
+        self.assertLessEqual(set(ENDINGS) - {"checkouts"}, set(steps))
+        read = re.findall(r"\bsteps\.([\w-]+)\.([\w-]+)(?:\.([\w-]+))?", JUDGE)
+        self.assertGreater(len(read), 10)
+        for step, field, output in read:
+            with self.subTest(step=step, field=field, output=output):
+                self.assertIn(step, steps)
+                self.assertIn(field, ("outcome", "outputs"))
+                if field == "outputs":
+                    self.assertIn(output, outputs_written_by(steps[step]))
+        passed_on = mapping(JUDGE, "outputs", " " * 4)
+        self.assertEqual(set(re.findall(r"needs\.judge\.outputs\.([\w-]+)", REPORT)), set(passed_on))
+
+    def test_only_a_failed_fetch_leaves_the_run_passing(self):
+        excused = [identifier_of(step) for step in steps_of(JUDGE) + steps_of(REPORT) if "continue-on-error" in step]
+        self.assertEqual(excused, ["fetch"])
+        self.assertEqual(TEXT.count("continue-on-error"), 1)
+        self.assertIn('run: test "$JOB_RESULT" = success', steps_of(REPORT)[-1])
 
     def update(self, image, status):
         folder = self.scratch / f"live-{image}-{status}"
@@ -178,6 +238,8 @@ class LiveDatabasesNight(unittest.TestCase):
 
     def account(self, stored, status, folder="account"):
         write = f'while [ "$1" != --account ]; do shift; done; cp "{ACCOUNTS / stored}.json" "$2"\n' if stored else ""
+        for option in ("--skip-unsupported-signatures", "--allow-expired-database-certificates"):
+            write = f'case " $* " in *" {option} "*) ;; *) echo "without {option}" >&2; exit 9 ;; esac\n{write}'
         compiler = self.program(f"{write}echo 'debar-compiler: said this' >&2\nexit {status}\n")
         ended = self.night("account", compiler, self.scratch, self.scratch / folder)
         return ended.returncode, self.outputs.read_text()
@@ -186,9 +248,9 @@ class LiveDatabasesNight(unittest.TestCase):
         status, outputs = self.account("every-program-runs", 0)
         self.assertEqual(status, 0)
         self.assertRegex(outputs, r"\Anot-run<<(\S+)\n\1\n\Z")
-        status, outputs = self.account("3986188-waits", 0)
+        status, outputs = self.account("a-program-in-a-container-waits", 0)
         self.assertEqual(status, 1)
-        self.assertRegex(outputs, r"\Anot-run<<(\S+)\n- the signature program `3986188.cbc` .*\n\1\n\Z")
+        self.assertRegex(outputs, r"\Anot-run<<(\S+)\n- the signature program `made.cbc` .*\n\1\n\Z")
 
     def test_a_compiler_that_failed_fails_the_step_though_it_wrote_a_good_account(self):
         for ending in (1, 2, 101, 137):
@@ -197,9 +259,9 @@ class LiveDatabasesNight(unittest.TestCase):
                 self.assertEqual(status, 1)
                 self.assertIn(f"the compiler failed with exit status {ending}", outputs)
                 self.assertIn("`debar-compiler: said this`", outputs)
-        status, outputs = self.account("3986188-waits", 1)
+        status, outputs = self.account("a-program-in-a-container-waits", 1)
         self.assertEqual(status, 1)
-        self.assertIn("`3986188.cbc`", outputs)
+        self.assertIn("`made.cbc`", outputs)
 
     def test_an_account_left_from_before_is_not_read(self):
         self.assertEqual(self.account("every-program-runs", 0)[0], 0)

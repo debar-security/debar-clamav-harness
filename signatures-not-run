@@ -12,6 +12,7 @@ USAGE = """usage: signatures-not-run ACCOUNT COMPILER_OUTPUT COMPILER_STATUS
 NAMED_AT_MOST = 40
 NEEDS_NAMED_AT_MOST = 6
 LONGEST_NAME = 80
+LONGEST_NEED = 100
 LONGEST_OUTPUT_LINE = 300
 LARGEST_COUNT = 2**64 - 1
 SIGNATURE_PROGRAMS = "signature programs"
@@ -46,15 +47,33 @@ def field(record, name, kind, where):
     return value
 
 
-def needs_named(record, name, where):
-    needs = field(record, name, list, where)
+def awaited(program, where):
+    named = [
+        quoted(f"{field(need, 'kind', str, at)}: {field(need, 'name', str, at)}", LONGEST_NEED)
+        for index, need in enumerate(field(program, "awaits", list, where))
+        for at in [f"{where}.awaits[{index}]"]
+    ]
+    return joined(named)
+
+
+def needed(record, where):
+    needs = field(record, "needs", list, where)
     if not all(isinstance(need, str) and need.strip() for need in needs):
-        raise Unreadable(f"{where} has a {quoted(name)} of another form")
+        raise Unreadable(f"{where} has a {quoted('needs')} of another form")
+    return joined([quoted(need, LONGEST_NEED) for need in needs])
+
+
+def joined(needs):
     if not needs:
         return "something the account does not name"
-    named = ", ".join(quoted(need) for need in needs[:NEEDS_NAMED_AT_MOST])
     more = len(needs) - NEEDS_NAMED_AT_MOST
-    return f"{named} and {more} more" if more > 0 else named
+    return ", ".join(needs[:NEEDS_NAMED_AT_MOST]) + (f" and {more} more" if more > 0 else "")
+
+
+class Programs:
+    def __init__(self):
+        self.running = set()
+        self.waiting = set()
 
 
 class Reading:
@@ -72,17 +91,18 @@ class Reading:
     def program(self, program, where, counted, listed):
         container = field(program, "container", str, where)
         identifier = field(program, "identifier", str, where)
-        listed.add((container, identifier))
         state = field(program, "state", str, where)
         counted[state] = counted.get(state, 0) + 1
         if state in ("runnable", "inert"):
+            listed.running.add((container, identifier))
             return
+        listed.waiting.add((container, identifier))
         named = f"the signature program {quoted(identifier)} in {quoted(container)} is {quoted(state)}"
         if state != WAITING and "awaits" not in program:
             self.left_out.append(named)
             return
         try:
-            self.left_out.append(f"{named} and waits for {needs_named(program, 'awaits', where)}")
+            self.left_out.append(f"{named} and waits for {awaited(program, where)}")
         except Unreadable:
             self.left_out.append(named)
             raise
@@ -106,16 +126,18 @@ class Reading:
         container = field(file, "file", str, where)
         member = file.get("member")
         identifier = container if member is None else field(file, "member", str, where)
-        if (container, identifier) in listed:
+        if (container, identifier) in listed.waiting:
             return
         outcomes = field(file, "outcomes", dict, where)
         given = {outcome for outcome in outcomes if field(outcomes, outcome, int, where) > 0}
-        if given and given <= LEFT_BY_THE_DATABASES:
+        runs = (container, identifier) in listed.running
+        if given == {"compiled"} if runs else given and given <= LEFT_BY_THE_DATABASES:
             return
-        named = f"the signature program {quoted(identifier)} in {quoted(container)} is refused: none of it is loaded"
-        if given == {"not_loaded"}:
-            named += ", as when it uses a call or a value beyond those Debar knows"
-        self.left_out.append(named)
+        said = ", ".join(quoted(outcome) for outcome in sorted(given)[:NEEDS_NAMED_AT_MOST]) or "nothing"
+        self.left_out.append(
+            f"the signature program {quoted(identifier)} in {quoted(container)} is "
+            f"{'listed as one that runs' if runs else 'not listed'}, and its lines are accounted for as {said}"
+        )
 
     def files(self, account, listed):
         files = field(account, "files", list, "the account")
@@ -133,12 +155,12 @@ class Reading:
         member = record.get("member")
         if member is not None:
             member = field(record, "member", str, where)
-        if holds == SIGNATURE_PROGRAMS and (file, member or file) in listed:
+        if holds == SIGNATURE_PROGRAMS and (file, member or file) in listed.waiting:
             return lines
         place = quoted(file) if member is None else f"{quoted(member)} in {quoted(file)}"
         named = f"{lines} lines of {place} ({quoted(holds)}) are left out"
         if record.get("needs"):
-            named += f" and wait for {needs_named(record, 'needs', where)}"
+            named += f" and wait for {needed(record, where)}"
         self.left_out.append(named)
         return lines
 
@@ -183,7 +205,7 @@ def lines_about(account_path, output_path, compiler_status):
     failed = [] if compiler_status == "0" else [f"the compiler failed with exit status {compiler_status}"]
     account = reading.part(opened, account_path)
     if account is not None:
-        listed = set()
+        listed = Programs()
         reading.part(reading.programs, account, listed)
         reading.part(reading.files, account, listed)
         reading.part(reading.signatures, account, listed)
