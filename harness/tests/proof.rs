@@ -14,8 +14,9 @@ use harness::difference::{Difference, DifferenceKind, ObjectPath};
 use harness::inputs::Inputs;
 use harness::observer::ObserverError;
 use harness::proof::{
-    AddedDetection, Confirmation, ExtractedLink, Extractor, Proof, ProofError, ProofReference,
-    ProofRequest, Proofs, ProvableIn, ReachedElsewhere, Unconfirmed, proof_requests, prove,
+    AddedDetection, Confirmation, ExtractedLink, Extractor, FoundObject, ObjectRequest, Proof,
+    ProofError, ProofReference, ProofRequest, Proofs, ProvableIn, ReachedElsewhere, Unconfirmed,
+    find_objects, proof_requests, prove,
 };
 use harness::ratchet::{Additions, KnownDifferences, judge};
 use harness::run::ComparedInput;
@@ -2773,6 +2774,173 @@ fn a_detection_a_scan_alone_does_not_make_reading_the_object_again_is_refused() 
     }
 }
 
+fn parts_found_in(name: &str, message: &[u8], parts: &[&'static [u8]]) -> Vec<ObjectPath> {
+    parts_found_by(Extractor::MailParts, "CL_TYPE_MAIL", name, message, parts)
+}
+
+fn parts_found_by(
+    extractor: Extractor,
+    container_type: &str,
+    name: &str,
+    message: &[u8],
+    parts: &[&'static [u8]],
+) -> Vec<ObjectPath> {
+    let scratch = Scratch::new(name);
+    let exported = scratch.request(message, parts, "Html.Big");
+    let requests: Vec<ObjectRequest> = parts
+        .iter()
+        .map(|part| ObjectRequest {
+            input: content_of(message),
+            debar_path: ObjectPath(vec![content_of(part)]),
+            container_type: Some(container_type.to_owned()),
+            input_file: exported.input_file.clone(),
+            exported_objects: exported.exported_objects.clone(),
+        })
+        .collect();
+    let reference = ReferenceStandIn::default().extracting_with(extractor, message, parts);
+    find_objects(&requests, &scratch.0.join("found"), &reference)
+        .unwrap()
+        .into_iter()
+        .map(|object| object.debar_path)
+        .collect()
+}
+
+#[test]
+fn a_text_as_it_is_written_is_never_a_part_of_a_message_at_any_depth() {
+    const TEXT: &[u8] = b"words of a text\n";
+    let attached = "Accept: a\nContent-Type: message/rfc822\n\n";
+    for depth in 0..4 {
+        let message = [
+            attached.repeat(depth).as_bytes(),
+            b"Accept: a\nContent-Type: the type\n\n",
+            TEXT,
+        ]
+        .concat();
+        assert_eq!(
+            parts_found_in("text-as-written", &message, &[TEXT, MAIL_PART]),
+            [ObjectPath(vec![content_of(MAIL_PART)])],
+            "{depth}"
+        );
+    }
+}
+
+#[test]
+fn the_second_mail_reader_shows_text_as_it_is_written_only_in_what_is_typed_as_mail() {
+    const TEXT: &[u8] = b"words of a text\n";
+    let message = [b"From: a@b.test\n\n".as_slice(), TEXT].concat();
+    let (text, part) = (
+        ObjectPath(vec![content_of(TEXT)]),
+        ObjectPath(vec![content_of(MAIL_PART)]),
+    );
+    for (container_type, found) in [
+        ("CL_TYPE_MAIL", BTreeSet::from([&text, &part])),
+        ("CL_TYPE_TEXT_ASCII", BTreeSet::from([&part])),
+    ] {
+        assert_eq!(
+            parts_found_by(
+                Extractor::MailContent,
+                container_type,
+                "text-of-what-is-not-mail",
+                &message,
+                &[TEXT, MAIL_PART],
+            )
+            .iter()
+            .collect::<BTreeSet<_>>(),
+            found,
+            "{container_type}"
+        );
+    }
+}
+
+#[test]
+fn a_boundary_that_is_empty_or_only_dashes_shows_no_part_at_any_depth() {
+    for boundary in ["\"\"", "-", "\"--\""] {
+        for ahead in ["", "Accept: a\nContent-Type: message/rfc822\n\n"] {
+            let message = format!(
+                "{ahead}Accept: a\nContent-Type: multipart/x; boundary={boundary}\n\n--\n\nwords\n----\n\n"
+            );
+            assert_eq!(
+                parts_found_in("boundary-of-dashes", message.as_bytes(), &[MAIL_PART]),
+                [],
+                "{message}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_object_is_found_only_by_the_extractor_that_took_those_bytes_out_of_its_own_container() {
+    let scratch = Scratch::new("objects-found");
+    let exported = scratch.request(MAIL_MESSAGE, &[MAIL_PART, CARVED], "Html.Big");
+    scratch.export(MAIL_PART);
+    let request = |path: &[&[u8]]| ObjectRequest {
+        input: content_of(MAIL_MESSAGE),
+        debar_path: ObjectPath(path.iter().map(|content| content_of(content)).collect()),
+        container_type: None,
+        input_file: exported.input_file.clone(),
+        exported_objects: exported.exported_objects.clone(),
+    };
+    let reference = ReferenceStandIn::default()
+        .extracting_with(Extractor::MailParts, MAIL_MESSAGE, &[MAIL_PART])
+        .extracting_with(Extractor::Zip, MAIL_PART, &[CARVED]);
+
+    let found = find_objects(
+        &[
+            request(&[MAIL_PART]),
+            request(&[CARVED]),
+            request(&[MAIL_PART, CARVED]),
+            request(&[NESTED, MAIL_PART]),
+        ],
+        &scratch.0.join("found"),
+        &reference,
+    )
+    .unwrap();
+
+    let expected = |path: &[&[u8]], extractor| FoundObject {
+        input: content_of(MAIL_MESSAGE),
+        debar_path: request(path).debar_path,
+        extractor,
+    };
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            expected(&[MAIL_PART], Extractor::MailParts),
+            expected(&[MAIL_PART, CARVED], Extractor::Zip),
+        ])
+    );
+}
+
+#[test]
+fn an_encoded_block_is_looked_up_with_the_text_that_holds_it() {
+    let scratch = Scratch::new("block-found");
+    let exported = scratch.request(MAIL_MESSAGE, &[MAIL_PART, CARVED], "Html.Big");
+    scratch.export(MAIL_PART);
+    let block_in_the_text = ObjectRequest {
+        input: content_of(MAIL_MESSAGE),
+        debar_path: ObjectPath(vec![content_of(MAIL_PART), content_of(CARVED)]),
+        container_type: None,
+        input_file: exported.input_file.clone(),
+        exported_objects: exported.exported_objects.clone(),
+    };
+    let reference = ReferenceStandIn::default()
+        .extracting_with(Extractor::MailParts, MAIL_MESSAGE, &[MAIL_PART])
+        .extracting_with(Extractor::EncodedBlocks, MAIL_PART, &[CARVED]);
+
+    let found = find_objects(&[block_in_the_text], &scratch.0.join("found"), &reference).unwrap();
+
+    let expected = |path: &[&[u8]], extractor| FoundObject {
+        input: content_of(MAIL_MESSAGE),
+        debar_path: ObjectPath(path.iter().map(|content| content_of(content)).collect()),
+        extractor,
+    };
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            expected(&[MAIL_PART], Extractor::MailParts),
+            expected(&[MAIL_PART, CARVED], Extractor::EncodedBlocks),
+        ])
+    );
+}
 const OLE2_DOCUMENT: &[u8] = b"\xd0\xcf\x11\xe0 a document with a stream the reference leaves out";
 const OLE2_STREAM: &[u8] = b"a stream the reference leaves out";
 
@@ -3052,6 +3220,68 @@ fn a_part_of_a_document_the_reference_leaves_out_is_proved_by_its_extractor_and_
     );
 }
 
+const FILE_THAT_GOES_ON: &[u8] = b"an archive, its end, zeros and an object behind them";
+const OBJECT_BEHIND_THE_END: &[u8] = b"an object behind the end";
+
+fn a_reference_that_detects_the_object_behind_the_end_alone(whole: Seen) -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .scanning(FILE_THAT_GOES_ON, whole)
+        .scanning(
+            OBJECT_BEHIND_THE_END,
+            sees(
+                Verdict::StrongIndicator,
+                &[(OBJECT_BEHIND_THE_END, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(
+            Extractor::ObjectsBehindAnEnd,
+            FILE_THAT_GOES_ON,
+            &[OBJECT_BEHIND_THE_END],
+        )
+}
+
+#[test]
+fn an_object_behind_an_end_is_proved_by_its_extractor_and_a_scan_alone() {
+    let scratch = Scratch::new("behind-an-end");
+    let request = scratch.request(FILE_THAT_GOES_ON, &[OBJECT_BEHIND_THE_END], "Html.Big");
+    let reference = a_reference_that_detects_the_object_behind_the_end_alone(sees(
+        Verdict::NothingFound,
+        &[(FILE_THAT_GOES_ON, None, &[])],
+    ));
+
+    assert_eq!(
+        proof_of(&scratch, &request, &reference),
+        Proof::Confirmed(Confirmation::ExtractedAndScanned {
+            object: content_of(OBJECT_BEHIND_THE_END),
+            scanned_in: content_of(OBJECT_BEHIND_THE_END),
+            links: vec![link(
+                Extractor::ObjectsBehindAnEnd,
+                &[OBJECT_BEHIND_THE_END]
+            )],
+            reached_elsewhere_without_it: vec![],
+        })
+    );
+}
+
+#[test]
+fn an_object_behind_an_end_the_reference_reads_elsewhere_is_never_one_it_leaves_out() {
+    let scratch = Scratch::new("behind-an-end-read-elsewhere");
+    let request = scratch.request(FILE_THAT_GOES_ON, &[OBJECT_BEHIND_THE_END], "Html.Big");
+    let reference = a_reference_that_detects_the_object_behind_the_end_alone(sees(
+        Verdict::StrongIndicator,
+        &[
+            (FILE_THAT_GOES_ON, None, &[]),
+            (NESTED, Some(0), &[]),
+            (OBJECT_BEHIND_THE_END, Some(1), &["Html.Big"]),
+        ],
+    ));
+
+    assert!(matches!(
+        proof_of(&scratch, &request, &reference),
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
+    ));
+}
+
 #[test]
 fn every_extractor_is_read_where_the_image_writes_what_it_finds() {
     let written: BTreeSet<&str> = include_str!("../../observer/independent-extract")
@@ -3146,6 +3376,365 @@ fn what_a_listed_member_holds_is_never_left_out_when_the_reference_reaches_it_el
     ));
 }
 
+const ARCHIVE_READ_IN_ANOTHER_WAY: &[u8] = b"PK\x03\x04 an archive one program reads its own way";
+const PACKED_BYTES: &[u8] = b"the packed bytes of a member that program extracts";
+const WHAT_THEY_UNPACK_TO: &[u8] = b"content that program extracts";
+const STORED_BYTES: &[u8] = b"the bytes of a stored member that program extracts";
+
+fn a_reference_that_detects_what_a_program_extracts_alone(whole: Seen) -> ReferenceStandIn {
+    ReferenceStandIn::default()
+        .scanning(ARCHIVE_READ_IN_ANOTHER_WAY, whole)
+        .scanning(
+            PACKED_BYTES,
+            sees(Verdict::NothingFound, &[(PACKED_BYTES, None, &[])]),
+        )
+        .scanning(
+            WHAT_THEY_UNPACK_TO,
+            sees(
+                Verdict::StrongIndicator,
+                &[(WHAT_THEY_UNPACK_TO, None, &["Html.Big"])],
+            ),
+        )
+        .scanning(
+            STORED_BYTES,
+            sees(
+                Verdict::StrongIndicator,
+                &[(STORED_BYTES, None, &["Html.Big"])],
+            ),
+        )
+        .extracting_with(
+            Extractor::ZipDataProgramsExtract,
+            ARCHIVE_READ_IN_ANOTHER_WAY,
+            &[PACKED_BYTES, STORED_BYTES],
+        )
+        .extracting_with(
+            Extractor::ZipPackedData,
+            PACKED_BYTES,
+            &[WHAT_THEY_UNPACK_TO],
+        )
+        .extracting_with(Extractor::ZipPackedData, STORED_BYTES, &[STORED_BYTES])
+}
+
+fn an_archive_whose_member_the_reference_leaves_out() -> Seen {
+    sees(
+        Verdict::NothingFound,
+        &[(ARCHIVE_READ_IN_ANOTHER_WAY, None, &[])],
+    )
+}
+
+#[test]
+fn what_a_program_extracts_from_an_archive_is_proved_by_its_packed_bytes_and_what_they_hold() {
+    let unpacked = link(
+        Extractor::ZipPackedData,
+        &[PACKED_BYTES, WHAT_THEY_UNPACK_TO],
+    );
+    for (packed, content, below_the_packed_data) in [
+        (PACKED_BYTES, WHAT_THEY_UNPACK_TO, Some(unpacked)),
+        (STORED_BYTES, STORED_BYTES, None),
+    ] {
+        let scratch = Scratch::new(&format!("a-program-extracts-{}", packed.len()));
+        let request = scratch.request(ARCHIVE_READ_IN_ANOTHER_WAY, &[packed, content], "Html.Big");
+        let reference = a_reference_that_detects_what_a_program_extracts_alone(
+            an_archive_whose_member_the_reference_leaves_out(),
+        );
+
+        assert_eq!(
+            proof_of(&scratch, &request, &reference),
+            Proof::Confirmed(Confirmation::ExtractedAndScanned {
+                object: content_of(content),
+                scanned_in: content_of(content),
+                links: std::iter::once(link(Extractor::ZipDataProgramsExtract, &[packed]))
+                    .chain(below_the_packed_data)
+                    .collect(),
+                reached_elsewhere_without_it: vec![],
+            })
+        );
+    }
+}
+
+#[test]
+fn what_a_program_extracts_is_never_left_out_when_the_reference_reaches_it_elsewhere() {
+    for reached in [PACKED_BYTES, WHAT_THEY_UNPACK_TO] {
+        let scratch = Scratch::new(&format!("a-program-extracts-elsewhere-{}", reached.len()));
+        let request = scratch.request(
+            ARCHIVE_READ_IN_ANOTHER_WAY,
+            &[PACKED_BYTES, WHAT_THEY_UNPACK_TO],
+            "Html.Big",
+        );
+        let reference = a_reference_that_detects_what_a_program_extracts_alone(sees(
+            Verdict::StrongIndicator,
+            &[
+                (ARCHIVE_READ_IN_ANOTHER_WAY, None, &[]),
+                (NESTED, Some(0), &[]),
+                (reached, Some(1), &["Html.Big"]),
+            ],
+        ));
+
+        assert!(matches!(
+            proof_of(&scratch, &request, &reference),
+            Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { .. })
+        ));
+    }
+}
+
+fn a_detection_on_packed_data_itself(whole: Seen, name: &str, packed: &'static [u8]) -> Proof {
+    let scratch = Scratch::new(name);
+    let request = scratch.request(ARCHIVE_READ_IN_ANOTHER_WAY, &[packed], "Html.Big");
+    let reference = a_reference_that_detects_what_a_program_extracts_alone(whole).scanning(
+        packed,
+        sees(Verdict::StrongIndicator, &[(packed, None, &["Html.Big"])]),
+    );
+    proof_of(&scratch, &request, &reference)
+}
+
+#[test]
+fn a_detection_on_packed_data_is_proved_only_while_the_reference_never_reaches_what_the_data_holds()
+{
+    for packed in [PACKED_BYTES, STORED_BYTES] {
+        assert_eq!(
+            a_detection_on_packed_data_itself(
+                an_archive_whose_member_the_reference_leaves_out(),
+                &format!("detected-as-packed-{}", packed.len()),
+                packed,
+            ),
+            Proof::Confirmed(Confirmation::ExtractedAndScanned {
+                object: content_of(packed),
+                scanned_in: content_of(packed),
+                links: vec![link(Extractor::ZipDataProgramsExtract, &[packed])],
+                reached_elsewhere_without_it: vec![],
+            })
+        );
+    }
+
+    let detected_there: [&[&str]; 2] = [&[], &["Html.Big"]];
+    for detections in detected_there {
+        let proof = a_detection_on_packed_data_itself(
+            sees(
+                Verdict::StrongIndicator,
+                &[
+                    (ARCHIVE_READ_IN_ANOTHER_WAY, None, &[]),
+                    (WHAT_THEY_UNPACK_TO, Some(0), detections),
+                ],
+            ),
+            &format!("detected-as-packed-unpacked-elsewhere-{}", detections.len()),
+            PACKED_BYTES,
+        );
+
+        assert!(matches!(
+            proof,
+            Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { object, .. })
+                if object == content_of(WHAT_THEY_UNPACK_TO)
+        ));
+    }
+}
+
+#[test]
+fn packed_data_below_other_packed_data_fails_when_the_reference_reaches_what_it_holds() {
+    let scratch = Scratch::new("second-packed-data-unpacked-elsewhere");
+    let request = scratch.request(
+        ARCHIVE_READ_IN_ANOTHER_WAY,
+        &[STORED_BYTES, ARCHIVE, PACKED_BYTES],
+        "Html.Big",
+    );
+    let reference = |whole| {
+        ReferenceStandIn::default()
+            .scanning(ARCHIVE_READ_IN_ANOTHER_WAY, whole)
+            .scanning(
+                PACKED_BYTES,
+                sees(
+                    Verdict::StrongIndicator,
+                    &[(PACKED_BYTES, None, &["Html.Big"])],
+                ),
+            )
+            .extracting_with(
+                Extractor::ZipDataProgramsExtract,
+                ARCHIVE_READ_IN_ANOTHER_WAY,
+                &[STORED_BYTES],
+            )
+            .extracting_with(Extractor::ZipPackedData, STORED_BYTES, &[ARCHIVE])
+            .extracting_with(Extractor::ZipDataProgramsExtract, ARCHIVE, &[PACKED_BYTES])
+            .extracting_with(
+                Extractor::ZipPackedData,
+                PACKED_BYTES,
+                &[WHAT_THEY_UNPACK_TO],
+            )
+    };
+
+    assert!(matches!(
+        proof_of(
+            &scratch,
+            &request,
+            &reference(an_archive_whose_member_the_reference_leaves_out())
+        ),
+        Proof::Confirmed(_)
+    ));
+    assert!(matches!(
+        proof_of(
+            &scratch,
+            &request,
+            &reference(sees(
+                Verdict::NothingFound,
+                &[
+                    (ARCHIVE_READ_IN_ANOTHER_WAY, None, &[]),
+                    (WHAT_THEY_UNPACK_TO, Some(0), &[]),
+                ],
+            ))
+        ),
+        Proof::NotConfirmed(Unconfirmed::LinkReachedElsewhere { object, .. })
+            if object == content_of(WHAT_THEY_UNPACK_TO)
+    ));
+}
+
+#[test]
+fn a_detection_on_packed_data_fails_while_what_the_data_holds_is_unknown() {
+    let scratch = Scratch::new("detected-as-packed-content-unknown");
+    let request = scratch.request(ARCHIVE_READ_IN_ANOTHER_WAY, &[MEMBER], "Html.Big");
+    let nothing_said_of_its_content = || {
+        ReferenceStandIn::default()
+            .scanning(
+                ARCHIVE_READ_IN_ANOTHER_WAY,
+                an_archive_whose_member_the_reference_leaves_out(),
+            )
+            .scanning(
+                MEMBER,
+                sees(Verdict::StrongIndicator, &[(MEMBER, None, &["Html.Big"])]),
+            )
+            .extracting_with(
+                Extractor::ZipDataProgramsExtract,
+                ARCHIVE_READ_IN_ANOTHER_WAY,
+                &[MEMBER],
+            )
+    };
+
+    for reference in [
+        nothing_said_of_its_content(),
+        nothing_said_of_its_content().stopped_by_a_limit(MEMBER, Extractor::ZipPackedData),
+    ] {
+        let proof = proof_of(&scratch, &request, &reference);
+        assert_eq!(
+            proof,
+            Proof::NotConfirmed(Unconfirmed::ContentOfPackedDataUnknown {
+                packed_data: content_of(MEMBER),
+            })
+        );
+        assert!(judged_with_an_admission_and_a_decision(&request, proof).fails());
+    }
+}
+
+#[test]
+fn bytes_that_unpack_count_for_nothing_below_a_link_that_does_not_show_a_program_extracts_them() {
+    let found_by_another = Extractor::ALL
+        .into_iter()
+        .filter(|extractor| *extractor != Extractor::ZipDataProgramsExtract);
+    for another in found_by_another {
+        let scratch = Scratch::new(&format!("unpacked-below-{}", another.name()));
+        let request = scratch.request(
+            ARCHIVE,
+            &[VERIFIED_ENTRY, PACKED_BYTES, WHAT_THEY_UNPACK_TO],
+            "Html.Big",
+        );
+        let reference = a_reference_that_detects_what_a_program_extracts_alone(
+            an_archive_whose_member_the_reference_leaves_out(),
+        )
+        .scanning(
+            ARCHIVE,
+            sees(Verdict::NothingFound, &[(ARCHIVE, None, &[])]),
+        )
+        .extracting_with(
+            Extractor::ZipDataProgramsExtract,
+            ARCHIVE,
+            &[VERIFIED_ENTRY],
+        )
+        .extracting_with(
+            Extractor::ZipMembersListedBehindBytes,
+            ARCHIVE,
+            &[VERIFIED_ENTRY],
+        )
+        .extracting_with(Extractor::ZipPackedData, VERIFIED_ENTRY, &[VERIFIED_ENTRY])
+        .extracting_with(another, VERIFIED_ENTRY, &[PACKED_BYTES]);
+
+        assert_eq!(
+            proof_of(&scratch, &request, &reference),
+            Proof::NotConfirmed(Unconfirmed::NotIndependentlyExtracted {
+                container: content_of(PACKED_BYTES),
+                object: content_of(WHAT_THEY_UNPACK_TO),
+                verified_links: vec![
+                    ExtractedLink {
+                        debar_path: ObjectPath(vec![content_of(VERIFIED_ENTRY)]),
+                        extractors: BTreeSet::from([
+                            Extractor::ZipDataProgramsExtract,
+                            Extractor::ZipMembersListedBehindBytes,
+                        ]),
+                    },
+                    link(another, &[VERIFIED_ENTRY, PACKED_BYTES]),
+                ],
+            }),
+            "{another:?}"
+        );
+    }
+}
+
+#[test]
+fn unpacking_any_bytes_there_are_is_no_evidence_against_a_member_no_extractor_could_look_for() {
+    let decided = |reference: ReferenceStandIn, name: &str| {
+        let scratch = Scratch::new(name);
+        let request = scratch.request(ARCHIVE, &[VERIFIED_ENTRY, MEMBER], "Html.Big");
+        let proof = proof_of(&scratch, &request, &reference);
+        !judged_with_an_admission_and_a_decision(&request, proof).fails()
+    };
+    let nothing_opens = || {
+        ReferenceStandIn::default()
+            .scanning(
+                ARCHIVE,
+                sees(Verdict::NothingFound, &[(ARCHIVE, None, &[])]),
+            )
+            .extracting_with(Extractor::Zip64Entries, ARCHIVE, &[VERIFIED_ENTRY])
+    };
+
+    assert!(decided(
+        nothing_opens().extracting_with(
+            Extractor::ZipPackedData,
+            VERIFIED_ENTRY,
+            &[VERIFIED_ENTRY]
+        ),
+        "unpacked-any-bytes",
+    ));
+    assert!(decided(
+        nothing_opens().stopped_by_a_limit(VERIFIED_ENTRY, Extractor::ZipPackedData),
+        "stopped-on-any-bytes",
+    ));
+}
+
+#[test]
+fn packed_bytes_that_hold_something_else_or_were_not_unpacked_whole_fail_the_proof() {
+    let scratch = Scratch::new("packed-bytes-hold-another");
+    let request = scratch.request(
+        ARCHIVE_READ_IN_ANOTHER_WAY,
+        &[PACKED_BYTES, MEMBER],
+        "Html.Big",
+    );
+    let reference = || {
+        a_reference_that_detects_what_a_program_extracts_alone(
+            an_archive_whose_member_the_reference_leaves_out(),
+        )
+    };
+    let (container, object) = (content_of(PACKED_BYTES), content_of(MEMBER));
+
+    assert_eq!(
+        proof_of(&scratch, &request, &reference()),
+        Proof::NotConfirmed(Unconfirmed::NotAmongExtractedMembers { container, object })
+    );
+    let scratch = Scratch::new("packed-bytes-not-unpacked-whole");
+    assert_eq!(
+        proof_of(
+            &scratch,
+            &request,
+            &reference().stopped_by_a_limit(PACKED_BYTES, Extractor::ZipPackedData)
+        ),
+        Proof::NotConfirmed(Unconfirmed::ExtractionStopped { container, object })
+    );
+}
+
 const FILE_WITH_A_PART: &[u8] = b"a file with a part the reference leaves out";
 const WHOLE_ARCHIVE: &[u8] = b"PK\x03\x04 two members, their directory and its end";
 const REST_OF_THE_ARCHIVE: &[u8] = b"all that follows the first header, taken for one member";
@@ -3155,7 +3744,9 @@ fn the_rest_of_an_archive_in_a_part_only_debar_reads_is_never_the_one_member_of_
     let found_by_another = Extractor::ALL.into_iter().filter(|extractor| {
         !matches!(
             extractor,
-            Extractor::ZipMembersListedBehindBytes | Extractor::ZipMemberRecord
+            Extractor::ZipMembersListedBehindBytes
+                | Extractor::ZipMemberRecord
+                | Extractor::ZipPackedData
         )
     });
     for part_extractor in found_by_another {

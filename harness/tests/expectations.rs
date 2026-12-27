@@ -383,12 +383,59 @@ fn lines_are_read_from_several_lists_and_a_line_that_is_not_an_expectation_is_re
         r#"{"kind":"extra_content_required","input":"nothex","archive":"x","files":[]}"#,
         r#"{"kind":"extra_content_unknown","input":"x"}"#,
         r#"{"input":"x"}"#,
+        &object_required(1, &[], &[]),
         r"not json",
         &object_required(1, &[], &["Win.One-1"]),
         &object_required(1, &[7], &[]).replace(r#","detections":[]"#, ""),
     ] {
         assert!(Expectations::read(line.as_bytes()).is_err(), "{line}");
     }
+}
+
+#[test]
+fn an_object_required_at_a_path_is_met_only_by_an_object_reported_there() {
+    let expected = expectations(&[object_required(1, &[7, 8], &[])]);
+
+    assert_eq!(
+        expected.check(&inputs(&[1]), &[object_only_in_debar(1, &[7, 8])]),
+        []
+    );
+    for reported in [
+        vec![],
+        vec![object_only_in_debar(1, &[8])],
+        vec![object_only_in_debar(1, &[7, 8, 9])],
+        vec![object_only_in_debar(2, &[7, 8])],
+    ] {
+        assert_eq!(
+            expected.check(&inputs(&[1, 2]), &reported),
+            [Unmet::ObjectNotReported {
+                input: sha(1),
+                debar_path: ObjectPath(vec![sha(7), sha(8)]),
+            }]
+        );
+    }
+    assert_eq!(
+        expected.check(&inputs(&[2]), &[]),
+        [Unmet::InputNotCompared { input: sha(1) }]
+    );
+}
+
+#[test]
+fn the_mail_content_expectations_require_or_refuse_each_fixture() {
+    let required =
+        Expectations::read(include_str!("../../debar-expected-mail-content.jsonl").as_bytes())
+            .unwrap();
+    let refused =
+        Expectations::read(include_str!("../../debar-refused-mail-content.jsonl").as_bytes())
+            .unwrap();
+
+    assert_eq!(required.required_inputs().len(), 14);
+    assert_eq!(refused.refused_inputs().len(), 5);
+    assert!(
+        refused
+            .refused_inputs()
+            .is_disjoint(&required.required_inputs())
+    );
 }
 
 #[test]
@@ -417,7 +464,19 @@ fn the_carrier_expectations_hold_every_fixture_with_no_known_difference() {
     );
     assert!(required.refused_inputs().is_empty());
     assert!(refused.required_inputs().is_empty());
-    assert_eq!(refused.refused_inputs().len(), 16);
+    assert_eq!(refused.refused_inputs().len(), 9);
+
+    let behind_a_whole_zip = Expectations::read(
+        include_str!("../../debar-refused-rar-carriers-behind-a-whole-zip.jsonl").as_bytes(),
+    )
+    .unwrap();
+    assert!(behind_a_whole_zip.required_inputs().is_empty());
+    assert_eq!(behind_a_whole_zip.refused_inputs().len(), 7);
+    assert!(
+        behind_a_whole_zip
+            .refused_inputs()
+            .is_disjoint(&refused.refused_inputs())
+    );
 }
 
 #[test]
