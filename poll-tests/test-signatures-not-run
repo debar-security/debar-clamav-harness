@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+import copy
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+COMMAND = HERE.parent / "signatures-not-run"
+ACCOUNTS = HERE / "accounts"
+COMPILER = os.environ.get("DEBAR_COMPILER")
+A_CALL_DEBAR_HAS_NOT_BUILT = 92
+A_CALL_NO_ENGINE_KNOWS = 200
+PROGRAM_FORMAT = 0x53E5493E9F3D1C30
+
+
+def stored(name):
+    return json.loads((ACCOUNTS / f"{name}.json").read_text())
+
+
+def number(value):
+    nibbles = ""
+    while value:
+        nibbles += chr(0x60 | value & 15)
+        value >>= 4
+    return chr(0x60 | len(nibbles)) + nibbles
+
+
+def fixed(value, width):
+    return "".join(chr(0x60 | value >> 4 * index & 15) for index in range(width))
+
+
+def constant(value, size):
+    text = number(value)
+    return chr(ord(text[0]) & ~0x20) + text[1:] + fixed(size, 1)
+
+
+def program_naming_the_call(call):
+    nothing, no_text = number(0), "|" + number(0)
+    header = ["ClamBC", number(7), nothing, no_text, nothing, number(256), number(51), nothing, nothing, no_text]
+    header += [number(6), number(1), number(PROGRAM_FORMAT), fixed(42, 2), ":4096"]
+    lines = [
+        "".join(header),
+        "Made.Program;Engine:51-255,Target:0;0;4d616465",
+        "T" + fixed(69, 2) + fixed(1, 1) + number(1) + number(32),
+        "E" + number(max(107, call)) + number(1) + number(call) + number(69) + no_text,
+        "G" + nothing + nothing,
+        "A" + fixed(0, 1) + number(32) + "L" + nothing + "F" + number(1) + number(1),
+        "BT" + fixed(19, 2) + number(32) + constant(0xCEA5E, 4) + "E",
+        "S made",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+class SignaturesNotRun(unittest.TestCase):
+    def setUp(self):
+        self.scratch = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.scratch)
+        self.account = self.scratch / "account.json"
+        self.output = self.scratch / "output"
+
+    def judged(self):
+        ended = subprocess.run(
+            ["python3", "-I", COMMAND, self.account, self.output], capture_output=True, text=True, check=False
+        )
+        self.assertEqual(ended.stderr, "")
+        return ended.returncode, ended.stdout
+
+    def judged_account(self, account):
+        self.account.write_text(json.dumps(account))
+        return self.judged()
+
+    def assert_fails_saying(self, account, *fragments):
+        status, said = self.judged_account(account)
+        self.assertEqual(status, 1, said)
+        for fragment in fragments:
+            self.assertIn(fragment, said)
+        return said
+
+    def test_an_account_whose_every_program_runs_passes(self):
+        self.assertEqual(self.judged_account(stored("every-program-runs")), (0, ""))
+
+    def test_an_official_program_not_yet_runnable_is_named_with_its_database_and_what_it_waits_for(self):
+        self.assertEqual(
+            self.judged_account(stored("3986188-waits")),
+            (
+                1,
+                "- the signature program `3986188.cbc` in `bytecode.cvd` is `not yet runnable`"
+                " and waits for `host call: matchicon`\n",
+            ),
+        )
+
+    def test_a_made_program_that_uses_a_call_not_built_is_named_once(self):
+        account = stored("made-program-waits")
+        self.assertEqual(account["signatures_left_out"][0]["member"], None)
+        said = self.assert_fails_saying(account, "`made.cbc`", "waits for `the call json_is_active`")
+        self.assertEqual(len(said.splitlines()), 1)
+
+    def test_a_program_the_compiler_refuses_is_named_though_no_list_of_the_account_holds_it(self):
+        account = stored("every-program-runs")
+        account["files"] += stored("made-program-refused")["files"]
+        said = self.assert_fails_saying(account, "`made.cbc`", "is refused", "beyond those Debar knows")
+        self.assertEqual(len(said.splitlines()), 1)
+
+    def test_a_program_in_a_state_this_check_does_not_know_fails(self):
+        account = stored("every-program-runs")
+        account["signature_programs"]["programs"][0]["state"] = "refused"
+        account["signature_programs"]["runnable"] -= 1
+        self.assert_fails_saying(account, "`3986187.cbc` in `bytecode.cvd` is `refused`")
+
+    def test_signatures_left_out_are_named_and_what_the_databases_switch_off_is_not(self):
+        account = stored("every-program-runs")
+        left_out = {
+            "file": "daily.cvd",
+            "member": "daily.ldb",
+            "holds": "logical signatures",
+            "lines": 3,
+            "signed_by_the_publisher": True,
+            "switched_off": True,
+        }
+        account["signatures_left_out"] = [left_out]
+        self.assertEqual(self.judged_account(account), (0, ""))
+        account["signatures_left_out"] = [left_out | {"switched_off": False}]
+        account["line_totals"]["not_yet_compiled"] = 3
+        self.assert_fails_saying(account, "- 3 lines of `daily.ldb` in `daily.cvd` (`logical signatures`) are left out\n")
+
+    def test_an_account_without_an_expected_field_or_with_another_form_of_it_fails(self):
+        whole = stored("every-program-runs")
+        places = [
+            ("signature_programs",),
+            ("signature_programs", "programs"),
+            ("signature_programs", "programs", 5),
+            ("signature_programs", "programs", 5, "container"),
+            ("signature_programs", "programs", 5, "identifier"),
+            ("signature_programs", "programs", 5, "state"),
+            ("signature_programs", "runnable"),
+            ("signature_programs", "not_yet_runnable"),
+            ("signature_programs", "inert"),
+            ("files",),
+            ("files", 0),
+            ("files", 0, "file"),
+            ("files", 0, "kind"),
+            ("signatures_left_out",),
+            ("line_totals",),
+            ("line_totals", "not_yet_compiled"),
+        ]
+        absent = object()
+        for place in places:
+            for other in (absent, None, [], {}, "", -1, True, 1.5, 10**4000, [[]]):
+                account = copy.deepcopy(whole)
+                parent = account
+                for step in place[:-1]:
+                    parent = parent[step]
+                if other == parent[place[-1]] or (other is absent and place[-1] == 0):
+                    continue
+                if other is absent:
+                    del parent[place[-1]]
+                else:
+                    parent[place[-1]] = other
+                with self.subTest(place=place, other=str(other)[:20]):
+                    said = self.assert_fails_saying(account)
+                    self.assertLess(len(said), 20_000)
+
+    def test_counts_that_disagree_with_the_lists_fail(self):
+        account = stored("every-program-runs")
+        account["signature_programs"]["not_yet_runnable"] = 1
+        self.assert_fails_saying(account, "counts 1 programs as not_yet_runnable and lists 0")
+        account = stored("every-program-runs")
+        account["line_totals"]["not_yet_compiled"] = 7
+        self.assert_fails_saying(account, "counts 7 lines as not_yet_compiled and lists 0")
+
+    def test_an_unreadable_part_does_not_hide_a_program_not_yet_runnable(self):
+        account = stored("3986188-waits")
+        del account["signatures_left_out"]
+        self.assert_fails_saying(account, "`3986188.cbc`", "has no `signatures_left_out`")
+        account = stored("3986188-waits")
+        next(p for p in account["signature_programs"]["programs"] if "awaits" in p)["awaits"] = "matchicon"
+        self.assert_fails_saying(account, "`3986188.cbc`", "a `awaits` of another form")
+
+    def test_an_account_missing_empty_cut_or_of_another_shape_fails_with_the_compilers_last_words(self):
+        self.output.write_text("debar-compiler: reading\ndebar-compiler: cannot compile: cut.cbc: @someone `x`\n\n")
+        status, said = self.judged()
+        self.assertEqual(status, 1)
+        self.assertIn("could not be opened", said)
+        self.assertIn("`debar-compiler: cannot compile: cut.cbc: ?someone ?x?`", said)
+        whole = (ACCOUNTS / "every-program-runs.json").read_bytes()
+        for damaged in (b"", b"\xff", whole[:-2], whole[: len(whole) // 2], b"[" * 200_000, b"[]", b"null", b"{}", b"7"):
+            with self.subTest(damaged=damaged[:20]):
+                self.account.write_bytes(damaged)
+                status, said = self.judged()
+                self.assertEqual(status, 1)
+                self.assertIn("- the account cannot be relied on: ", said)
+
+    def test_names_are_printed_as_bounded_quoted_text_on_one_line(self):
+        account = stored("every-program-runs")
+        hostile = "x`\n::error::a @someone #1 <img src=x> [a](b) $(id) ${{ github.token }} \u202e\ud800" + "y" * 10_000
+        for index in range(60):
+            account["signature_programs"]["programs"].append(
+                {"container": hostile, "identifier": hostile + str(index), "state": "not yet runnable",
+                 "awaits": [hostile] * 50}
+            )
+        account["signature_programs"]["not_yet_runnable"] = 60
+        said = self.assert_fails_saying(account, "and 44 more", "\n- and 20 more\n")
+        lines = said.splitlines()
+        self.assertEqual(len(lines), 41)
+        self.assertLess(len(said), 40_000)
+        for line in lines:
+            self.assertTrue(line.startswith("- "))
+            self.assertEqual(line.count("`") % 2, 0)
+            self.assertNotRegex(line, r"[@#<>\[\]${}]|[^ -~]")
+
+    @unittest.skipUnless(COMPILER, "DEBAR_COMPILER names no compiler")
+    def test_the_account_debars_compiler_writes_of_a_made_program_fails_and_names_it(self):
+        for call, fragment in (
+            (A_CALL_DEBAR_HAS_NOT_BUILT, "is `not yet runnable` and waits for"),
+            (A_CALL_NO_ENGINE_KNOWS, "is refused"),
+        ):
+            with self.subTest(call=call):
+                databases = self.scratch / str(call)
+                databases.mkdir()
+                (databases / "made.cbc").write_text(program_naming_the_call(call))
+                (databases / "made.ndb").write_text("Made.Text:0:*:4d6164652e54657874\n")
+                subprocess.run(
+                    [COMPILER, "--databases", databases, "--skip-unsupported-signatures",
+                     "--image", self.scratch / "image", "--account", self.account],
+                    check=True, capture_output=True,
+                )
+                status, said = self.judged()
+                self.assertEqual(status, 1)
+                self.assertIn(f"- the signature program `made.cbc` in `made.cbc` {fragment}", said)
+
+
+if __name__ == "__main__":
+    unittest.main()
