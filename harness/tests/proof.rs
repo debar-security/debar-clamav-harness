@@ -123,6 +123,7 @@ struct ReferenceStandIn {
     probes_reaching_a_limit: BTreeSet<Sha256>,
     context_bound: BTreeSet<String>,
     extended_signatures: Option<Vec<String>>,
+    without_start_up_programs: Option<BTreeMap<Sha256, Seen>>,
     scanned: RefCell<Vec<Sha256>>,
     scanned_as_data: RefCell<Vec<Sha256>>,
     probed: RefCell<Vec<Sha256>>,
@@ -146,6 +147,7 @@ impl Default for ReferenceStandIn {
             probes_reaching_a_limit: BTreeSet::new(),
             context_bound: BTreeSet::from(["Unrelated.InArchive-1".to_owned()]),
             extended_signatures: Some(Vec::new()),
+            without_start_up_programs: None,
             scanned: RefCell::default(),
             scanned_as_data: RefCell::default(),
             probed: RefCell::default(),
@@ -454,6 +456,18 @@ impl ProofReference for ReferenceStandIn {
                 report
             })
             .collect())
+    }
+
+    fn scan_without_start_up_programs(
+        &self,
+        objects: &Inputs,
+        _databases: &Path,
+        reports: &Path,
+    ) -> Result<Option<Vec<PathBuf>>, ObserverError> {
+        Ok(self
+            .without_start_up_programs
+            .as_ref()
+            .map(|scans| reports_of(objects, reports, scans, &RefCell::default())))
     }
 
     fn context_bound_signatures(&self) -> Result<BTreeSet<String>, ObserverError> {
@@ -5310,5 +5324,114 @@ fn the_type_explains_a_miss_only_where_every_identical_sibling_is_left_out_for_i
             })
         );
         assert_eq!(reference.scanned_as_data(), BTreeSet::new());
+    }
+}
+
+const NAMED_BY_A_PROGRAM: &str = "Beside.Program";
+
+fn a_reference_whose_programs_are_turned_off(
+    held: &'static [(&'static [u8], Option<u64>, &'static [&'static str])],
+    without_the_start_up_program: Option<Seen>,
+) -> ReferenceStandIn {
+    ReferenceStandIn {
+        without_start_up_programs: without_the_start_up_program
+            .map(|seen| BTreeMap::from([(content_of(ARCHIVE), seen)])),
+        ..ReferenceStandIn::default().scanning(ARCHIVE, sees(Verdict::NothingFound, held))
+    }
+}
+
+#[test]
+fn a_detection_missed_while_a_start_up_program_is_loaded_is_proved_by_the_same_scan_without_it() {
+    let scratch = Scratch::new("programs-turned-off");
+    let reference = a_reference_whose_programs_are_turned_off(
+        &[(ARCHIVE, None, &[]), (ENTRY, Some(0), &[])],
+        Some(sees(
+            Verdict::StrongIndicator,
+            &[
+                (ARCHIVE, None, &[]),
+                (ENTRY, Some(0), &[NAMED_BY_A_PROGRAM]),
+            ],
+        )),
+    );
+
+    assert_eq!(
+        proof_of(
+            &scratch,
+            &scratch.request(ARCHIVE, &[ENTRY], NAMED_BY_A_PROGRAM),
+            &reference
+        ),
+        Proof::Confirmed(Confirmation::InWholeInputWithoutStartUpPrograms {
+            object: content_of(ENTRY)
+        })
+    );
+}
+
+#[test]
+fn a_detection_the_reference_misses_without_the_start_up_program_too_is_not_proved_by_it() {
+    for (name, without_it) in [
+        ("no start-up program", None),
+        (
+            "missed",
+            Some(sees(Verdict::NothingFound, &[(ARCHIVE, None, &[])])),
+        ),
+        (
+            "another name",
+            Some(sees(
+                Verdict::StrongIndicator,
+                &[(ARCHIVE, None, &["Another.Program"])],
+            )),
+        ),
+        (
+            "trusted",
+            Some(sees(
+                Verdict::Trusted,
+                &[(ARCHIVE, None, &[NAMED_BY_A_PROGRAM])],
+            )),
+        ),
+        (
+            "limit",
+            Some(sees(
+                Verdict::StrongIndicator,
+                &[(
+                    ARCHIVE,
+                    None,
+                    &[NAMED_BY_A_PROGRAM, "Heuristics.Limits.Exceeded.MaxFiles"],
+                )],
+            )),
+        ),
+        (
+            "elsewhere",
+            Some(sees(
+                Verdict::StrongIndicator,
+                &[
+                    (ARCHIVE, None, &[]),
+                    (ENTRY, Some(0), &[NAMED_BY_A_PROGRAM]),
+                ],
+            )),
+        ),
+        (
+            "another type",
+            Some(Seen {
+                file_type: Some("CL_TYPE_HTML"),
+                ..sees(
+                    Verdict::StrongIndicator,
+                    &[(ARCHIVE, None, &[NAMED_BY_A_PROGRAM])],
+                )
+            }),
+        ),
+    ] {
+        let scratch = Scratch::new(&format!(
+            "programs-not-turned-off-{}",
+            name.replace(' ', "-")
+        ));
+        assert_eq!(
+            proof_of(
+                &scratch,
+                &scratch.request(ARCHIVE, &[], NAMED_BY_A_PROGRAM),
+                &a_reference_whose_programs_are_turned_off(&[(ARCHIVE, None, &[])], without_it)
+            ),
+            missed_on_the_input(ARCHIVE),
+            "{name}"
+        );
     }
 }

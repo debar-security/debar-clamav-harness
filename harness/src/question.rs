@@ -8,9 +8,11 @@ use serde::Serialize;
 use sha2::{Digest, Sha256 as Sha256Hasher};
 
 use crate::inputs::{Inputs, InputsError};
+use crate::start_up_programs::is_a_start_up_program;
 
 const NAMED_BY_DIGEST: &str = "@sha256:";
 const EXTENDED_SIGNATURES_EXTENSION: &str = "ndb";
+const PROGRAMS_EXTENSION: &str = "cbc";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
@@ -170,6 +172,48 @@ impl Databases {
             );
         }
         Ok(Some(lines))
+    }
+
+    pub fn without_start_up_programs(
+        &self,
+        destination: &Path,
+    ) -> Result<Option<Self>, InputsError> {
+        let unreadable = |path: &Path, error| InputsError::Unreadable {
+            path: path.to_owned(),
+            error,
+        };
+        let mut kept = Vec::new();
+        let mut leaves_one_out = false;
+        for entry in
+            fs::read_dir(&self.directory).map_err(|error| unreadable(&self.directory, error))?
+        {
+            let entry = entry.map_err(|error| unreadable(&self.directory, error))?;
+            let path = entry.path();
+            let is_a_file = entry
+                .file_type()
+                .map_err(|error| unreadable(&path, error))?
+                .is_file();
+            if !is_a_file {
+                return Ok(None);
+            }
+            let is_a_start_up_program = path.extension() == Some(PROGRAMS_EXTENSION.as_ref())
+                && is_a_start_up_program(
+                    &fs::read(&path).map_err(|error| unreadable(&path, error))?,
+                );
+            if is_a_start_up_program {
+                leaves_one_out = true;
+            } else {
+                kept.push((destination.join(entry.file_name()), path));
+            }
+        }
+        if !leaves_one_out {
+            return Ok(None);
+        }
+        fs::create_dir_all(destination).map_err(|error| unreadable(destination, error))?;
+        for (copy, path) in kept {
+            fs::copy(&path, &copy).map_err(|error| unreadable(&copy, error))?;
+        }
+        Self::read(destination).map(Some)
     }
 
     #[must_use]

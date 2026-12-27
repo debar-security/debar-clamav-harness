@@ -53,6 +53,13 @@ pub trait ProofReference {
     fn scan_as_data(&self, objects: &Inputs, reports: &Path)
     -> Result<Vec<PathBuf>, ObserverError>;
 
+    fn scan_without_start_up_programs(
+        &self,
+        objects: &Inputs,
+        databases: &Path,
+        reports: &Path,
+    ) -> Result<Option<Vec<PathBuf>>, ObserverError>;
+
     fn context_bound_signatures(&self) -> Result<BTreeSet<String>, ObserverError>;
 
     fn signatures_if_all_are_extended(&self) -> Result<Option<Vec<String>>, ObserverError>;
@@ -269,6 +276,9 @@ pub enum Confirmation {
         object: Sha256,
     },
     ScannedAsData {
+        object: Sha256,
+    },
+    InWholeInputWithoutStartUpPrograms {
         object: Sha256,
     },
     ExtractedAndScanned {
@@ -780,6 +790,13 @@ pub fn prove(
         &whole_inputs,
         reference,
     )?);
+    proofs.extend(prove_programs_turned_off(
+        &work,
+        requests,
+        &proofs,
+        &whole_inputs,
+        reference,
+    )?);
     let as_data = AsDataProofs::gather(&work, &never_scanned, reference)?;
     for request in never_scanned {
         proofs.insert(request.detection.clone(), as_data.proof(request));
@@ -789,6 +806,69 @@ pub fn prove(
         proofs.insert(unreached.request.detection.clone(), lone.proof(unreached));
     }
     Ok(proofs.into_iter().collect())
+}
+
+fn prove_programs_turned_off(
+    work: &ProofWork,
+    requests: &[ProofRequest],
+    proofs: &BTreeMap<AddedDetection, Proof>,
+    whole_inputs: &BTreeMap<Sha256, Report>,
+    reference: &impl ProofReference,
+) -> Result<BTreeMap<AddedDetection, Proof>, ProofError> {
+    let missed: Vec<&ProofRequest> = requests
+        .iter()
+        .filter(|request| {
+            request.provable_in == ProvableIn::WholeInputOrAlone
+                && matches!(
+                    proofs.get(&request.detection),
+                    Some(Proof::NotConfirmed(
+                        Unconfirmed::NotReportedInWholeInput { .. }
+                    ))
+                )
+        })
+        .collect();
+    let inputs: BTreeMap<Sha256, &Path> = missed
+        .iter()
+        .map(|request| (request.detection.input, request.input_file.as_path()))
+        .collect();
+    if inputs.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let Some(scans) =
+        work.scan_if_it_applies("without-start-up-programs", &inputs, |objects, reports| {
+            reference.scan_without_start_up_programs(
+                objects,
+                &work.root.join("databases-without-start-up-programs"),
+                reports,
+            )
+        })?
+    else {
+        return Ok(BTreeMap::new());
+    };
+    let made_without_them = |detection: &AddedDetection| {
+        scans.get(&detection.input).is_some_and(|scan| {
+            whole_inputs
+                .get(&detection.input)
+                .is_some_and(|input| input.top_level().file_type == scan.top_level().file_type)
+                && matches!(
+                    judge_in_whole_input(detection, scan),
+                    WholeInputRun::Judged(Proof::Confirmed(Confirmation::InWholeInput { .. }))
+                )
+        })
+    };
+    Ok(missed
+        .into_iter()
+        .map(|request| &request.detection)
+        .filter(|detection| made_without_them(detection))
+        .map(|detection| {
+            (
+                detection.clone(),
+                Proof::Confirmed(Confirmation::InWholeInputWithoutStartUpPrograms {
+                    object: detection.object(),
+                }),
+            )
+        })
+        .collect())
 }
 
 fn forgotten_first_parts<'request>(
@@ -2029,8 +2109,20 @@ impl ProofWork {
         files: &BTreeMap<Sha256, &Path>,
         scan: impl FnOnce(&Inputs, &Path) -> Result<Vec<PathBuf>, ObserverError>,
     ) -> Result<BTreeMap<Sha256, Report>, ProofError> {
+        self.scan_if_it_applies(name, files, |objects, reports| {
+            scan(objects, reports).map(Some)
+        })
+        .map(Option::unwrap_or_default)
+    }
+
+    fn scan_if_it_applies(
+        &self,
+        name: &str,
+        files: &BTreeMap<Sha256, &Path>,
+        scan: impl FnOnce(&Inputs, &Path) -> Result<Option<Vec<PathBuf>>, ObserverError>,
+    ) -> Result<Option<BTreeMap<Sha256, Report>>, ProofError> {
         if files.is_empty() {
-            return Ok(BTreeMap::new());
+            return Ok(Some(BTreeMap::new()));
         }
         let gathered = self.gather(name, files)?;
         let reports = self.root.join(name).join("reports");
@@ -2039,7 +2131,9 @@ impl ProofWork {
             error,
         })?;
         let objects = Inputs::find(&gathered).map_err(ProofError::Inputs)?;
-        let written = scan(&objects, &reports).map_err(ProofError::Observer)?;
+        let Some(written) = scan(&objects, &reports).map_err(ProofError::Observer)? else {
+            return Ok(None);
+        };
         let mut by_object = BTreeMap::new();
         for report_path in written {
             let report = read_report(&report_path)?;
@@ -2050,7 +2144,7 @@ impl ProofWork {
                 return Err(ProofError::ReportMissing { object: *object });
             }
         }
-        Ok(by_object)
+        Ok(Some(by_object))
     }
 
     fn trust_probe(&self, files: &BTreeMap<Sha256, &Path>) -> Result<PathBuf, ProofError> {
@@ -2196,6 +2290,11 @@ impl fmt::Display for Confirmation {
             Self::ScannedAsData { object } => write!(
                 formatter,
                 "the reference reaches the object {}, types it as never scanned and reports nothing on it, there and alone, trusts neither it nor anything it lies in, and makes the same detection on it alone when told it is binary data",
+                short_hash(object)
+            ),
+            Self::InWholeInputWithoutStartUpPrograms { object } => write!(
+                formatter,
+                "the reference reaches the object {} and misses the detection while its databases hold a program that runs as they load, and makes the same detection on it, in the same scan of the whole input, once that program alone is taken out of them",
                 short_hash(object)
             ),
             Self::ExtractedAndScanned {

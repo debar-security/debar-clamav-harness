@@ -20,3 +20,4 @@ pub mod ratchet;
 pub mod run;
 pub mod scan_options;
 pub mod side_by_side;
+pub mod start_up_programs;

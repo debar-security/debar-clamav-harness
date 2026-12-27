@@ -1,0 +1,3 @@
+{"kind":"detection_required","input":"43f7f2042cf7a213784d118af179737aa36ac329038a2e723f135333c7c808c7","path":[],"signature":"Beside.Program"}
+{"kind":"detection_only_in_debar_required","input":"05167350a046253956ac8592c48df734d48bffedd88cab62270410d3e200bd80","debar_path":["ef775f9656f5f0a9b3766d6ba0d4915931bdc412016a75b736732dfed69208f7"],"signature":"Beside.Program"}
+{"kind":"detection_required","input":"7fdd99985748115ecbb198d0817b193cd529863449dc03aaef9cd05a8bf01ec2","path":[],"signature":"Beside.Program"}

@@ -1,0 +1,77 @@
+#!/bin/sh
+set -eu
+
+usage="usage: build-programs-that-never-run DESTINATION | build-programs-that-never-run --databases metadata|start-up DIRECTORY"
+what=inputs
+if [ "${1:?$usage}" = --databases ]; then
+    what="${2:?$usage}"
+    shift 2
+fi
+destination="${1:?$usage}"
+mkdir -p "$destination"
+
+python3 -I - "$what" "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import io
+import pathlib
+import sys
+import zipfile
+
+what, destination, fixtures = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(fixtures))
+from signature_programs import (BLOCK_BYTES, KIND_ATTACHED_TO_METADATA, KIND_STARTED_AS_THE_DATABASES_LOAD,
+                                KIND_STARTED_BY_A_TRIGGER, NO_TRIGGER, InABlock, acting)
+
+STARTS_A_PROGRAM = b"STARTS-A-PROGRAM-BESIDE-THEM"
+FOUND_BY_A_SIGNATURE = b"FOUND-BY-A-PLAIN-SIGNATURE"
+WHAT_A_START_UP_PROGRAM_ENDS_WITH = 0xDA7ABA5E
+
+
+def trigger(name):
+    return f"Trigger.{name};Engine:56-255,Target:0;0;{STARTS_A_PROGRAM.hex()}"
+
+
+def turning_programs_off(condition):
+    return acting(KIND_STARTED_AS_THE_DATABASES_LOAD, NO_TRIGGER, "Never.AtStartUp",
+                  ("disable_bytecode_if", InABlock(), BLOCK_BYTES, condition), WHAT_A_START_UP_PROGRAM_ENDS_WITH)
+
+
+BESIDE = {
+    "beside.cbc": acting(KIND_STARTED_BY_A_TRIGGER, trigger("Beside"), "Beside.Program"),
+    "beside.ndb": f"Beside.Signature:0:*:{FOUND_BY_A_SIGNATURE.hex()}\n",
+}
+ON_METADATA = ("json_get_object", InABlock(), BLOCK_BYTES, 0)
+DATABASES = {
+    "metadata": {
+        **BESIDE,
+        "metadata.cbc": acting(KIND_ATTACHED_TO_METADATA, NO_TRIGGER, "Never.OnMetadata"),
+        "metadata-triggered.cbc": acting(KIND_ATTACHED_TO_METADATA, trigger("OnMetadata"), "Never.OnMetadata.Triggered"),
+        "metadata-read.cbc": acting(KIND_ATTACHED_TO_METADATA, NO_TRIGGER, "Never.OnMetadata.Read", ON_METADATA),
+        "start-up-turning-nothing-off.cbc": turning_programs_off(0),
+    },
+    "start-up": {**BESIDE, "start-up.cbc": turning_programs_off(1)},
+}
+
+
+def archive(content):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as held:
+        held.writestr(zipfile.ZipInfo("a.txt"), content, compress_type=zipfile.ZIP_DEFLATED)
+    return out.getvalue()
+
+
+INPUTS = {
+    "asked-for.txt": b"plain words and " + STARTS_A_PROGRAM + b"\n",
+    "asked-for-in-an-archive.zip": archive(b"words in an archive and " + STARTS_A_PROGRAM + b"\n"),
+    "asked-for-beside-a-signature.txt": STARTS_A_PROGRAM + b" and " + FOUND_BY_A_SIGNATURE + b"\n",
+    "a-signature-alone.txt": b"only " + FOUND_BY_A_SIGNATURE + b"\n",
+    "nothing.txt": b"words no signature and no program asks for\n",
+}
+
+if what == "inputs":
+    for name, content in INPUTS.items():
+        (destination / f"programs-that-never-run-{name}").write_bytes(content)
+else:
+    for name, content in DATABASES[what].items():
+        (destination / name).write_text(content)
+PYTHON
