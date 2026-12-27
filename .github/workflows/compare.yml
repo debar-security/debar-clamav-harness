@@ -104,7 +104,10 @@ on:
           before, beside and after the marks of an operator's own file types, to scan with the
           databases fixtures/own-types-databases), macros-and-inner-boundaries (binary data for
           signatures that count what follows a match or test the byte beside a part, to scan with
-          the databases fixtures/macros-and-inner-boundaries-databases), container-rules (tar, CPIO,
+          the databases fixtures/macros-and-inner-boundaries-databases), counted-last-parts (binary
+          data for signatures that count the matches of a body in parts whose last part has
+          alternatives of several lengths, to scan with the databases
+          fixtures/counted-last-parts-databases), container-rules (tar, CPIO,
           cabinet, ISO 9660, 7z, help file and InstallShield files for each condition of a .cdb line,
           to scan with the databases fixtures/container-rules-databases), body-parts (files for body signatures whose parts
           stand at a bounded distance, to scan with the databases fixtures/body-parts-databases),
