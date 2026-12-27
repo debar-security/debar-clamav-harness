@@ -324,12 +324,13 @@ class Deflate:
 
     def stored(self, content, at, end):
         head = 4 if self.states_complements else 2
-        length = int.from_bytes(content[at : at + 2], "little")
-        has_its_complement = at + 4 <= end and length ^ 0xFFFF == int.from_bytes(content[at + 2 : at + 4], "little")
+        length = int.from_bytes(content[at : min(at + 2, end)], "little")
+        complement = (length ^ 0xFFFF).to_bytes(2, "little")
+        behind = content[min(at + 2, end) : min(at + 4, end)]
+        if behind and self.states_complements != complement.startswith(behind):
+            raise ReadAnotherWay
         if at + head > end:
             raise Damaged
-        if self.states_complements != has_its_complement:
-            raise ReadAnotherWay
         return at + head, length
 
     def loaded(self):

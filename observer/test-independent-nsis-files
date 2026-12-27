@@ -146,6 +146,14 @@ class FilesOfAnInstaller(unittest.TestCase):
         whole = installer([File(ONE), File(content)], deflate_storing(packed, True), left_out_of_the_length=len(behind))
         self.assertEqual(self.files(whole), [ONE, content])
 
+    def test_a_length_whose_complement_breaks_off_is_not_credited_with_a_part_of_it(self):
+        before = filler(900, "before it")
+        length = struct.pack("<H", len(NOISE))
+        for as_one in (False, True):
+            whole = installer([File(before + NOISE)], STORED_BY_NSIS_3, as_one=as_one)
+            cut = whole.rindex(length + struct.pack("<H", len(NOISE) ^ 0xFFFF)) + len(length) + 1
+            self.assertEqual(self.files(whole[:cut]), [before])
+
     def test_an_installer_whose_header_is_not_as_long_as_it_says_is_not_read(self):
         for pack in (deflate, lzma_of(), bzip2):
             for as_one in (False, True):
