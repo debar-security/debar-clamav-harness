@@ -181,6 +181,10 @@ FILES = {
     "kept-beside-one-left-out.bin": b"\0\1 KEPT BESIDE ONE LEFT OUT \xff",
     "left-out-by-the-second-digest.bin": b"\0\1 LEFT OUT BY THE SECOND DIGEST \xff",
     "kept-for-all-the-first-digest.bin": b"\0\1 KEPT FOR ALL THE FIRST DIGEST \xff",
+    "alternatives-of-half-bytes.bin": b"\0\1 HAMMER@CD \xff",
+    "alternatives-in-either-case.bin": b"\0\1 qAbmIxEd \xff",
+    "alternatives-as-a-word.bin": b"\0\1 QWword \xff",
+    "alternatives-of-another-start.bin": b"\0\1 zAbmIxEd PCDHAMMER \xff",
 }
 
 
@@ -217,7 +221,10 @@ DATABASES = {
     "own.ndb": "".join([
         line("Own.NotTrusted", MARKER), line("Own.TwoBytes.Page", b"<h", "3"), line("Own.TwoBytes.PageStart", b"<h", "3", "0"),
         line("Own.TwoBytes.PageRange", b"<h", "3", "0,4"), line("Own.TwoBytes.Text", b"<h", "7"), line("Own.TwoBytes.Program", b"MZ", "1"),
-        line("Own.TwoBytes.ProgramRange", b"MZ", "1", "0,4"), line("Own.LeftOut.ByName", b"LEFT OUT BY NAME"), *ONE_OF_TWO, *TWICE]),
+        line("Own.TwoBytes.ProgramRange", b"MZ", "1", "0,4"), line("Own.LeftOut.ByName", b"LEFT OUT BY NAME"), *ONE_OF_TWO, *TWICE,
+        "Own.Alternatives.HalfBytes:0:*:(4?|50)(4344|4546)20ff\n", "Own.Alternatives.InALaterPart:0:*:48414d4d4552*(4?|50)(4344|4546)20ff\n"]),
+    "own.ldb": ("Own.Alternatives.EitherCase;Target:0;0;(51|52)(4142|4344)6d69786564::i\n"
+                "Own.Alternatives.Word;Target:0;0;(5157|4344)(776f|7265)7264::f\n"),
     "own.ign2": (f"Own.LeftOut.ByName\nOwn.LeftOut.OneOfTwo\nOwn.LeftOut.OneOfTwo:{digest_of(ONE_OF_TWO[0])}\n"
                  f"Own.LeftOut.Twice:{digest_of(TWICE[0])}\nOwn.LeftOut.Twice:{digest_of(TWICE[1])}\n"),
     "streams.cud": container("streams", [

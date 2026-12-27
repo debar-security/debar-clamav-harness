@@ -1,0 +1,88 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+databases="${2:-}"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$databases" <<'PYTHON'
+import base64
+import io
+import sys
+import zipfile
+
+destination, databases = sys.argv[1:]
+CONTENTS = b"an entry of its own"
+SHORT = b"ABC"
+SIGNATURES = []
+FILES = {}
+
+
+def address(name, contents=CONTENTS, media_type="application/zip"):
+    return f"data:{media_type};name={name};base64,{base64.b64encode(contents).decode()}"
+
+
+def page_of(*addresses):
+    return "".join(["<html><body>", *(f'<img src="{each}">' for each in addresses), "</body></html>\n"]).encode()
+
+
+def in_utf_16(page):
+    return b"\xff\xfe" + page.decode().encode("utf-16-le")
+
+
+def mail_with(media_type, name, contents):
+    encoded = base64.encodebytes(contents).decode()
+    return (f"From: a@example.com\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=xx\n\n--xx\n"
+            f"Content-Type: {media_type}; name={name}\nContent-Transfer-Encoding: base64\n\n{encoded}--xx--\n").encode()
+
+
+def zip_of(name):
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as written:
+        written.writestr(zipfile.ZipInfo(name), b"words in an archive")
+    return archive.getvalue()
+
+
+def compared(file, contents, container, entry, container_size="*", size="*", encrypted="*", position="*"):
+    name = "".join(word.capitalize() for word in file.rsplit(".", 1)[0].split("-"))
+    FILES[file] = contents
+    SIGNATURES.append(f"Own.{name}:{container}:{container_size}:^{entry}$:{size}:{size}:{encrypted}:{position}:*:*\n")
+
+
+PAGE, WIDE_PAGE, MAIL, ZIP = "CL_TYPE_HTML", "CL_TYPE_HTML_UTF16", "CL_TYPE_MAIL", "CL_TYPE_ZIP"
+
+page = page_of(address("a-1.zip"))
+compared("every-field.html", page, PAGE, r"a_1\.zip", len(page), len(CONTENTS), 0, 0)
+page = page_of(address("a-2.zip"))
+compared("any-container.html", page, "*", r"a_2\.zip", len(page), len(CONTENTS), 0, 0)
+compared("not-as-mail.html", page_of(address("a-3.zip")), MAIL, r"a_3\.zip")
+compared("not-of-another-container-size.html", page_of(address("a-4.zip")), PAGE, r"a_4\.zip", len(page) + 1)
+compared("not-of-another-size.html", page_of(address("a-5.zip")), PAGE, r"a_5\.zip", size=len(CONTENTS) + 1)
+compared("not-encrypted.html", page_of(address("a-6.zip")), PAGE, r"a_6\.zip", encrypted=1)
+compared("not-at-a-later-position.html", page_of(address("a-7.zip"), address("b-7.zip", SHORT), address("c-7.zip", b"DEFG")), PAGE, r"[abc]_7\.zip", position=1)
+compared("without-a-name.html", page_of(f"data:application/zip;base64,{base64.b64encode(SHORT).decode()}"), PAGE, "attachment", size=3)
+compared("text-with-a-name.html", page_of(address("c-1.txt", b"hello", "text/plain")), PAGE, "textportion", size=5)
+compared("text-with-a-file-name.html", page_of("data:text/html;filename=c-2.html;base64,d29yZHM="), PAGE, r"c_2\.html", size=5)
+compared("not-without-an-encoding.html", page_of("data:application/zip;name=c-3.zip,an entry of its own"), PAGE, r"c_3\.zip")
+page = in_utf_16(page_of(address("d-1.zip")))
+compared("in-utf-16.html", page, WIDE_PAGE, r"d_1\.zip", len(page))
+compared("not-as-another-page-in-utf-16.html", in_utf_16(page_of(address("d-2.zip"))), PAGE, r"d_2\.zip")
+inner = page_of(address("e-1.zip"))
+compared("under-a-page-in-a-page.html", page_of(address("e.html", inner, "text/html")), PAGE, r"e_1\.zip", len(inner))
+inner = page_of(address("f-1.zip"))
+compared("under-a-page-in-mail.eml", mail_with("text/html", "f.html", inner), PAGE, r"f_1\.zip", len(inner))
+compared("not-as-mail-under-a-page-in-mail.eml", mail_with("text/html", "f.html", page_of(address("f-2.zip"))), MAIL, r"f_2\.zip")
+mail = mail_with("application/zip", "g-1.zip", CONTENTS)
+compared("attached-to-mail.eml", mail, MAIL, r"g_1\.zip", len(mail), len(CONTENTS), 0, 0)
+compared("not-as-a-page-in-mail.eml", mail_with("application/zip", "g-2.zip", CONTENTS), PAGE, r"g_2\.zip")
+archive = zip_of("h-1.txt")
+compared("in-an-archive.html", page_of(address("h.zip", archive)), ZIP, r"h-1\.txt", len(archive))
+compared("not-as-a-page-in-an-archive.html", page_of(address("h.zip", zip_of("h-2.txt"))), PAGE, r"h-2\.txt")
+
+for name, contents in FILES.items():
+    with open(f"{destination}/page-addresses-{name}", "wb") as file:
+        file.write(contents)
+if databases:
+    with open(f"{databases}/own.cdb", "w") as file:
+        file.writelines(SIGNATURES)
+PYTHON
