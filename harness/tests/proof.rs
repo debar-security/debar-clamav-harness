@@ -5367,6 +5367,27 @@ fn a_detection_missed_while_a_start_up_program_is_loaded_is_proved_by_the_same_s
 }
 
 #[test]
+fn a_detection_provable_only_in_the_whole_input_is_not_proved_by_leaving_a_program_out() {
+    let scratch = Scratch::new("programs-turned-off-first-match");
+    let reference = a_reference_whose_programs_are_turned_off(
+        &[(ARCHIVE, None, &[])],
+        Some(sees(
+            Verdict::StrongIndicator,
+            &[(ARCHIVE, None, &[NAMED_BY_A_PROGRAM])],
+        )),
+    );
+
+    assert_eq!(
+        proof_of(
+            &scratch,
+            &scratch.first_match_request(ARCHIVE, &[], NAMED_BY_A_PROGRAM),
+            &reference
+        ),
+        missed_on_the_input(ARCHIVE)
+    );
+}
+
+#[test]
 fn a_detection_the_reference_misses_without_the_start_up_program_too_is_not_proved_by_it() {
     for (name, without_it) in [
         ("no start-up program", None),

@@ -1502,6 +1502,29 @@ fn signatures_are_read_only_from_databases_that_hold_extended_signatures_and_not
 }
 
 #[test]
+fn databases_that_hold_a_folder_are_not_copied_without_their_start_up_programs() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures");
+    let scratch = Scratch::new("start-up-programs-beside-a-folder");
+    let directory = scratch.0.join("databases");
+    fs::create_dir_all(directory.join("folder")).unwrap();
+    fs::copy(
+        fixtures.join("start-up-program-databases/start-up.cbc"),
+        directory.join("start-up.cbc"),
+    )
+    .unwrap();
+    fs::write(directory.join("folder/inside.ndb"), "A:0:*:41424344\n").unwrap();
+    let destination = scratch.0.join("without");
+
+    let without = Databases::read(&directory)
+        .unwrap()
+        .without_start_up_programs(&destination)
+        .unwrap();
+
+    assert!(without.is_none());
+    assert!(!destination.exists());
+}
+
+#[test]
 fn the_databases_without_their_start_up_programs_are_the_others_byte_for_byte() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures");
     let scratch = Scratch::new("without-start-up-programs");

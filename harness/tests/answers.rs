@@ -32,6 +32,13 @@ case "$side:$content" in
     debar:lost-by-debar*) names= ;;
     debar:hiding*) hidden="within $content" ;;
     reference:lost-by-debar*) names='"Lost"' ;;
+    debar:turned-off*) names='"Beside.Program"' ;;
+    reference:turned-off*)
+        if [ ! -e "$DATABASES/start-up.cbc" ]; then
+            names='"Another.First","Beside.Program"'
+            if [ "$FIRST" ]; then names='"Another.First"'; fi
+        fi
+        ;;
 esac
 if [ -n "$names" ]; then verdict=strong_indicator; fi
 hash="$(sha256sum < "$input")"
@@ -75,15 +82,17 @@ while [ $# -gt 0 ]; do
             volume="${2%:ro}"
             case "$volume" in
                 *:/input) input="${volume%:/input}" ;;
+                *:/var/lib/clamav) databases="${volume%:/var/lib/clamav}" ;;
                 *:/reports) reports="${volume%:/reports}" ;;
                 *:/extracted) extracted="${volume%:/extracted}" ;;
             esac
             shift
             ;;
         *"${UNREPORTED:-/none}") shift ;;
+        --first-match) first=1 ;;
         /input/*)
             echo "${1#/input/}" >> "$SEEN/reference"
-            "$here/scan" reference "$input/${1#/input/}" "$reports/${2#/reports/}"
+            DATABASES="${databases:-}" FIRST="${first:-}" "$here/scan" reference "$input/${1#/input/}" "$reports/${2#/reports/}"
             shift
             ;;
     esac
@@ -210,6 +219,34 @@ fn said(output: &Output) -> String {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     )
+}
+
+#[test]
+fn the_scan_without_the_start_up_programs_goes_on_past_the_first_match() {
+    let scratch = Scratch::new("without-start-up-programs");
+    scratch.input("turned-off", "turned-off");
+    let databases = scratch.0.join("databases");
+    fs::create_dir_all(&databases).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for name in ["start-up.cbc", "beside.ndb"] {
+        fs::copy(
+            fixtures
+                .join("fixtures/start-up-program-databases")
+                .join(name),
+            databases.join(name),
+        )
+        .unwrap();
+    }
+    let additions = fixtures.join("debar-additions-programs-turned-off.jsonl");
+
+    let (output, _) = scratch.run(&[
+        "--databases",
+        databases.to_str().unwrap(),
+        "--additions",
+        additions.to_str().unwrap(),
+    ]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", said(&output));
 }
 
 #[test]
