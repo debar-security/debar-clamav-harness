@@ -151,7 +151,9 @@ on:
           fixtures/small-gifs-databases), long-searches (web pages whose regular expression searches
           are long, and look-alikes with nothing to find),
           behind-an-end (archives and documents with an object directly behind their end, and the
-          look-alikes that hold none), switches (a file for each thing a line of a .cfg database
+          look-alikes that hold none), wide-pages (web pages in each order of UTF-16 and UTF-32, with and
+           without a byte-order mark, to scan with the databases fixtures/wide-pages-databases or
+           fixtures/wide-pages-read-as-text-databases), switches (a file for each thing a line of a .cfg database
           turns off or changes, to scan with the databases fixtures/switches-off-databases or
           fixtures/switches-changed-databases), mail-not-typed (mail messages the reference does
           not type as mail, and look-alikes that are none) and mail-content (mail messages with

@@ -32,6 +32,9 @@
 {"name": "signatures naming the kinds that hold what they match", "known-differences": "debar-known-differences-nested-kinds.jsonl", "fixture-sets": "nested-kinds", "databases": "fixtures/nested-kinds-databases"}
 {"name": "web pages in unusual spellings", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "odd-pages", "databases": "fixtures/odd-pages-databases"}
 {"name": "web pages in unusual spellings, without every match", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "odd-pages", "databases": "fixtures/odd-pages-databases", "matching": "first"}
+{"name": "web pages in UTF-16 and UTF-32", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "wide-pages", "databases": "fixtures/wide-pages-databases"}
+{"name": "web pages in UTF-16 and UTF-32, without every match", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "wide-pages", "databases": "fixtures/wide-pages-databases", "matching": "first"}
+{"name": "web pages in UTF-16 and UTF-32, with databases that switch their reading off", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "wide-pages", "databases": "fixtures/wide-pages-read-as-text-databases"}
 {"name": "several programs that take long in one archive", "known-differences": "debar-known-differences-several-programs.jsonl", "fixture-sets": "several-programs"}
 {"name": "small GIF pictures", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "small-gifs", "databases": "fixtures/small-gifs-databases"}
 {"name": "small GIF pictures, without every match", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "small-gifs", "databases": "fixtures/small-gifs-databases", "matching": "first"}
