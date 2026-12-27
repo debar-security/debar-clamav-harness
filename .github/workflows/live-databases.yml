@@ -28,7 +28,8 @@ jobs:
     outputs:
       debar-sha: ${{ steps.debar.outputs.sha }}
       database-versions: ${{ steps.fetch.outputs.versions }}
-      failed-step: ${{ steps.failed.outputs.step }}
+      failed-steps: ${{ steps.failed.outputs.steps }}
+      not-run: ${{ steps.account.outputs.not-run }}
       compared: ${{ steps.compare.outcome }}
     steps:
       - name: Check out the harness
@@ -67,12 +68,13 @@ jobs:
       - name: Verify, compile and publish the databases with debar update
         if: steps.fetch.outcome == 'success'
         id: update
-        run: |
-          mkdir -m 755 live live/published live/updates
-          debar/target/release/debar update --from live-databases \
-            --update.directory="$PWD/live/updates" --image.path="$PWD/live/published/image"
+        run: harness/live-databases-night update debar/target/release/debar live-databases live
+      - name: Name what of the databases Debar does not run
+        if: ${{ !cancelled() && steps.fetch.outcome == 'success' && steps.build.outcome == 'success' }}
+        id: account
+        run: harness/live-databases-night account debar/target/release/debar-compiler live-databases account
       - name: Compare the published image with the reference scanner on the same databases
-        if: steps.fetch.outcome == 'success'
+        if: ${{ !cancelled() && steps.update.outputs.published == 'true' }}
         id: compare
         run: |
           mkdir reference-databases
@@ -133,23 +135,14 @@ jobs:
       - name: Say when the databases could not be fetched, which says nothing of Debar
         if: steps.fetch.outcome == 'failure'
         run: echo "::warning::The mirroring tool could not fetch the current databases, so Debar was not judged tonight; no issue is opened" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Name the step that failed
+      - name: Name the steps that failed
         id: failed
         if: always()
-        run: |
-          step=
-          for candidate in build update compare; do
-            case "$candidate" in
-              build) outcome="$BUILD" ;;
-              update) outcome="$UPDATE" ;;
-              compare) outcome="$COMPARE" ;;
-            esac
-            if [ "$outcome" = failure ]; then step="$candidate"; break; fi
-          done
-          echo "step=$step" >> "$GITHUB_OUTPUT"
+        run: echo "steps=$(harness/live-databases-night failed-steps)" >> "$GITHUB_OUTPUT"
         env:
           BUILD: ${{ steps.build.outcome }}
           UPDATE: ${{ steps.update.outcome }}
+          ACCOUNT: ${{ steps.account.outcome }}
           COMPARE: ${{ steps.compare.outcome }}
 
   report:
@@ -167,25 +160,15 @@ jobs:
           persist-credentials: false
       - name: Keep the issue up to date
         if: github.ref == 'refs/heads/main' && (inputs.debar-ref == '' || inputs.debar-ref == 'main')
-        run: |
-          if [ "$JOB_RESULT" = success ] && [ -z "$DATABASE_VERSIONS" ]; then
-            echo "Nothing was judged tonight; the issue stays as it is."
-          elif [ "$JOB_RESULT" = success ] && [ "$COMPARED" != success ]; then
-            echo "::warning::The comparison did not finish, so Debar was not judged; the issue stays as it is." | tee -a "$GITHUB_STEP_SUMMARY"
-          elif [ "$JOB_RESULT" = success ]; then
-            ./report-judgement --live-databases passed "$DEBAR_SHA" "$RUN_URL" "$DATABASE_VERSIONS" none
-          elif [ -z "$FAILED_STEP" ]; then
-            echo "::warning::The run failed or was cancelled before Debar was built, updated or compared, so Debar was not judged; the issue stays as it is." | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            ./report-judgement --live-databases failed "$DEBAR_SHA" "$RUN_URL" "${DATABASE_VERSIONS:-none fetched}" "$FAILED_STEP"
-          fi
+        run: ./live-databases-night report
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           JOB_RESULT: ${{ needs.judge.result }}
           DEBAR_SHA: ${{ needs.judge.outputs.debar-sha }}
           DATABASE_VERSIONS: ${{ needs.judge.outputs.database-versions }}
-          FAILED_STEP: ${{ needs.judge.outputs.failed-step }}
+          FAILED_STEPS: ${{ needs.judge.outputs.failed-steps }}
+          NOT_RUN: ${{ needs.judge.outputs.not-run }}
           COMPARED: ${{ needs.judge.outputs.compared }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       - name: Fail when the judgement did not pass
