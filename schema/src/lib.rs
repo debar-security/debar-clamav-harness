@@ -111,6 +111,7 @@ every_limit! {
     ProgramBuffers => "program-buffers",
     HeldTypeFinds => "type-finds",
     TypeFindsLeftOut => "type-finds-left-out",
+    Results => "results",
     RegeneratedReadingMemory => "regenerated-reading-memory",
     SolidBlocksKept => "solid-blocks-kept",
     Picture => "picture",

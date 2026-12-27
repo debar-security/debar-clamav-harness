@@ -1,0 +1,56 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" <<'PYTHON'
+import sys
+
+destination = sys.argv[1]
+WINDOW = 128 * 1024
+BINARY = bytes([3, 0, 5, 0, 0, 7, 0, 1])
+BETWEEN = bytes([0xff, 0xfe, 0x00, 0xfd]) * 5
+FOLLOWED = b"MACRO-FOLL"
+FOLLOWED_LATE = b"MACRO-....FOLL"
+ALONE = b"MACRO-...."
+
+FILES = {
+    "macro-one-followed": [FOLLOWED],
+    "macro-two-followed": [FOLLOWED, FOLLOWED],
+    "macro-three-followed": [FOLLOWED] * 3,
+    "macro-first-followed": [FOLLOWED, ALONE],
+    "macro-second-followed": [ALONE, FOLLOWED],
+    "macro-followed-too-far-away": [FOLLOWED_LATE, FOLLOWED_LATE],
+    "macro-followed-by-the-other-body": [b"MACRO-..LATER", b"MACRO-..LATER"],
+    "macro-followed-by-another-group": [b"MACRO-SEND", b"MACRO-SEND"],
+    "macro-followed-by-another-target": [b"MACRO-WEBP", b"MACRO-WEBP"],
+    "macro-after-parts": [b"PART..-ONE.SEND", b"PART.-ONE..SEND"],
+    "macro-after-another": [b"TWICE!FOLLSEND", b"TWICE!FOLLSEND", b"TWICE!FOLLSEND"],
+    "macro-after-an-expression": [b"EXPR1.SEND", b"EXPR2."],
+    "boundary-in-a-subsignature": [b"SUBS-.-EDGE!", b"MARK"],
+    "boundary-in-a-subsignature-missing": [b"SUBSx.-EDGE!", b"MARK"],
+    "boundary-word": [b"WORDEDGE-NEXT"],
+    "boundary-word-missing": [b"WORDEDGExNEXT"],
+    "boundary-word-before": [b"BEFORE**", b"-NEXTONE"],
+    "boundary-word-before-missing": [b"BEFORE**", b"xNEXTONE"],
+    "boundary-line": [b"LINEEDGE\nAFTERLINE"],
+    "boundary-line-of-two-bytes": [b"LINEEDGE\r\nAFTERLINE"],
+    "boundary-line-missing": [b"LINEEDGE.AFTERLINE"],
+    "boundary-punctuation": [b"PUNCT-TURED"],
+    "boundary-punctuation-missing": [b"PUNCT!!TURED"],
+    "boundary-not-a-word": [b"NOTWORDxNOTAFTER"],
+    "boundary-not-a-word-missing": [b"NOTWORD-NOTAFTER"],
+}
+
+
+def write(name, content):
+    with open(f"{destination}/{name}", "wb") as file:
+        file.write(content)
+
+
+for name, pieces in FILES.items():
+    write(name, BINARY + BETWEEN + BETWEEN.join(pieces) + BETWEEN)
+write("macro-followed-in-two-windows",
+      BINARY + BETWEEN + FOLLOWED + bytes([0xff]) * WINDOW + FOLLOWED + BETWEEN)
+PYTHON
