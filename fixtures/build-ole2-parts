@@ -6,6 +6,7 @@ mkdir -p "$destination"
 
 python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
 import io
+import random
 import struct
 import sys
 import zipfile
@@ -13,6 +14,7 @@ import zipfile
 destination, fixtures = sys.argv[1:]
 sys.dont_write_bytecode = True
 sys.path.insert(0, fixtures)
+from damaged_cabinets import cabinet_of, stored
 from ole2_documents import (
     HANGUL_COMPRESSED,
     HANGUL_DISTRIBUTION_COPY,
@@ -55,6 +57,14 @@ def archive(seed):
     return written.getvalue()
 
 
+installed, _ = cabinet_of(
+    [
+        (b"payload.bin", random.Random("an installer's cabinet").randbytes(5000000)),
+        (b"last.bin", filler(900, "the last file of an installer's cabinet")),
+    ],
+    stored,
+)
+
 pictures = workbook_record(WORKBOOK_PICTURES, struct.pack("<HHI", 0x000F, 0xF000, 0))
 macro_sheet = workbook_record(WORKBOOK_SHEET, struct.pack("<IBBB", 0, 0, 1, 6) + b"\x00Macro1")
 
@@ -75,6 +85,10 @@ write(
         Stream("Archive", archive("an installer"), last_sector_first=True),
         sector_bytes=4096,
     ),
+)
+write(
+    "ole2-parts-installer-cabinet-out-of-order.msi",
+    ole2_document(Stream("installed.cab", installed, exchanged_with_the_next=64), sector_bytes=4096),
 )
 write(
     "ole2-parts-word-compressed-stream.doc",
