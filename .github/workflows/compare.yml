@@ -108,6 +108,9 @@ on:
           cabinet, ISO 9660, 7z, help file and InstallShield files for each condition of a .cdb line,
           to scan with the databases fixtures/container-rules-databases), body-parts (files for body signatures whose parts
           stand at a bounded distance, to scan with the databases fixtures/body-parts-databases),
+          signed-programs (Windows programs signed with test keys under a root that a trusting .crb
+          line names, and others it does not cover or a .crb line blocks, to scan with the databases
+          fixtures/signed-programs-databases),
           forgotten-first-parts (such files where the reference forgets the first part, to scan with
           the databases fixtures/forgotten-first-parts-databases), types-never-scanned (files the
           databases type so that the reference matches nothing of them), basic-and-archive-entry-signatures (files,
