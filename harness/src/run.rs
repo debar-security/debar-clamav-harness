@@ -5,7 +5,7 @@ use std::io::{self, BufReader};
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 
-use harness_report::{Limit, Report, ReportError, Sha256};
+use harness_report::{DatabaseVersion, Limit, Report, ReportError, Sha256};
 
 use crate::clean::{CleanJudgement, judge_clean};
 use crate::comparison::{
@@ -142,6 +142,7 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
             .map_err(RunError::Observer)?,
     }
     let databases = Databases::read(&work.databases).map_err(RunError::Inputs)?;
+    let unsigned_containers = databases.unsigned_containers().map_err(RunError::Inputs)?;
     let mut ways = vec![WayToMatch {
         matching: settings.matching,
         reports: &work.reference,
@@ -172,8 +173,11 @@ pub fn run(settings: &RunSettings) -> Result<Outcome, RunError> {
             index,
             &inputs.root().join(relative),
             relative.display().to_string(),
-            reference,
-            reference_every_match.map(|observed| observed.report.as_path()),
+            &AnswerOfTheReference {
+                observed: reference,
+                every_match: reference_every_match.map(|observed| observed.report.as_path()),
+                unsigned_containers: &unsigned_containers,
+            },
         )
     })?;
     let mut compared = Vec::with_capacity(scanned.len());
@@ -207,14 +211,19 @@ struct ScannedInput {
     objects_to_find: Vec<ObjectRequest>,
 }
 
+struct AnswerOfTheReference<'run> {
+    observed: &'run Observed,
+    every_match: Option<&'run Path>,
+    unsigned_containers: &'run [DatabaseVersion],
+}
+
 fn scan_with_debar(
     settings: &RunSettings,
     work: &WorkDirectory,
     index: usize,
     input_file: &Path,
     name: String,
-    reference: &Observed,
-    reference_every_match: Option<&Path>,
+    reference: &AnswerOfTheReference<'_>,
 ) -> Result<ScannedInput, RunError> {
     let debar_report = work.debar.join(format!("{index}.jsonl"));
     let exported_objects = work.debar_objects.join(index.to_string());
@@ -232,17 +241,18 @@ fn scan_with_debar(
             &ScanAskedFor {
                 matching: settings.matching,
                 scan_options: &settings.scan_options,
-                judged_at: reference.asked_at,
+                judged_at: reference.observed.asked_at,
             },
             &exported_objects,
         )
         .map_err(RunError::DebarCommand)?;
     let compared = compare_reports(
         name,
-        &reference.report,
-        reference_every_match,
+        &reference.observed.report,
+        reference.every_match,
         &debar_report,
         &settings.scan_options,
+        reference.unsigned_containers,
     )?;
     let requests = match settings.judging {
         Judging::Differences => proof_requests(&compared, input_file, &exported_objects),
@@ -557,9 +567,13 @@ pub fn compare_reports(
     reference_every_match: Option<&Path>,
     debar: &Path,
     scan_options: &ScanOptions,
+    unsigned_containers: &[DatabaseVersion],
 ) -> Result<ComparedInput, RunError> {
-    let reference = read_report(reference)?;
-    let reference_every_match = reference_every_match.map(read_report).transpose()?;
+    let observed = |path| {
+        read_report(path).map(|report| report.with_databases_loaded_as_well(unsigned_containers))
+    };
+    let reference = observed(reference)?;
+    let reference_every_match = reference_every_match.map(observed).transpose()?;
     let debar = read_report(debar)?;
     let run_limits = scan_options.run_limits();
     let differences = compare_in_full(
