@@ -1,0 +1,306 @@
+#!/bin/sh
+set -eu
+
+usage="usage: build-program-computations DESTINATION | build-program-computations --databases DIRECTORY"
+what=inputs
+if [ "${1:?$usage}" = --databases ]; then
+    what=databases
+    shift
+fi
+destination="${1:?$usage}"
+mkdir -p "$destination"
+
+python3 -I - "$what" "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import collections
+import decimal
+import fractions
+import itertools
+import math
+import pathlib
+import random
+import struct
+import sys
+
+what, destination, fixtures = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(fixtures))
+from signature_programs import COMPUTATIONS, NULL, OF_THE_FRAME, InABlock, Text, Variable, Word, answering_records, asking
+
+decimal.getcontext().prec = 50
+WORD = 0xFFFFFFFF
+LARGEST, LEAST = 2**31 - 1, -(2**31)
+NO_NUMBER = LARGEST
+PAST_THE_RANGE = LEAST
+RECORDS = 1200
+QUARTER_TURN = decimal.Decimal("1.57079632679489661923132169163975144209858469968755291048747229615390820314310449931401741267105853")
+PLATFORM = (0x0A21EAEA, 0x08000000, 0x000E0200)
+PLATFORM_FIELDS = (
+    ((24, 0xFF), (20, 0xF), (16, 0xF), (8, 0xFF), (0, 0xFF)), ((28, 0xF), (24, 0xF), (16, 0xFF), (8, 0xFF), (0, 0xFF)),
+    ((24, 0xFF), (16, 0xFF), (8, 0xFF), (0, 0xFF)),
+)
+VERSION_BYTES, NUMBER_TEXT_BYTES = 28, 24
+HELD = b"0123456789abcdefghijklmnopqrstuv"
+READS_ON = b"READS-ON-FROM-HERE"
+READ_ON = READS_ON + b"ABCDEFGHIJKLMNOPQRSTUVWXYZ x7 +7    7abcdefgh"
+
+
+def mark(called):
+    return f"COMPUTES-{called.upper()}-OF-EACH-RECORD:".encode()
+
+
+def trigger(name, pattern):
+    return f"Trigger.{name};Engine:56-255,Target:0;0;{pattern.hex()}"
+
+
+def rounded(value):
+    return math.trunc(value - 0.5 if value < 0 else value + 0.5)
+
+
+def signed_word(value):
+    if math.isinf(value) or math.isnan(value) or not LEAST <= rounded(value) <= LARGEST:
+        return PAST_THE_RANGE
+    return rounded(value)
+
+
+def turned(angle, quarters_ahead):
+    angle = decimal.Decimal(angle)
+    with decimal.localcontext(prec=80):
+        quarters = (angle / QUARTER_TURN).to_integral_value()
+        rest = angle - quarters * QUARTER_TURN
+        which = int(quarters) + quarters_ahead
+        term = total = decimal.Decimal(1) if which % 2 else rest
+        for step in range(2 if which % 2 else 3, 80, 2):
+            term *= -rest * rest / (step * (step - 1))
+            total += term
+        return float(-total if which % 4 > 1 else total)
+
+
+def logarithm(value):
+    return float(decimal.Decimal(value).ln())
+
+
+def ilog2(a, b):
+    if b == 0:
+        return NO_NUMBER
+    if a == 0:
+        return PAST_THE_RANGE
+    return signed_word(2**26 * logarithm(a / b) / math.log(2))
+
+
+def ipow(a, b, c):
+    if a == 0 and b < 0:
+        return NO_NUMBER
+    try:
+        return signed_word(c * float(fractions.Fraction(a) ** b))
+    except OverflowError:
+        return PAST_THE_RANGE
+
+
+def iexp(a, b, c):
+    if b == 0:
+        return NO_NUMBER
+    if a / b > 700:
+        return 0
+    value = rounded(c * float(decimal.Decimal(a / b).exp()))
+    return value if abs(value) < 2**63 else 0
+
+
+def isin(a, b, c):
+    return signed_word(c * turned(a / b, 0)) if b else NO_NUMBER
+
+
+def icos(a, b, c):
+    return signed_word(c * turned(a / b, 1)) if b else NO_NUMBER
+
+
+def decided_by_the_mathematics(answered, a, b, c):
+    return answered is not iexp or b == 0 or a / b > 700 or a / b < 60 and not 2**32 <= abs(c * math.exp(a / b)) < 2**63
+
+
+def a_number_of_any_size(pick):
+    return pick.randrange(-(2**31), 2**31) >> pick.randrange(32)
+
+
+def numbers_asked(called, answered):
+    pick = random.Random(called)
+    arguments = len(COMPUTATIONS[called][1]) - 1
+    edges = (0, 1, -1, 2, 3, 10, 1000, LARGEST, LEAST)
+    asked = [given for given in itertools.product(edges, repeat=3) if answered is not ipow or abs(given[1]) <= 1000]
+    while len(asked) < RECORDS:
+        given = [a_number_of_any_size(pick) for _ in range(3)]
+        if answered is ipow:
+            given[1] = pick.randrange(-40, 40)
+        asked.append(tuple(given))
+    for given in asked:
+        given = given[:arguments]
+        if answered is ilog2:
+            given = tuple(number & WORD for number in given)
+        if decided_by_the_mathematics(answered, *(*given, 0)[:3]):
+            yield given, answered(*given)
+
+
+def numbered(called, asked):
+    records = [b"".join(struct.pack("<I", number & WORD) for number in (*given, *(0,) * (3 - len(given)), answer)) for given, answer in asked]
+    words = [Word(4 * place) for place in range(len(COMPUTATIONS[called][1]) - 1)]
+    return (called, *words), 16, 12, records
+
+
+def spelt(high, low):
+    digits = bytes((high & 0xFF, low & 0xFF)).decode("latin-1")
+    if any(digit not in "0123456789abcdefABCDEF" for digit in digits):
+        return -1
+    byte = int(digits, 16)
+    return byte - 256 if byte > 127 else byte
+
+
+def digits_asked():
+    characters = [*b"0123456789abcdefABCDEF", *b"/:@G`g \0", 0xB0, 0xFF]
+    asked = [*itertools.product(characters, repeat=2), (0x1230, 0x31), (0x80000041, 0x46)]
+    return [((high, low), spelt(high, low)) for high, low in asked]
+
+
+def is_the_platform(asked):
+    return all(word >> at & mask in (mask, told >> at & mask)
+               for word, told, fields in zip(asked, PLATFORM, PLATFORM_FIELDS) for at, mask in fields)
+
+
+def platforms_asked():
+    changed = [tuple(word ^ (1 << bit if place == at else 0) for place, word in enumerate(words))
+               for words in (PLATFORM, (WORD,) * 3) for at in range(3) for bit in range(32)]
+    any_field = [tuple(word | (mask << at if place == field else 0) for place, word in enumerate(PLATFORM))
+                 for field, fields in enumerate(PLATFORM_FIELDS) for at, mask in fields]
+    return [(asked, int(is_the_platform(asked))) for asked in [PLATFORM, (0, 0, 0), (WORD,) * 3, *changed, *any_field]]
+
+
+def versions_compared(left, right):
+    at, numbers = [0, 0], [0, 0]
+    texts = (left, right)
+    rest = lambda side: texts[side][at[side]:]
+    while True:
+        ours, theirs = rest(0)[:1], rest(1)[:1]
+        if not ours or not theirs:
+            return bool(ours) - bool(theirs)
+        if ours.isdigit() and theirs.isdigit():
+            for side in (0, 1):
+                digits = rest(side)[:len(rest(side)) - len(rest(side).lstrip(b"0123456789"))]
+                numbers[side] = (numbers[side] * 10 ** len(digits) + int(digits)) % 2**64
+                at[side] += len(digits)
+            if numbers[0] != numbers[1]:
+                return -1 if numbers[0] < numbers[1] else 1
+        elif ours != theirs:
+            return -1 if ours < theirs else 1
+        else:
+            at = [at[0] + 1, at[1] + 1]
+
+
+def versions():
+    pick = random.Random("versions")
+    pairs = [(b"", b""), (b"", b"1"), (b"1.5.4", b"1.10"), (b"1.05", b"1.5"), (b"01", b"1"), (b"1.0", b"1"), (b"a", b"B"), (b"\xff", b"\x7f"),
+             (b"18446744073709551616", b"0"), (b"9" * 27, b"9" * 28)]
+    for alphabet in (b"012.", b"0123456789.-", b"ab1.", bytes(range(256))):
+        for _ in range(300):
+            left = bytes(pick.choice(alphabet) for _ in range(pick.randrange(VERSION_BYTES)))
+            right = bytearray(left)
+            if right and pick.random() < 0.8:
+                right[pick.randrange(len(right))] = pick.choice(alphabet)
+            pairs.append((left, bytes(right[:pick.randrange(len(right), len(right) + 3) - pick.randrange(3)])))
+    records = [struct.pack("<IIi", len(left), len(right), versions_compared(left, right))
+               + left.ljust(VERSION_BYTES, b"7") + right.ljust(VERSION_BYTES, b"8") for left, right in pairs]
+    return ("version_compare", Text(12), Word(0), Text(12 + VERSION_BYTES), Word(4)), 12 + 2 * VERSION_BYTES, 8, records
+
+
+def texts_without_a_number():
+    pick = random.Random("numbers")
+    texts = [b"", b" ", b"+", b"-", b"-5", b" + 5", b"++5", b"\t\n\v\f\r", b"\x1c5", b"\xa05", b"five"]
+    texts += [bytes(pick.choice(b" \t\n\v\f\r+-x\0/:") for _ in range(pick.randrange(20))) for _ in range(400)]
+    return ("atoi", Text(8), Word(0)), 8 + NUMBER_TEXT_BYTES, 4, [
+        struct.pack("<Ii", len(text), -1) + (text + b"7").ljust(NUMBER_TEXT_BYTES, b"3") for text in texts]
+
+
+def entropy(held):
+    total = 0.0
+    for _, times in sorted(collections.Counter(held).items()):
+        share = times / len(held)
+        total += -share * logarithm(share) / math.log(2)
+    return int(total * 2**26)
+
+
+def parts_that_are_powers_of_two(pick, length):
+    held, left = b"", length
+    for symbol in pick.sample(range(256), 256):
+        if left:
+            part = 1 << pick.randrange(left.bit_length())
+            held, left = held + bytes([symbol]) * part, left - part
+    return held
+
+
+def entropies(block):
+    pick = random.Random(block)
+    texts = []
+    for turn in range(200):
+        length = pick.choice((block, pick.randrange(1, block + 1), 1 << pick.randrange(block.bit_length())))
+        texts.append((pick.randbytes(length), bytes([turn]) * length, parts_that_are_powers_of_two(pick, length),
+                      bytes(pick.randrange(turn + 1) for _ in range(length)))[turn % 4])
+    texts += [bytes(symbol for symbol, times in enumerate(order) for _ in range(times)) for order in itertools.permutations((9, 8, 1, 6))]
+    records = [struct.pack("<II", len(text), entropy(text)) + text.ljust(block, b"\0") for text in texts]
+    return ("entropy_buffer", Text(8), Word(0)), 8 + block, 4, records
+
+
+RECORDED = {
+    **{answered.__name__: numbered(answered.__name__, numbers_asked(answered.__name__, answered)) for answered in (ilog2, ipow, iexp, isin, icos)},
+    "hex2ui": numbered("hex2ui", digits_asked()), "check_platform": numbered("check_platform", platforms_asked()),
+    "version_compare": versions(), "atoi": texts_without_a_number(), "entropy_buffer": entropies(256), "entropy_buffer-of-a-page": entropies(4096),
+}
+CALLS = {**COMPUTATIONS, "seek": (4, "iii"), "read": (2, "ipi")}
+REFILLS = {
+    "a-fresh-buffer": (16, 0, 0), "what-is-left": (16, 10, 3), "nothing-left": (16, 10, 10), "used-past-its-end": (16, 3, 4), "no-room": (16, 16, 0),
+    "room-for-one": (16, 16, 1), "filled-past-its-end": (16, 17, 1), "no-buffer": (0, 0, 0), "a-count-that-wraps": (16, 0, WORD), "more-than-is-read": (32, 8, 1),
+}
+OUTSIDE = {
+    "a-refill-past-its-end": ("fill_buffer", InABlock(), 33, 0, 0, 0), "a-refill-of-null": ("fill_buffer", NULL, 4, 0, 0, 0),
+    "a-refill-of-the-frame": ("fill_buffer", OF_THE_FRAME, 4, 0, 0, 0), "the-entropy-past-its-end": ("entropy_buffer", InABlock(), 33),
+    "the-entropy-of-nothing-behind-it": ("entropy_buffer", InABlock(32), 0), "the-entropy-of-less-than-nothing": ("entropy_buffer", InABlock(), -1),
+    "a-number-past-its-end": ("atoi", InABlock(), 33), "a-version-past-its-end": ("version_compare", InABlock(), 1, InABlock(1), 32),
+    "a-version-in-the-frame": ("version_compare", OF_THE_FRAME, 1, InABlock(), 1),
+}
+
+
+def refilled(at, length, filled, used):
+    if length == 0 or filled > length or (at < len(READ_ON) and (used > filled or filled - used == length)):
+        return HELD, -1
+    if at >= len(READ_ON):
+        return HELD, 0
+    kept = HELD[used:filled]
+    held = kept + READ_ON[at:at + length - len(kept)]
+    return held + HELD[len(held):], len(held)
+
+
+def programs():
+    for name, (question, size, answer_at, records) in RECORDED.items():
+        yield f"Answer.{name}", answering_records((f"Answer.{name}", f"Differs.{name}"), question, size, answer_at, len(records),
+                                                  len(mark(name)), trigger(name, mark(name)), COMPUTATIONS)
+    for case, given in REFILLS.items():
+        for place, at in {"": len(READS_ON), ".near-the-end": len(READ_ON) - 5, ".at-the-end": len(READ_ON)}.items():
+            name, block = f"Answer.fill_buffer.{case}{place}", InABlock(0, HELD)
+            held, answer = refilled(at, *given)
+            yield name, asking(name, ("seek", at, 0), None, trigger(name, READS_ON), CALLS, (("fill_buffer", block, *given, 0), answer),
+                               (("memstr", block, 32, InABlock(0, held), 32), 0))
+    for case, question in OUTSIDE.items():
+        yield f"RanPast.{case}", asking(f"RanPast.{case}", question, None, trigger(case, READS_ON), CALLS)
+    for case, words, called, length, answer in (
+            ("a-number-told-longer", b" x7", "atoi", LARGEST, -1), ("a-number-told-shorter-than-nothing", b"+7", "atoi", -1, 0),
+            ("only-spaces", b"    7", "atoi", 4, -1), ("the-entropy", b"abcdefgh", "entropy_buffer", 8, 3 << 26)):
+        name, held = f"Answer.of-the-frame.{case}", Variable()
+        yield name, asking(name, ("seek", READ_ON.index(words), 0), None, trigger(name, READS_ON), CALLS, (("read", held, len(words)), len(words)),
+                           ((called, held, length), answer))
+
+
+if what == "databases":
+    for name, written in programs():
+        (destination / f"{name}.cbc").write_text(written)
+else:
+    for name, (_, size, _, records) in RECORDED.items():
+        assert all(len(record) == size for record in records)
+        (destination / f"program-computations-{name}.bin").write_bytes(mark(name) + b"".join(records))
+    (destination / "program-computations-reads-on.txt").write_bytes(READ_ON)
+PYTHON
