@@ -22,21 +22,22 @@ CIPHER_ROUNDS = 10
 
 
 class Stream:
-    def __init__(self, name, contents, last_sector_first=False):
+    def __init__(self, name, contents, last_sector_first=False, exchanged_with_the_next=None):
         self.name, self.contents, self.kind, self.children = name, contents, STREAM, ()
-        self.last_sector_first = last_sector_first
+        self.last_sector_first, self.exchanged_with_the_next = last_sector_first, exchanged_with_the_next
 
 
 class Storage:
     def __init__(self, name, *children, kind=STORAGE):
         self.name, self.contents, self.kind, self.children = name, b"", kind, children
+        self.last_sector_first, self.exchanged_with_the_next = False, None
 
 
 class Sectors:
     def __init__(self, bytes_each):
         self.bytes_each, self.next, self.content = bytes_each, [], b""
 
-    def chained(self, content, last_sector_first=False):
+    def chained(self, content, last_sector_first=False, exchanged_with_the_next=None):
         if not content:
             return END_OF_CHAIN
         first = len(self.next)
@@ -47,9 +48,23 @@ class Sectors:
             starts = reversed(range(0, len(content), self.bytes_each))
             self.content += b"".join(content[at : at + self.bytes_each] for at in starts)
             return first + count - 1
+        if exchanged_with_the_next is not None:
+            return self.chained_with_two_exchanged(content, exchanged_with_the_next)
         self.next += [*range(first + 1, first + count), END_OF_CHAIN]
         self.content += content
         return first
+
+    def chained_with_two_exchanged(self, content, at):
+        first = len(self.next)
+        places = list(range(len(content) // self.bytes_each))
+        places[at], places[at + 1] = places[at + 1], places[at]
+        sectors = [content[place * self.bytes_each : (place + 1) * self.bytes_each] for place in places]
+        links = [END_OF_CHAIN] * len(places)
+        for here, after in zip(places, places[1:]):
+            links[here] = first + after
+        self.next += links
+        self.content += b"".join(sectors)
+        return first + places[0]
 
     def table(self, sector_bytes):
         entries = struct.pack(f"<{len(self.next)}I", *self.next)
@@ -87,13 +102,17 @@ def ole2_document(*children, sector_bytes=512, linked_to_nothing=(), short_strea
     streams = [index for index, node in enumerate(nodes) if node.kind == STREAM]
     for index in streams:
         if sizes[index] < MINI_STREAM_CUTOFF:
-            starts[index] = mini_sectors.chained(nodes[index].contents, nodes[index].last_sector_first)
+            starts[index] = mini_sectors.chained(
+                nodes[index].contents, nodes[index].last_sector_first, nodes[index].exchanged_with_the_next
+            )
     if short_streams_at_sector is not None:
         sectors.chained(bytes(sector_bytes * short_streams_at_sector))
         starts[0] = sectors.chained(mini_sectors.content)
     for index in streams:
         if sizes[index] >= MINI_STREAM_CUTOFF:
-            starts[index] = sectors.chained(nodes[index].contents, nodes[index].last_sector_first)
+            starts[index] = sectors.chained(
+                nodes[index].contents, nodes[index].last_sector_first, nodes[index].exchanged_with_the_next
+            )
     if short_streams_at_sector is None:
         starts[0] = sectors.chained(mini_sectors.content)
     sizes[0] = len(mini_sectors.content)
