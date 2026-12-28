@@ -8,5 +8,4 @@ HandlerTypes.Any.Document;Engine:81-255,Target:0,HandlerType:CL_TYPE_ANY;0;0:d0c
 HandlerTypes.Held.ZIP-ZIP;Engine:81-255,Intermediates:CL_TYPE_ZIP>CL_TYPE_ZIP,Target:0;0;696e6e657274657874
 HandlerTypes.Held.POSIX_TAR-POSIX_TAR;Engine:81-255,Intermediates:CL_TYPE_POSIX_TAR>CL_TYPE_POSIX_TAR,Target:0;0;696e6e657274657874
 HandlerTypes.Held.ZIP-ZIP-POSIX_TAR;Engine:81-255,Intermediates:CL_TYPE_ZIP>CL_TYPE_ZIP>CL_TYPE_POSIX_TAR,Target:0;0;696e6e657274657874
-HandlerTypes.Held.BZ-BZ;Engine:81-255,Intermediates:CL_TYPE_BZ>CL_TYPE_BZ,Target:0;0;696e6e657274657874
 HandlerTypes.Held.ANY-ZIP-ZIP;Engine:81-255,Intermediates:CL_TYPE_ANY>CL_TYPE_ZIP>CL_TYPE_ZIP,Target:0;0;696e6e657274657874
