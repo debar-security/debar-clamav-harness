@@ -39,6 +39,7 @@
 {"name": "programs attached to ELF and Mach-O files, and what they hand back and read again, raw-only", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "programs-in-elf-and-macho", "databases": "fixtures/programs-in-elf-and-macho-databases", "scan-options": "--unsigned-programs --raw-only"}
 {"name": "the links in mail", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "mail-links", "databases": "fixtures/mail-links-databases"}
 {"name": "signatures naming the kinds that hold what they match", "known-differences": "debar-known-differences-nested-kinds.jsonl", "fixture-sets": "nested-kinds", "databases": "fixtures/nested-kinds-databases"}
+{"name": "signatures that have a file scanned again as whatever kind it is", "known-differences": "debar-known-differences-nested-kinds.jsonl", "fixture-sets": "nested-kinds", "databases": "fixtures/handler-types-databases"}
 {"name": "web pages in unusual spellings", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "odd-pages", "databases": "fixtures/odd-pages-databases"}
 {"name": "web pages in unusual spellings, without every match", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "odd-pages", "databases": "fixtures/odd-pages-databases", "matching": "first"}
 {"name": "web pages in UTF-16 and UTF-32", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "wide-pages", "databases": "fixtures/wide-pages-databases"}
