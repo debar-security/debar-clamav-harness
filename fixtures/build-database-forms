@@ -36,6 +36,7 @@ COMMON_NAME = "2.5.4.3"
 BASIC_CONSTRAINTS = "2.5.29.19"
 EXTENDED_KEY_USAGE = "2.5.29.37"
 SIGNS_CODE = "1.3.6.1.5.5.7.3.3"
+STAMPS_TIME = "1.3.6.1.5.5.7.3.8"
 MARKER = b"A PROGRAM ITS SIGNATURE DOES NOT TRUST"
 MARKER_AT = 0x300
 CHECKSUM_AT = 0x58 + 64
@@ -87,17 +88,20 @@ def signature(key, message):
 
 
 class Certificate:
-    def __init__(self, subject, serial, key, issuer=None, signed_with=None, authority=False):
+    def __init__(self, subject, serial, key, issuer=None, signed_with=None, authority=False, purposes=None, from_the_year=2020):
         self.subject, self.serial, self.key, self.issuer = subject, serial, key, issuer or subject
+        extensions = []
         if authority:
-            extension = sequence(identifier(BASIC_CONSTRAINTS), element(0x04, sequence(element(0x01, b"\xff"))))
+            extensions.append(sequence(identifier(BASIC_CONSTRAINTS), element(0x04, sequence(element(0x01, b"\xff")))))
         else:
-            extension = sequence(identifier(EXTENDED_KEY_USAGE), element(0x04, sequence(identifier(SIGNS_CODE))))
+            purposes = purposes or [SIGNS_CODE]
+        if purposes:
+            extensions.append(sequence(identifier(EXTENDED_KEY_USAGE), element(0x04, sequence(*map(identifier, purposes)))))
         contents = sequence(
             element(0xA0, number(2)), number(serial), algorithm(SHA256_WITH_RSA), named(self.issuer),
-            sequence(element(0x17, b"200101000000Z"), element(0x17, b"491231000000Z")), named(subject),
+            sequence(element(0x17, f"{from_the_year % 100:02}0101000000Z".encode()), element(0x17, b"491231000000Z")), named(subject),
             sequence(algorithm(RSA), element(0x03, b"\0", sequence(number(KEYS[key][0]), number(EXPONENT)))),
-            element(0xA3, sequence(extension)))
+            element(0xA3, sequence(*extensions)))
         self.encoded = sequence(contents, algorithm(SHA256_WITH_RSA), element(0x03, b"\0", signature(signed_with or key, contents)))
 
     def rule(self, name, uses, serial=None):
@@ -121,8 +125,8 @@ def program(marker=MARKER):
     return bytes(file)
 
 
-def signed(*certificates, changed_after=False):
-    signer = certificates[0]
+def signed(*certificates, changed_after=False, signer=None):
+    signer = signer or certificates[0]
     file = bytearray(program())
     digested = file[:CHECKSUM_AT] + file[CHECKSUM_AT + 4:TABLE_ENTRY_AT] + file[TABLE_ENTRY_AT + 8:]
     indirect = (sequence(identifier(IMAGE_DATA), sequence(element(0x03, b"\0"), element(0xA0, element(0xA2, element(0x80))))),
@@ -142,8 +146,8 @@ def signed(*certificates, changed_after=False):
     return bytes(file) + struct.pack("<IHH", len(table) + 8, 0x200, 2) + table
 
 
-def signer_under(authority, serial, signed_with="root"):
-    return Certificate("A signer under " + authority.subject, serial, "signer", authority.subject, signed_with)
+def signer_under(authority, serial, signed_with="root", purposes=None):
+    return Certificate("A signer under " + authority.subject, serial, "signer", authority.subject, signed_with, purposes=purposes)
 
 
 stated = Certificate("An authority", 0x101, "root", authority=True)
@@ -153,8 +157,16 @@ for_time = Certificate("An authority for time stamps", 0x301, "root", authority=
 middle = Certificate("An authority under another", 0x102, "other", stated.subject, "root", authority=True)
 low = signer_under(middle, 0x103, "other")
 forged = signer_under(stated, 0x105, "other")
+EITHER_USE = [SIGNS_CODE, STAMPS_TIME]
+of_two_rules = Certificate("An authority with a rule for each use", 0x401, "root", authority=True)
+begun_later = Certificate(of_two_rules.subject, 0x402, "root", authority=True, purposes=[STAMPS_TIME], from_the_year=2025)
+wide = Certificate("An authority for every use", 0x501, "root", authority=True)
+narrowed = Certificate("An authority for time stamps under one for every use", 0x502, "other", wide.subject, "root", authority=True)
+under_the_narrowed = signer_under(narrowed, 0x503, "other", EITHER_USE)
 RULES = (stated.rule("Own.Authority", "1;0;1") + renewed.rule("Own.Authority.Renewed", "1;1;1", serial=0x201)
-         + for_time.rule("Own.Authority.ForTime", "0;1;1"))
+         + for_time.rule("Own.Authority.ForTime", "0;1;1")
+         + of_two_rules.rule("Own.Authority.OfTwoRules.ForCode", "1;0;1") + of_two_rules.rule("Own.Authority.OfTwoRules.ForTime", "0;1;1")
+         + wide.rule("Own.Authority.Wide", "1;1;1") + narrowed.rule("Own.Authority.Narrowed", "0;1;1"))
 
 PAGE = b"<html><body><p>a page</p></body></html>\n"
 FILES = {
@@ -166,6 +178,9 @@ FILES = {
     "signed-under-an-authority-for-time.exe": signed(signer_under(for_time, 0x303), for_time),
     "signed-under-an-impostor.exe": signed(forged, impostor),
     "signed-under-an-impostor-beside-the-authority.exe": signed(forged, impostor, stated),
+    "signed-under-a-rule-for-each-use.exe": signed(signer_under(of_two_rules, 0x403, purposes=EITHER_USE), begun_later),
+    "signed-under-a-narrower-rule.exe": signed(narrowed, under_the_narrowed, signer=under_the_narrowed),
+    "signed-under-a-narrower-rule-beside-both-authorities.exe": signed(narrowed, wide, under_the_narrowed, signer=under_the_narrowed),
     "signed-and-changed.exe": signed(signer_under(stated, 0x104), stated, changed_after=True),
     "not-signed.exe": program(),
     "without-the-marker.exe": program(b""),
