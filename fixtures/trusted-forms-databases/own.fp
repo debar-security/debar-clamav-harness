@@ -1,0 +1,13 @@
+a2b9c152d994d73c65dd172dcd2c4565:56:Forms.Text.Normalised
+5b63cd4811bd14cc8936b10162451f17:44:Forms.Text.AsItIs
+41256109813fdbe6543ad0d69fa32333:184:Forms.Page.File
+088bd7e0c550556b7a67ce6ec66a1b91:178:Forms.Page.InMail
+57bc0c0594b8aa4aeabf802c8d695443:212:Forms.Page.BehindAText
+5607a0a715d7edfae3015dcadd76678e:199:Forms.Page.Attached
+bf6bcd2678f6fb4d11643d08c4b856b3:102400:Forms.Page.Largest
+4552561d5363c02ae1582170c6dc1b33:102401:Forms.Page.TooLarge
+bf40196b8600aed83a033add4bf1ccdb:379:Forms.Mail.Whole
+d12bca3bbb7b4afbbfe6973a2b917a81:132:Forms.Text.InMail
+817f82cdc9a49970b19abea8847c6010:46:Forms.Image.InMail
+d90776e9c951240d92da9488d8d90735:52:Forms.Macro.Source
+a9bfbfc12c42a5e1aa641e899fbeceeb:3584:Forms.Macro.Document

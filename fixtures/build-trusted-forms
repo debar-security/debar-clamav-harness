@@ -1,0 +1,94 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import base64
+import struct
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from ole2_documents import Stream, ole2_document
+
+HEADER = b"From: a@sender.test\nSubject: news\nMIME-Version: 1.0\n"
+LARGEST_TEXT_CHECKED = 100 * 1024
+COMMANDS_PLACE_AT, COMMANDS_AT = 0x118, 0x400
+MACRO_KEY = 0x5A
+
+
+def write(name, content):
+    with open(f"{destination}/form-{name}", "wb") as file:
+        file.write(content)
+
+
+def image(name):
+    return b"GIF89a\x01\x00\x01\x00MARKED-IMAGE of " + name + b"\x00\x00;"
+
+
+def style(name):
+    return b"<style>a{background:url(data:image/gif;base64," + base64.b64encode(image(name)) + b")}</style>"
+
+
+def page(name, padding=b""):
+    return b"<html><head>" + style(name) + b"</head><body>MARKED-WORDS " + name + padding + b"</body></html>\n"
+
+
+def part(kind, content, more=b""):
+    return (b"Content-Type: " + kind + b"\n" + more + b"Content-Transfer-Encoding: base64\n\n"
+            + base64.encodebytes(content))
+
+
+def message(kind, content):
+    return HEADER + part(kind, content)
+
+
+def message_of_parts(*parts):
+    return (HEADER + b'Content-Type: multipart/mixed; boundary="edge"\n\n'
+            + b"".join(b"--edge\n" + part + b"\n" for part in parts) + b"--edge--\n")
+
+
+def word_6_document_with_a_macro(source):
+    source_at = COMMANDS_AT + 4 + 24 + 1
+    entry = struct.pack("<BB10xI4xI", 1, MACRO_KEY, len(source), source_at)
+    commands = b"\xff\x01" + struct.pack("<H", 1) + entry + b"\x40"
+    stream = struct.pack("<HH", 0xA5DC, 0x65).ljust(COMMANDS_PLACE_AT, b"\x00")
+    stream += struct.pack("<II", COMMANDS_AT, len(commands))
+    stream = stream.ljust(COMMANDS_AT, b"\x00") + commands + bytes(byte ^ MACRO_KEY for byte in source)
+    return ole2_document(Stream("WordDocument", stream))
+
+
+def as_a_page_of_its_largest_size(name):
+    return page(name, b" " * (LARGEST_TEXT_CHECKED - len(page(name))))
+
+
+write("text-normalised-trusted.txt", b"MARKED-WORDS   of a text   whose Normalised form is trusted\n")
+write("text-trusted.txt", b"MARKED-WORDS   of a text   trusted As it is\n")
+write("text-untrusted.txt", b"MARKED-WORDS   of a text   Nothing trusts\n")
+
+write("page-trusted.html", page(b"a file, trusted"))
+write("page-in-mail-trusted.eml", message(b"text/html", page(b"mail, trusted")))
+write("page-in-mail-untrusted.eml", message(b"text/html", page(b"mail")))
+write("page-in-mail-behind-a-text-trusted.eml", message_of_parts(
+    part(b"text/plain", b"words\n"), part(b"text/html", page(b"mail behind a text, trusted"))))
+write("page-in-utf-16-in-mail.eml", message(b"text/html", page(b"UTF-16").decode().encode("utf-16-be")))
+write("page-attached-trusted.eml", message_of_parts(
+    part(b"text/html", page(b"an attachment, trusted"), b"Content-Disposition: attachment\n")))
+write("page-in-mail-largest-trusted.eml",
+      message(b"text/html", as_a_page_of_its_largest_size(b"the largest, trusted")))
+write("page-in-mail-too-large-trusted.eml",
+      message(b"text/html", as_a_page_of_its_largest_size(b"one too large, trusted") + b" "))
+write("page-in-a-mail-trusted-whole.eml", message(b"text/html", page(b"a mail trusted whole")))
+write("style-in-a-text-in-mail.eml", message(b"text/plain", b"words " + style(b"a text") + b" and more\n"))
+write("style-in-a-text-in-mail-trusted.eml",
+      message(b"text/plain", b"words " + style(b"a text, trusted") + b" and more\n"))
+write("image-in-mail-trusted.eml", message(b"text/html", page(b"an image, trusted")))
+
+write("macro-trusted.doc", word_6_document_with_a_macro(b"Sub MAIN\r\nMARKED-WORDS of a trusted macro\r\nEnd Sub\r\n"))
+write("macro-untrusted.doc", word_6_document_with_a_macro(b"Sub MAIN\r\nMARKED-WORDS of a macro\r\nEnd Sub\r\n"))
+write("macro-in-a-document-trusted.doc",
+      word_6_document_with_a_macro(b"Sub MAIN\r\nMARKED-WORDS of a macro in a trusted document\r\nEnd Sub\r\n"))
+PYTHON
