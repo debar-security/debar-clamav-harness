@@ -224,6 +224,19 @@ fn the_debar_command_is_told_the_scan_options_both_scanners_run_with() {
 }
 
 #[test]
+fn a_proof_scan_runs_the_unsigned_programs_the_run_ran() {
+    let runs_them = |options: &str| {
+        ScanOptions::parse(options)
+            .unwrap()
+            .raised_for_proof()
+            .unwrap()
+            .contains(&"--unsigned-programs".to_owned())
+    };
+    assert!(runs_them("--unsigned-programs --max-files 3"));
+    assert!(!runs_them("--max-files 3"));
+}
+
+#[test]
 fn a_scan_option_the_observer_does_not_take_is_refused() {
     assert_eq!(
         ScanOptions::parse("--max-files 3 --max-scantime 10"),
