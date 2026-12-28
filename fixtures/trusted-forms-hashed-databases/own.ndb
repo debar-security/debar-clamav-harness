@@ -1,0 +1,8 @@
+Forms.Any.Lowercased:0:*:6d61726b65642d776f726473
+Forms.Any.AsWritten:0:*:4d41524b45442d574f524453
+Forms.Any.Image:0:*:4d41524b45442d494d414745
+Forms.Text.Lowercased:7:*:6d61726b65642d776f726473
+Forms.Page.Lowercased:3:*:6d61726b65642d776f726473
+Forms.Document.AsWritten:2:*:4d41524b45442d574f524453
+Forms.Picture.Image:5:*:4d41524b45442d494d414745
+Forms.Text.AtItsEnd:7:EOF-9:6e6f74696e7468657265

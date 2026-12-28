@@ -1,0 +1,16 @@
+Own.Empty.Last:0:*:414243(6162|)44454647
+Own.Empty.First:0:*:484950(|6162|63)51525354
+Own.Empty.Middle:0:*:555657(6162||63)58595a5b
+Own.Empty.Nested:0:*:303132(61(62|)63|)33343536
+Own.Empty.InARow:0:*:373839(61|)(62|)(63|)3a3b3c3d
+Own.Empty.AtTheEnd:0:*:3e3f4041(6162|)
+Own.Empty.AtAPlace:0:3:212223(6162|)24252627
+Own.Empty.FromTheEnd:0:EOF-16:28292a(6162|)2b2c2d2e
+Own.Empty.BeforeAGap:0:*:5c5d5e(6162|){1-2}5f606162
+Own.Empty.BehindAGap:0:*:7b7c7d*3a3a3a(6162|)3b3b3b
+Own.Empty.BesideABoundary:0:*:3c3c3c(6162|)(B)
+Own.Empty.BesideALoneByte:0:*:3d3d3d(6162|)[1-2]7e
+Own.Empty.HalfBytes:0:*:3e3e3e(6?|)3f3f3f
+Own.Empty.BeforeTheRun:0:*:4a4a(6162|)4b4c4d4e
+Own.Empty.BehindALastPair:0:*:4f4f(61|)5050??(62|)3f
+Own.Empty.BehindZeros:0:*:6a6b(61|)00006c(62|)6d
