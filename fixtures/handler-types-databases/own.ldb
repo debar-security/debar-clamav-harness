@@ -1,0 +1,11 @@
+HandlerTypes.Any.Zip;Engine:81-255,Target:0,HandlerType:CL_TYPE_ANY;0;0:504b0304
+HandlerTypes.Any.Bzip2;Engine:81-255,Target:0,HandlerType:CL_TYPE_ANY;0;0:425a68
+HandlerTypes.Any.Tar;Engine:81-255,Target:0,HandlerType:CL_TYPE_ANY;0;257:7573746172
+HandlerTypes.Any.Text;Engine:81-255,Target:0,HandlerType:CL_TYPE_ANY;0;0:736f6d6520776f726473
+HandlerTypes.Any.Page;Engine:81-255,Target:0,HandlerType:CL_TYPE_ANY;0;0:3c68746d6c3e
+HandlerTypes.Any.Message;Engine:81-255,Target:0,HandlerType:CL_TYPE_ANY;0;0:46726f6d3a20
+HandlerTypes.Any.Document;Engine:81-255,Target:0,HandlerType:CL_TYPE_ANY;0;0:d0cf11e0
+HandlerTypes.Held.ZIP-ZIP;Engine:81-255,Intermediates:CL_TYPE_ZIP>CL_TYPE_ZIP,Target:0;0;696e6e657274657874
+HandlerTypes.Held.POSIX_TAR-POSIX_TAR;Engine:81-255,Intermediates:CL_TYPE_POSIX_TAR>CL_TYPE_POSIX_TAR,Target:0;0;696e6e657274657874
+HandlerTypes.Held.ZIP-ZIP-POSIX_TAR;Engine:81-255,Intermediates:CL_TYPE_ZIP>CL_TYPE_ZIP>CL_TYPE_POSIX_TAR,Target:0;0;696e6e657274657874
+HandlerTypes.Held.ANY-ZIP-ZIP;Engine:81-255,Intermediates:CL_TYPE_ANY>CL_TYPE_ZIP>CL_TYPE_ZIP,Target:0;0;696e6e657274657874

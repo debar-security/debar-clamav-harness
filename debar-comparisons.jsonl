@@ -42,6 +42,7 @@
 {"name": "what is found in forms of a file a database trusts", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "trusted-forms", "databases": "fixtures/trusted-forms-databases"}
 {"name": "the same, where the lowercased form of a text has a hash of its own", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "trusted-forms", "databases": "fixtures/trusted-forms-hashed-databases"}
 {"name": "signatures naming the kinds that hold what they match", "known-differences": "debar-known-differences-nested-kinds.jsonl", "fixture-sets": "nested-kinds", "databases": "fixtures/nested-kinds-databases"}
+{"name": "signatures that have a file scanned again as whatever kind it is", "known-differences": "debar-known-differences-nested-kinds.jsonl", "fixture-sets": "nested-kinds", "databases": "fixtures/handler-types-databases"}
 {"name": "web pages in unusual spellings", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "odd-pages", "databases": "fixtures/odd-pages-databases"}
 {"name": "web pages in unusual spellings, without every match", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "odd-pages", "databases": "fixtures/odd-pages-databases", "matching": "first"}
 {"name": "web pages in UTF-16 and UTF-32", "known-differences": "debar-known-differences.jsonl", "fixture-sets": "wide-pages", "databases": "fixtures/wide-pages-databases"}
