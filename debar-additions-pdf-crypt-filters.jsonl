@@ -1,0 +1,1 @@
+{"kind":"object_only_in_debar","container_type":"CL_TYPE_PDF","cause":"The reference deciphers a PDF stream that names a crypt filter and does not decode it by the filters behind that one, and no option of it does; Debar decodes it as the format defines it, by the work recorded in debar-security/debar#756","verified_cause":"pdf-stream"}

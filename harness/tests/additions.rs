@@ -2873,9 +2873,10 @@ fn an_object_only_debar_reached_in_a_compressed_file_fails_every_job_but_the_one
 }
 
 const PDF_TYPE: &str = "CL_TYPE_PDF";
-const PDF_STREAM_ADDITIONS: [&str; 2] = [
+const PDF_STREAM_ADDITIONS: [&str; 3] = [
     include_str!("../../debar-additions-pdf-streams.jsonl"),
     include_str!("../../debar-additions-pdf-objects-past-the-count.jsonl"),
+    include_str!("../../debar-additions-pdf-crypt-filters.jsonl"),
 ];
 
 fn a_pdf_stream_holding_an_archive_and_its_member() -> Vec<Difference> {

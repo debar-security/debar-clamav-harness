@@ -1,0 +1,42 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import functools
+import sys
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from deflate_blocks import detected, fixed_block, zlib_stream
+from encrypted_pdfs import enciphered, enciphered_by_rc4, pdf_with_a_stream_that_names_its_crypt_filter
+
+NAMED = "/Filter [/Crypt /FlateDecode] /DecodeParms [<< /Type /CryptFilterDecodeParms /Name /%s >> null]"
+ALONE = "/Filter /Crypt /DecodeParms << /Type /CryptFilterDecodeParms /Name /%s >>"
+
+
+def flated(text):
+    return zlib_stream(text, fixed_block(text, 1))
+
+
+def write(name, revision, filters, written_by, content):
+    with open(f"{destination}/pdf-crypt-filters-{name}.pdf", "wb") as file:
+        file.write(pdf_with_a_stream_that_names_its_crypt_filter(revision, filters, written_by, content))
+
+
+def as_it_is(_key, _number, content):
+    return content
+
+
+by_aes_of_128_bits = functools.partial(enciphered, 4)
+by_aes_of_256_bits = functools.partial(enciphered, 6)
+write("aes-128", 4, NAMED % "StdCF", by_aes_of_128_bits, flated(detected("a stream of AES of 128 bits")))
+write("aes-256", 6, NAMED % "StdCF", by_aes_of_256_bits, flated(detected("a stream of AES of 256 bits")))
+write("rc4", 4, NAMED % "Fast", enciphered_by_rc4, flated(detected("a stream of RC4 beside AES")))
+write("aes-128-alone", 4, ALONE % "StdCF", by_aes_of_128_bits, detected("a stream only enciphered by AES"))
+write("rc4-alone", 4, ALONE % "Fast", enciphered_by_rc4, detected("a stream only enciphered by RC4"))
+write("not-enciphered", 4, NAMED % "Identity", as_it_is, flated(detected("a stream that is not enciphered")))
+PYTHON

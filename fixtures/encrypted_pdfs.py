@@ -186,10 +186,26 @@ def numbered(number, body):
     return f"{number} 0 obj\n".encode() + body + b"\nendobj\n"
 
 
+def pdf_with_a_stream_that_names_its_crypt_filter(revision, filters, written_by, content):
+    file_key, encryption = security_handler(revision, b"")
+    encryption = encryption.replace("/CF << ", "/CF << /Fast << /AuthEvent /DocOpen /CFM /V2 /Length 16 >> ")
+    data = written_by(file_key, 4, content)
+    stream = f"<< {filters} /Length {len(data)} >>\nstream\n".encode() + data + b"\nendstream"
+    return document_of(numbered_objects(stream, encryption))
+
+
+def enciphered_by_rc4(file_key, number, plain):
+    return rc4(md5(file_key + number.to_bytes(3, "little") + bytes(2))[:16], plain)
+
+
 def objects_of_a_document(revision, user_password, content):
     file_key, encryption = security_handler(revision, user_password)
     data = enciphered(revision, file_key, 4, zlib.compress(content, 9))
     stream = f"<< /Filter /FlateDecode /Length {len(data)} >>\nstream\n".encode() + data + b"\nendstream"
+    return numbered_objects(stream, encryption)
+
+
+def numbered_objects(stream, encryption):
     bodies = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -219,7 +235,10 @@ def named_by_a_trailer():
 
 
 def encrypted_pdf(revision, content, user_password=b""):
-    objects = objects_of_a_document(revision, user_password, content)
+    return document_of(objects_of_a_document(revision, user_password, content))
+
+
+def document_of(objects):
     offsets = positions(len(HEADER), objects)
     body = HEADER + b"".join(objects)
     trailer = f"trailer\n<< /Size 6 {named_by_a_trailer()} >>\nstartxref\n{len(body)}\n%%EOF\n".encode()
