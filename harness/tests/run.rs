@@ -20,7 +20,7 @@ use harness::observer::{
 use harness::question::{ContainerRun, Databases};
 use harness::run::{RunError, compare_reports, copy_database_files};
 use harness::scan_options::{ScanOptions, ScanOptionsError, SizeLimitsInForce};
-use harness_report::{Limit, Sha256};
+use harness_report::{DatabaseVersion, Limit, Sha256};
 
 struct Scratch(PathBuf);
 
@@ -674,6 +674,7 @@ fn a_report_reached_through_a_symbolic_link_is_refused() {
         None,
         &real,
         &ScanOptions::default(),
+        &[],
     );
 
     assert!(
@@ -1238,6 +1239,7 @@ fn a_run_compares_each_input_against_the_limits_its_own_scan_options_set() {
         None,
         &debar,
         &ScanOptions::parse("--max-files 3 --alert-exceeds-max").unwrap(),
+        &[],
     )
     .unwrap();
 
@@ -1270,11 +1272,83 @@ fn a_debar_report_without_limits_is_counted_as_not_saying() {
         None,
         &debar,
         &ScanOptions::default(),
+        &[],
     )
     .unwrap();
 
     assert!(!compared.debar_said_which_limits_it_reached);
     assert_eq!(compared.differences, []);
+}
+
+fn stating_databases(databases: &str) -> String {
+    top_level_line(None).replace(r#""databases":[]"#, &format!(r#""databases":{databases}"#))
+}
+
+#[test]
+fn debar_must_state_the_version_of_each_unsigned_container_the_observer_leaves_out() {
+    let scratch = Scratch::new("compare-unsigned-containers");
+    let signed = r#"{"name":"main","version":63}"#;
+    let own = |version: u32| format!(r#"{{"name":"local","version":{version}}}"#);
+    let reference = scratch.file(
+        "reference.jsonl",
+        stating_databases(&format!("[{signed}]")).as_bytes(),
+    );
+    let handed = [DatabaseVersion {
+        name: "local".to_owned(),
+        version: 7,
+    }];
+    let differs = |stated: String, every_match: Option<&Path>| {
+        let debar = scratch.file("debar.jsonl", stating_databases(&stated).as_bytes());
+        !compare_reports(
+            "input".to_owned(),
+            &reference,
+            every_match,
+            &debar,
+            &ScanOptions::default(),
+            &handed,
+        )
+        .unwrap()
+        .differences
+        .is_empty()
+    };
+
+    for every_match in [None, Some(reference.as_path())] {
+        assert!(!differs(format!("[{},{signed}]", own(7)), every_match));
+        assert!(differs(format!("[{},{signed}]", own(8)), every_match));
+        assert!(differs(format!("[{signed}]"), every_match));
+        assert!(differs(format!("[{}]", own(7)), every_match));
+    }
+}
+
+#[test]
+fn the_unsigned_containers_among_the_databases_state_their_version_in_their_header() {
+    let scratch = Scratch::new("unsigned-containers");
+    let header = |version: &str| {
+        format!(
+            "{:512}",
+            format!("ClamAV-VDB:01 Jan 2026 00-00 +0000:{version}:1:90:X:X:own:1")
+        )
+    };
+    scratch.file("databases/own.cud", header("7").as_bytes());
+    scratch.file("databases/daily.cvd", header("8").as_bytes());
+    scratch.file("databases/own.ndb", b"One:0:*:4142\n");
+    let read = || {
+        Databases::read(&scratch.0.join("databases"))
+            .unwrap()
+            .unsigned_containers()
+    };
+
+    assert_eq!(
+        read().unwrap(),
+        [DatabaseVersion {
+            name: "own".to_owned(),
+            version: 7,
+        }]
+    );
+    for damaged in [&b""[..], header("X").as_bytes(), b"no container:0:7:"] {
+        scratch.file("databases/own.cud", damaged);
+        assert!(matches!(read(), Err(InputsError::Unreadable { .. })));
+    }
 }
 
 fn top_level_line(limits: Option<&str>) -> String {
@@ -1387,6 +1461,7 @@ fn a_run_without_limit_alerts_leaves_debars_shared_limits_to_the_run_and_judges_
         None,
         &debar,
         &ScanOptions::default(),
+        &[],
     )
     .unwrap();
 
