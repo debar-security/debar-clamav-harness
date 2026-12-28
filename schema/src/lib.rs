@@ -228,6 +228,15 @@ impl Report {
     }
 
     #[must_use]
+    pub fn with_databases_loaded_as_well(mut self, databases: &[DatabaseVersion]) -> Self {
+        self.scanner.databases.extend_from_slice(databases);
+        self.scanner
+            .databases
+            .sort_by(|left, right| left.name.cmp(&right.name));
+        self
+    }
+
+    #[must_use]
     pub fn verdict(&self) -> Verdict {
         self.verdict
     }

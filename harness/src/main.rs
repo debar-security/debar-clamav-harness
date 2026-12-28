@@ -220,6 +220,7 @@ fn perform(task: Task) -> Result<bool, String> {
                 reference_every_match.as_deref(),
                 &debar,
                 &ScanOptions::default(),
+                &[],
             )
             .map_err(|error| error.to_string())?;
             (

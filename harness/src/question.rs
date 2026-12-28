@@ -1,9 +1,9 @@
 use std::env::consts::ARCH;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
-use harness_report::{SCHEMA_VERSION, Sha256};
+use harness_report::{DatabaseVersion, SCHEMA_VERSION, Sha256};
 use serde::Serialize;
 use sha2::{Digest, Sha256 as Sha256Hasher};
 
@@ -11,6 +11,10 @@ use crate::inputs::{Inputs, InputsError};
 
 const NAMED_BY_DIGEST: &str = "@sha256:";
 const EXTENDED_SIGNATURES_EXTENSION: &str = "ndb";
+const UNSIGNED_CONTAINER_EXTENSION: &str = "cud";
+const CONTAINER_HEADER_LENGTH: u64 = 512;
+const CONTAINER_HEADER_START: &str = "ClamAV-VDB";
+const VERSION_FIELD: usize = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
@@ -172,6 +176,24 @@ impl Databases {
         Ok(Some(lines))
     }
 
+    pub fn unsigned_containers(&self) -> Result<Vec<DatabaseVersion>, InputsError> {
+        let files = Inputs::find(&self.directory)?;
+        files
+            .relative_paths()
+            .iter()
+            .filter(|name| name.extension() == Some(UNSIGNED_CONTAINER_EXTENSION.as_ref()))
+            .map(|name| {
+                let path = files.root().join(name);
+                version_in_its_header(&path)
+                    .map(|version| DatabaseVersion {
+                        name: name.with_extension("").display().to_string(),
+                        version,
+                    })
+                    .map_err(|error| InputsError::Unreadable { path, error })
+            })
+            .collect()
+    }
+
     #[must_use]
     pub fn handed_at(&self, mounted_at: &'static str) -> Handed {
         Handed::Content {
@@ -180,6 +202,22 @@ impl Databases {
             content: self.content,
         }
     }
+}
+
+fn version_in_its_header(container: &Path) -> io::Result<u32> {
+    let mut header = Vec::new();
+    File::open(container)?
+        .take(CONTAINER_HEADER_LENGTH)
+        .read_to_end(&mut header)?;
+    String::from_utf8_lossy(&header)
+        .strip_prefix(CONTAINER_HEADER_START)
+        .and_then(|fields| fields.split(':').nth(VERSION_FIELD)?.parse().ok())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the container's header states no version",
+            )
+        })
 }
 
 pub fn content_of_file(path: &Path) -> io::Result<Sha256> {

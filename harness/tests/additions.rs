@@ -1191,6 +1191,49 @@ fn upx_lzma_image(input: u8, image: u8) -> Difference {
 
 const UPX_LZMA_ADMISSION: &str = r#"{"kind":"object_only_in_debar","path":["0707070707070707070707070707070707070707070707070707070707070707"],"type":"CL_TYPE_MSEXE","container_type":"CL_TYPE_MSEXE","cause":"The reference does not unpack a Windows executable packed by UPX 3.94 or later with its LZMA method","verified_cause":"upx-lzma-image"}"#;
 
+fn a_trusted_programs_certificates_admission() -> String {
+    UPX_LZMA_ADMISSION
+        .replace("upx-lzma-image", "trusted-programs-certificates")
+        .replace(
+            r#""type":"CL_TYPE_MSEXE""#,
+            r#""type":"CL_TYPE_BINARY_DATA""#,
+        )
+}
+
+#[test]
+fn the_certificates_of_a_trusted_program_are_admitted_by_their_content_and_nothing_found_in_them_is()
+ {
+    let certificates = |content: u8, detections: Vec<String>| Difference {
+        input: sha(1),
+        kind: DifferenceKind::ObjectOnlyInDebar {
+            path: ObjectPath(vec![sha(content)]),
+            debar_path: ObjectPath(vec![sha(content)]),
+            file_type: Some("CL_TYPE_BINARY_DATA".to_owned()),
+            container_type: Some("CL_TYPE_MSEXE".to_owned()),
+            detections,
+        },
+    };
+    let judged = |differences: Vec<Difference>| {
+        judge(
+            &KnownDifferences::default(),
+            &additions(&a_trusted_programs_certificates_admission()),
+            &Proofs::default(),
+            &inputs(&[1]),
+            differences,
+        )
+    };
+
+    assert!(!judged(vec![certificates(7, vec![])]).fails());
+    assert!(judged(vec![certificates(8, vec![])]).fails());
+    let found = added_below(1, 7, "Win.Test");
+    assert!(judged(vec![certificates(7, vec!["Win.Test".to_owned()]), found]).fails());
+    let any_content = a_trusted_programs_certificates_admission().replace(
+        r#""path":["0707070707070707070707070707070707070707070707070707070707070707"],"#,
+        "",
+    );
+    assert!(Additions::read(any_content.as_bytes()).is_err());
+}
+
 #[test]
 fn a_cause_no_extractor_verifies_admits_its_objects_and_never_a_detection_under_them() {
     let admitted = judge(
@@ -2456,6 +2499,7 @@ fn only_a_mail_part_is_admitted_without_naming_the_type_of_its_container_and_it_
         "rar-extra-content",
         "rar-ending-an-unsearched-object",
         "upx-lzma-image",
+        "trusted-programs-certificates",
     ] {
         let line = format!(
             r#"{{"kind":"object_only_in_debar","cause":"A cause","verified_cause":"{cause}"}}"#
