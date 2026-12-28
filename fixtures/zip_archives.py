@@ -27,9 +27,11 @@ def filler(length, seed):
 
 
 class Member:
-    def __init__(self, name, contents, method=DEFLATED, flags=SIZES_FOLLOW_THE_DATA):
+    def __init__(self, name, contents, method=DEFLATED, flags=SIZES_FOLLOW_THE_DATA, data=None):
         self.name, self.contents, self.method, self.flags = name.encode(), contents, method, flags
-        self.data = deflated(contents) if method == DEFLATED else contents
+        if data is None:
+            data = deflated(contents) if method == DEFLATED else contents
+        self.data = data
         self.told = (zlib.crc32(contents), len(self.data), len(contents))
 
     def record(self):
