@@ -1,0 +1,265 @@
+#!/bin/sh
+set -eu
+
+usage="usage: build-programs-in-elf-and-macho DESTINATION | build-programs-in-elf-and-macho --databases DIRECTORY"
+what=inputs
+if [ "${1:?$usage}" = --databases ]; then
+    what=databases
+    shift
+fi
+destination="${1:?$usage}"
+mkdir -p "$destination"
+
+python3 -I - "$what" "$destination" <<'PYTHON'
+import io
+import pathlib
+import struct
+import sys
+import zipfile
+
+what, destination = sys.argv[1], pathlib.Path(sys.argv[2])
+
+WORD, BIT, POINTER = 32, 1, 65
+FIRST_TYPE_OF_ITS_OWN = 69
+KIND_STARTED_BY_A_TRIGGER, KIND_OF_AN_ELF_FILE, KIND_OF_A_MACH_O_FILE = 256, 261, 262
+AND, BRANCH, RETURN, EQUAL, CALL_THE_SCANNER, LOAD = 11, 17, 19, 21, 33, 39
+CALLS = {
+    "read": (2, "ipi"), "write": (3, "ipi"), "seek": (4, "iii"), "setvirusname": (5, "ipi"),
+    "file_find": (16, "ipi"), "file_byteat": (17, "ii"), "extract_new": (22, "ii"),
+    "extract_set_container": (70, "ii"), "input_switch": (71, "ii"),
+}
+SHAPES = ["ipi", "iii", "ii"]
+FAILED = 0xFFFFFFFF
+SIZE_OF_THE_OBJECT = ("size of the object",)
+SIZE_IS_AT = 0x8004
+
+RECOGNISED, TEXT, UNREADABLE, ELF, ZIP, PAGE, PAST_THE_LAST = 0, 500, 505, 507, 517, 561, 588
+
+MARK_OF_A_HOOK = b"STARTS-THE-PROGRAM-OF-A-HOOK"
+NOT_IN_ANY_FILE = b"NO-FILE-OF-THESE-HOLDS-THIS"
+FOUND_IN_CONTENT = b"FoundInContent"
+
+
+def number(value):
+    digits = []
+    while value:
+        digits.append(chr(0x60 + (value & 15)))
+        value >>= 4
+    return chr(0x60 + len(digits)) + "".join(digits)
+
+
+def fixed(value, digits):
+    return "".join(chr(0x60 + (value >> 4 * place & 15)) for place in range(digits))
+
+
+def constant_number(value):
+    digits = number(value)
+    return chr(ord(digits[0]) - 0x20) + digits[1:]
+
+
+def constant(value):
+    return constant_number(value) + fixed(WORD // 8, 1)
+
+
+def of_a_global(index):
+    return constant_number(index) + fixed(0, 1)
+
+
+def text(value):
+    held = value.encode() + b"\0"
+    return "|" + number(len(held)) + "".join(fixed(byte, 2) for byte in held)
+
+
+def function_type(shape):
+    kinds = {"i": WORD, "p": POINTER}
+    return fixed(1, 1) + number(len(shape)) + "".join(number(kinds[letter]) for letter in shape)
+
+
+def array_type(length):
+    return fixed(4, 1) + number(length) + number(8)
+
+
+def program(name, steps, trigger, kind=KIND_STARTED_BY_A_TRIGGER):
+    """A program that takes `steps`, each a call and the answer it must give, or None for any, and reports
+    `name` when every answer is the one given. A text given to a call is a global of its own."""
+    longest = max(len(given) for call, _ in [*steps, ((name.encode(),), 0)] for given in call if isinstance(given, bytes)) + 1
+    array = FIRST_TYPE_OF_ITS_OWN + len(SHAPES)
+    values, instructions, held = [], [], [(0, None), (array, [0] * longest)]
+
+    def value(kind):
+        values.append(kind)
+        return len(values) - 1
+
+    def pointer_to(content):
+        held.append((array, list(content.ljust(longest, b"\0"))))
+        held.append((POINTER, [0, len(held) - 1]))
+        return of_a_global(len(held) - 1)
+
+    def asked(call, *given):
+        arguments = [pointer_to(one) if isinstance(one, bytes) else constant(one & FAILED) for one in given]
+        result = value(WORD)
+        return result, (number(WORD) + number(result) + fixed(CALL_THE_SCANNER, 2) + fixed(len(arguments), 1)
+                        + number(CALLS[call][0]) + "".join(arguments))
+
+    def size():
+        held.append((POINTER, [0, SIZE_IS_AT]))
+        result = value(WORD)
+        return result, number(WORD) + number(result) + fixed(LOAD, 2) + of_a_global(len(held) - 1)
+
+    right = None
+    for call, answer in steps:
+        result, instruction = size() if call == SIZE_OF_THE_OBJECT else asked(*call)
+        instructions.append(instruction)
+        if answer is None:
+            continue
+        agrees = value(BIT)
+        instructions.append(number(BIT) + number(agrees) + fixed(EQUAL, 2) + number(WORD) + number(result)
+                            + constant(answer & FAILED))
+        if right is None:
+            right = agrees
+        else:
+            both = value(BIT)
+            instructions.append(number(BIT) + number(both) + fixed(AND, 2) + number(right) + number(agrees))
+            right = both
+    _, reported = asked("setvirusname", name.encode(), len(name))
+    returned = "T" + fixed(RETURN, 2) + number(WORD) + constant(0)
+    blocks = [[*instructions, reported, returned]]
+    if right is not None:
+        branch = "T" + fixed(BRANCH, 2) + number(right) + number(1) + number(2)
+        blocks = [[*instructions, branch], [reported, returned], [returned]]
+
+    types = [*map(function_type, SHAPES), array_type(longest)]
+    header = ("ClamBC" + number(7) + number(0) + text("debar") + number(0) + number(kind) + number(0) * 3
+              + text("by hand") + number(5 + len(types)) + number(1) + number(0x53E5493E9F3D1C30) + fixed(42, 2) + ":65536")
+    used = sorted((place, FIRST_TYPE_OF_ITS_OWN + SHAPES.index(shape), called) for called, (place, shape) in CALLS.items())
+    lines = [
+        header, trigger, "T" + fixed(FIRST_TYPE_OF_ITS_OWN, 2) + "".join(types),
+        "E" + number(used[-1][0]) + number(len(used)) + "".join(
+            number(place) + number(shape) + text(called) for place, shape, called in used),
+        "G" + number(0) + number(len(held)) + "".join(
+            number(of) + ("@`" if content is None else "".join(map(constant_number, content)) + "`") for of, content in held),
+        "A" + fixed(0, 1) + number(WORD) + "L" + number(len(values)) + "".join(
+            number(of) + fixed(0, 1) for of in values) + "F" + number(sum(map(len, blocks))) + number(len(blocks)),
+        *("B" + "".join(block) + ("E" if block is blocks[-1] else "") for block in blocks), "S",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def archive(name, content):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as held:
+        held.writestr(zipfile.ZipInfo(name), content)
+    return out.getvalue()
+
+
+def elf():
+    file = bytearray(0x400)
+    file[:7] = b"\x7fELF\1\1\1"
+    struct.pack_into("<HHIIIIIHHHHHH", file, 16, 2, 3, 1, 0x8048080, 52, 0, 0, 52, 32, 1, 40, 0, 0)
+    struct.pack_into("<IIIIIIII", file, 52, 1, 0, 0x8048000, 0x8048000, 0x400, 0x400, 5, 0x1000)
+    return bytes(file)
+
+
+def mach_o():
+    return struct.pack("<IIIIIII", 0xFEEDFACE, 7, 3, 2, 0, 0, 0) + bytes(0x200)
+
+
+def universal(content):
+    return struct.pack(">IIIIIII", 0xCAFEBABE, 1, 7, 3, 0x100, len(content), 0).ljust(0x100, b"\0") + content
+
+
+def content_of(content, case):
+    """`content` with the case's name in it: content the reference has once found clean it passes over
+    when it meets it again, as another kind too."""
+    words = f" and the plain words of {case}\n".encode()
+    return {
+        "a-page": b"<html><body>some <b>" + FOUND_IN_CONTENT + b"</b>" + words + b"</body></html>\n",
+        "a-text": b"plain words " + FOUND_IN_CONTENT + words,
+        "an-archive": archive("a.txt", b"inside it " + FOUND_IN_CONTENT + words),
+        "an-elf-file": elf() + MARK_OF_A_HOOK + b" in " + FOUND_IN_CONTENT + words,
+        "words-of-a-hook": MARK_OF_A_HOOK + b" " + FOUND_IN_CONTENT + words,
+    }[content]
+
+
+KINDS_CHOSEN = {
+    "a-page": (RECOGNISED, TEXT, PAGE, ZIP), "a-text": (RECOGNISED, PAGE, UNREADABLE, 250),
+    "an-archive": (RECOGNISED, TEXT, ZIP), "an-elf-file": (RECOGNISED, TEXT), "words-of-a-hook": (RECOGNISED, ELF),
+}
+ANSWER_OF_A_KIND_NOT_READ = {UNREADABLE: 12}
+HELD = b"Held by the object: words of a program that reads what it wrote"
+WRITTEN = b"hello world"
+SIZE = len(HELD)
+
+
+def reading():
+    write = (("write", WRITTEN, len(WRITTEN)), len(WRITTEN))
+    turn, turn_back = ("input_switch", 1), ("input_switch", 0)
+    where, end, first = ("seek", 0, 1), ("seek", 0, 2), ("file_byteat", 0)
+    h, o = ord("H"), ord("h")
+    return {
+        "its-size": [write, (SIZE_OF_THE_OBJECT, SIZE), (turn, 0), (SIZE_OF_THE_OBJECT, 11), (turn_back, 0), (SIZE_OF_THE_OBJECT, SIZE)],
+        "nothing-written": [(turn, FAILED), (SIZE_OF_THE_OBJECT, SIZE), (first, h)],
+        "all-handed-back": [write, (("extract_new", 1), 0), (turn, FAILED), (end, SIZE), (first, h)],
+        "its-bytes": [write, (turn, 0), (first, o), (("file_find", b"world", 5), 6), (("file_find", b"Held", 4), FAILED),
+                      (("read", b"     ", 5), 5), (where, 5), (turn_back, 0), (("file_find", b"object", 6), 12)],
+        "past-its-end": [(("seek", 40, 0), 40), write, (turn, 0), (where, FAILED), (("read", b"     ", 5), FAILED),
+                         (("file_find", b"hello", 5), FAILED), (("seek", -30, 1), 10), (("read", b"     ", 5), 1)],
+        "at-its-end": [(("seek", 11, 0), 11), write, (turn, 0), (where, 11), (("read", b"     ", 5), 0)],
+        "written-while-turned": [write, (turn, 0), (("write", b"more", 4), 4), (SIZE_OF_THE_OBJECT, 11), (("file_byteat", 12), FAILED),
+                                 (turn, 0), (end, 11), (turn_back, 0), (turn, 0), (SIZE_OF_THE_OBJECT, 15), (("file_byteat", 12), ord("o"))],
+        "handed-back-while-turned": [write, (turn, 0), (first, o), (("extract_new", 1), 0), (end, 11), (first, o), (turn_back, 0),
+                                     (end, SIZE), (first, h), (turn, FAILED)],
+    }
+
+
+def triggered_by(name, mark):
+    return f"Trigger.{name};Engine:56-255,Target:0;0;{mark.hex()}"
+
+
+def mark_of(case):
+    return b"STARTS:" + case.encode() + b":"
+
+
+def databases():
+    hooks = {"elf": KIND_OF_AN_ELF_FILE, "mach-o": KIND_OF_A_MACH_O_FILE}
+    for where, kind in hooks.items():
+        for case, name, mark in (("triggered", "Hook", MARK_OF_A_HOOK), ("not-triggered", "NotTriggered", NOT_IN_ANY_FILE)):
+            yield f"{where}-{case}.cbc", program(f"{name}.{where}", [], triggered_by(where + case, mark), kind)
+        yield f"{where}-without-a-trigger.cbc", program(f"Always.{where}", [], "BC.Always", kind)
+    for content, kinds in KINDS_CHOSEN.items():
+        for chosen in kinds:
+            for how, name in (("handed-back", "HandedBack"), ("left", "Left")):
+                case = f"{content}-as-{chosen}-{how}"
+                held = content_of(content, case)
+                steps = [(("extract_set_container", chosen), 0), (("extract_set_container", PAST_THE_LAST), FAILED),
+                         (("write", held, len(held)), len(held))]
+                if how == "handed-back":
+                    steps.append((("extract_new", 1), ANSWER_OF_A_KIND_NOT_READ.get(chosen)))
+                yield f"{case}.cbc", program(f"{name}.{content}-as-{chosen}", steps, triggered_by(case, mark_of(case)))
+    for case, steps in reading().items():
+        yield f"reads-{case}.cbc", program(f"Reads.{case}", steps, triggered_by(case, HELD))
+    yield "content.ndb", "".join(f"Content.T{target}:{target}:*:{FOUND_IN_CONTENT.hex()}\n" for target in (0, 2, 3, 6, 7, 9))
+    yield "content.ldb", "".join(
+        f"Content.InLowerCase.T{target};Engine:56-255,Target:{target};0;{FOUND_IN_CONTENT.lower().hex()}\n" for target in (0, 3, 7))
+
+
+def inputs():
+    for name, file in {
+        "elf": elf(), "elf-cut-in-its-header": b"\x7fELF\1\1\1" + bytes(300), "mach-o": mach_o(),
+        "universal": universal(mach_o()), "universal-with-nothing-in-it": universal(b"")[:0x100] + bytes(300),
+        "text": b"plain words around the mark\n",
+    }.items():
+        yield f"hook-{name}", file + MARK_OF_A_HOOK
+        yield f"hook-{name}-without-the-mark", file
+        yield f"hook-{name}-in-an-archive.zip", archive("a", file + MARK_OF_A_HOOK)
+    for content, kinds in KINDS_CHOSEN.items():
+        for chosen in kinds:
+            for how in ("handed-back", "left"):
+                yield f"{content}-as-{chosen}-{how}.txt", mark_of(f"{content}-as-{chosen}-{how}") + b"\n"
+    yield "reads-what-it-wrote.txt", HELD
+
+
+for name, content in (databases() if what == "databases" else inputs()):
+    place = destination / (name if what == "databases" else f"programs-in-elf-and-macho-{name}")
+    place.write_bytes(content if isinstance(content, bytes) else content.encode())
+PYTHON
