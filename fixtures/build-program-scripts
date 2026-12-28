@@ -1,0 +1,155 @@
+#!/bin/sh
+set -eu
+
+usage="usage: build-program-scripts DESTINATION | build-program-scripts --databases DIRECTORY"
+what=inputs
+if [ "${1:?$usage}" = --databases ]; then
+    what=databases
+    shift
+fi
+destination="${1:?$usage}"
+mkdir -p "$destination"
+
+python3 -I - "$what" "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import pathlib
+import random
+import sys
+
+what, destination, fixtures = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(fixtures))
+from signature_programs import Earlier, asking_in_turn
+
+FAILED = -1
+FROM_THE_START = 0
+MARK_BYTES = 24
+SCRIPTS_UNDER_A_SEED = 48
+SEED = "scripts that programs pass on"
+CALLS = {
+    "read": (2, "ipi"), "seek": (4, "iii"),
+    "buffer_pipe_new": (30, "ii"), "buffer_pipe_new_fromfile": (31, "ii"), "buffer_pipe_read_avail": (32, "ii"),
+    "buffer_pipe_read_stopped": (34, "iii"), "buffer_pipe_write_get": (36, "pii"),
+    "buffer_pipe_write_stopped": (37, "iii"), "buffer_pipe_done": (38, "ii"),
+    "jsnorm_init": (43, "ii"), "jsnorm_process": (44, "ii"), "jsnorm_done": (45, "ii"),
+}
+
+
+def passed_on(start, script):
+    return [("buffer_pipe_new_fromfile", [start], script), ("jsnorm_init", [script], script),
+            ("jsnorm_process", [script], 0)]
+
+
+def finished(script):
+    return ("jsnorm_done", [script], 0)
+
+
+def filled(pipe, at, length, step):
+    return [("seek", [at, FROM_THE_START], at), ("buffer_pipe_write_get", [pipe, length], None),
+            ("read", [Earlier(step + 1), length], length), ("buffer_pipe_write_stopped", [pipe, length], 0)]
+
+
+def in_pieces(*lengths):
+    steps = [("buffer_pipe_new", [64], 0), ("jsnorm_init", [0], 0)]
+    at = MARK_BYTES
+    for length in lengths:
+        steps += filled(0, at, length, len(steps)) + [("jsnorm_process", [0], 0)]
+        at += length
+    return [*steps, finished(0)]
+
+
+WAYS = {
+    "whole": [*passed_on(MARK_BYTES, 0), finished(0)],
+    "in-order": [*passed_on(MARK_BYTES, 0), *passed_on(MARK_BYTES + 9, 1), finished(0), finished(1)],
+    "in-the-other-order": [*passed_on(MARK_BYTES, 0), *passed_on(MARK_BYTES + 9, 1), finished(1), finished(0)],
+    "one-never-finished": [*passed_on(MARK_BYTES, 0), *passed_on(MARK_BYTES + 9, 1), finished(1)],
+    "in-pieces": in_pieces(5, 6, 3, 11, 2, 9),
+    "after-seven-bytes": [
+        ("buffer_pipe_new_fromfile", [MARK_BYTES], 0), ("jsnorm_init", [0], 0),
+        ("buffer_pipe_read_stopped", [0, 7], 0), ("jsnorm_process", [0], 0), finished(0)],
+}
+REFUSED = [
+    ("jsnorm_init", [0], FAILED), ("jsnorm_process", [0], FAILED), ("jsnorm_done", [0], FAILED),
+    ("buffer_pipe_new", [16], 0), ("jsnorm_init", [1], FAILED), ("jsnorm_init", [-1], FAILED),
+    ("jsnorm_init", [0], 0), ("jsnorm_process", [0], FAILED), ("jsnorm_process", [1], FAILED),
+    ("jsnorm_done", [-1], FAILED), ("jsnorm_done", [0], 0), ("jsnorm_done", [0], FAILED),
+    ("jsnorm_init", [0], 1), ("buffer_pipe_done", [0], 0), ("jsnorm_process", [1], 0),
+    ("buffer_pipe_read_avail", [0], 0), ("jsnorm_process", [1], FAILED), ("jsnorm_done", [1], 0),
+]
+STARTS_ITSELF = b"startsitselfagain"
+
+SCRIPTS = {
+    "joined": b'var a = "jsn" + "ormmark"; b(a);c;d;e;f;',
+    "nothing": b"          " * 5,
+    "closing": b'a="x";b=1;c=2;d=3;e=4;f=5;g=6;</script>',
+    "zero-bytes": b'a="x\0y"+"z\0";b\0c;/*x\0y*/d;//e\0f g;h;ijk;',
+    "open-string": b"a=b;c=d;e=f;g=h;i=j;k=l;m='an open string",
+    "open-calls": b"f(g(h(i,j(k,l(m,n(o,p(q,r(s,t(u,v(w,x;",
+    "line-comments": b"a;//one\ntwo;//three\rfour five;six;seven;",
+    "escapes": b"a='\\x41\\u0042\\0\\n';b=\"\\x4\";c='\\u12';d=e;f",
+    "unescaped": b'a=unescape("%6asn%6frm%u006dark");b=unescape(c);',
+    "evaluated": b"eval('var q=\"jsnormmark\";r(q)');z;y;x;w;v;",
+    "shifted": b"x;dF('b1');3.75;y;dF('%61%620');z=1.5;w=12;v",
+    "numbers": b"a=1.5;b=2.25e+3;c=0x1F;d=1.5e;e=.5;f=12.75;g=1.",
+    "long": b"".join(b"v%d=%d;" % (each, each) for each in range(2000)),
+    "operators": b"a>>>=b;c===d;e!==f;g++;h--;i<<=j;k&&l||m;n?o:p",
+}
+PARTS = [
+    b"var ", b"a", b"b1", b"function ", b"f(", b")", b"{", b"}", b"[", b"]", b"(", b";", b",", b".", b"=", b"+", b"===",
+    b">>>=", b"-", b"/", b"//", b"/*", b"*/", b"\n", b" ", b"\t", b"\r", b'"', b"'", b'"x"', b"'y z'", b'"a"+"b"', b"\\",
+    b"\\x41", b"\\u0062", b"\\u", b"12", b"3.5", b"1.5e+3", b"e", b"0x1F", b"eval('", b'unescape("%41%u0042")',
+    b"dF('ab%01cd1');", b"\0", b"\xc3\xa9", b"\xff", b"return ", b"with ", b"this.", b"#",
+]
+
+
+def drawn(number):
+    drawing = random.Random(f"{SEED} {number}")
+    script = b""
+    while len(script) < (60, 300, 5000)[number % 3]:
+        script += drawing.choice(PARTS)
+    return script
+
+
+def mark(way):
+    marked = f"PASSES-ON-{way}".encode()
+    assert len(marked) <= 30
+    return marked
+
+
+def started_by(way):
+    return f"Trigger.{way};Engine:56-255,Target:0;0;{mark(way)[:MARK_BYTES].hex()}"
+
+
+def programs():
+    for way, steps in WAYS.items():
+        yield way, steps, started_by(way)
+    yield "refused", REFUSED, started_by("refused")
+    yield "itself", [*passed_on(FROM_THE_START, 0), finished(0)], f"Trigger.itself;Engine:56-255,Target:0;0;{STARTS_ITSELF.hex()}"
+
+
+def inputs():
+    scripts = {**SCRIPTS, **{f"drawn-{number}": drawn(number) for number in range(SCRIPTS_UNDER_A_SEED)}}
+    for way in WAYS:
+        for name, script in scripts.items():
+            yield f"{way}-{name}.txt", mark(way)[:MARK_BYTES].ljust(MARK_BYTES) + script
+    yield "refused.txt", mark("refused").ljust(MARK_BYTES) + SCRIPTS["joined"]
+    yield "itself.txt", b"x='" + STARTS_ITSELF + b"';" + b"y;" * 20
+
+
+def signatures():
+    page, end, own = (part.hex() for part in (b"<script>", b"</script>", b'"jsnormmark"'))
+    yield "texts.ndb", [f"Seen.{name}:{target}:*:{own}" for name, target in (("any", 0), ("page", 3), ("mail", 4), ("text", 7))] + [
+        f"Starts.page:3:0:{page}", f"Starts.text:7:0:{page}", f"Ends.page:3:EOF-9:{end}", f"Follows.page:3:*:{end}0a{page}"]
+    yield "texts.ldb", [f"Sized.any;Engine:51-255,FileSize:1-300,Target:0;0;{own}",
+                        f"Inside.text;Engine:51-255,Container:CL_TYPE_TEXT_ASCII,Target:0;0;{own}",
+                        f"Again.itself;Engine:51-255,Target:3;0;{STARTS_ITSELF.hex()}"]
+
+
+if what == "databases":
+    for way, steps, trigger in programs():
+        (destination / f"Answered.{way}.cbc").write_text(asking_in_turn(f"Answered.{way}", steps, trigger, CALLS))
+    for name, lines in signatures():
+        (destination / name).write_text("\n".join(lines) + "\n")
+else:
+    for name, content in inputs():
+        (destination / f"program-scripts-{name}").write_bytes(content)
+PYTHON

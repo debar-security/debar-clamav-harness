@@ -23,6 +23,13 @@ CALLS = {
 }
 
 
+class Earlier:
+    """What the step before that stands at `step`, counted from 0, was answered."""
+
+    def __init__(self, step):
+        self.step = step
+
+
 class InABlock:
     """A pointer `at` bytes into a block of 32 bytes that ends the program's globals."""
 
@@ -131,6 +138,31 @@ def asking(name, question, answer, trigger, calls):
     _, reported = program.call(REPORT[0], [named, constant(len(name))])
     returned = ends(RETURN, number(INTEGER), constant(0))
     return written(program, [program.instructions, [reported, returned], [returned]], trigger)
+
+
+def asking_in_turn(name, steps, trigger, calls):
+    """A program that takes `steps`, each a call's name, its arguments and the answer expected (None for
+    any), and reports `name` when every answer was the one expected; else its run ends there."""
+    assert len(name) < MOST_BYTES_OF_A_NAME
+    program = Program({**{called: calls[called] for called, *_ in steps}, REPORT[0]: (REPORT[1], "ipi")})
+    name_at = program.held(list(name.encode().ljust(MOST_BYTES_OF_A_NAME, b"\0")), FIRST_TYPE_OF_ITS_OWN + 1)
+    named = program.pointer_to(name_at)
+    checked = [step for step, (_, _, answer) in enumerate(steps) if answer is not None]
+    results, blocks, block = [], [], []
+    for step, (called, given, answer) in enumerate(steps):
+        arguments = [number(results[one.step]) if isinstance(one, Earlier) else program.argument(one) for one in given]
+        result, asked = program.call(called, arguments)
+        results.append(result)
+        block.append(asked)
+        if answer is not None:
+            right = program.value(1)
+            block += [number(1) + number(right) + fixed(EQUAL, 2) + number(INTEGER) + number(result) + constant(answer),
+                      ends(BRANCH, number(right), number(len(blocks) + 1), number(len(checked) + 1))]
+            blocks.append(block)
+            block = []
+    _, reported = program.call(REPORT[0], [named, constant(len(name))])
+    returned = ends(RETURN, number(INTEGER), constant(0))
+    return written(program, [*blocks, [*block, reported, returned], [returned]], trigger)
 
 
 def written(program, blocks, trigger):
