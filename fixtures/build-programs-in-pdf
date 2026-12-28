@@ -1,0 +1,291 @@
+#!/bin/sh
+set -eu
+
+usage="usage: build-programs-in-pdf DESTINATION | build-programs-in-pdf --databases DIRECTORY"
+what=inputs
+if [ "${1:?$usage}" = --databases ]; then
+    what=databases
+    shift
+fi
+destination="${1:?$usage}"
+mkdir -p "$destination"
+
+python3 -I - "$what" "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import io
+import pathlib
+import sys
+import zipfile
+import zlib
+
+what, destination, fixtures = sys.argv[1], pathlib.Path(sys.argv[2]), sys.argv[3]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+import encrypted_pdfs
+from signature_programs import (AFTER_EACH_OBJECT, AT_THE_END, BEFORE_THE_OBJECTS, NO_BYTES, OBJECTS_FOUND, STOP,
+                                at_a_point)
+
+POINTS = {"before": BEFORE_THE_OBJECTS, "found": OBJECTS_FOUND, "each": AFTER_EACH_OBJECT, "end": AT_THE_END}
+NOT_FOUND = -1
+NOT_HERE = -1
+
+LINEARIZED, OPEN_ACTION, LAUNCH_ACTION = 1 << 18, 1 << 15, 1 << 20
+BAD_VERSION, NOT_AT_THE_START, BAD_TRAILER, TOO_MANY_OBJECTS, FILTER_TWICE = 1 << 0, 1 << 1, 1 << 2, 1 << 3, 1 << 4
+BAD_STREAM_START, BAD_ASCII, NO_SUCH_OBJECT, ESCAPED_NAME = 1 << 6, 1 << 8, 1 << 9, 1 << 11
+UNKNOWN_FILTER, MANY_FILTERS, BAD_LENGTH, ENCRYPTED, DECRYPTABLE = 1 << 13, 1 << 14, 1 << 16, 1 << 17, 1 << 19
+FORCE_DUMP, AN_ADDRESS = 1 << 20, 1 << 25
+DICTIONARY, SCRIPT_OBJECT, OPENS_WITH = 1 << 1, 1 << 14, 1 << 15
+
+SCRIPT = b"(words of the script\\(1\\);)"
+PLAIN = b"words of the plain stream"
+HELD = b"words held in the flate stream"
+SECOND = b"words held in the second flate stream"
+NOTE = b"<< /Note (the eighth note) >>"
+ESCAPED_SCRIPT = b"<< /S /J#61vaScript /JS (escaped) >>"
+ENCIPHERED = b"words held enciphered in this stream"
+INSIDE_ONLY = b"STARTS:only-inside-an-object:"
+
+
+def stream(data, more=b"", length=None):
+    return b"<< %s/Length %d >>\nstream\n" % (more, len(data) if length is None else length) + data + b"\nendstream"
+
+
+def flate(data, more=b""):
+    return stream(zlib.compress(data, 9), b"/Filter /FlateDecode " + more)
+
+
+def mark(*cases):
+    return b"".join(b"%%STARTS:%s:\n" % case.encode() for case in cases)
+
+
+def pdf(objects, marks, version=b"1.4", before=b"", startxref=None):
+    body = b"%%PDF-%s\n" % version + marks
+    for number, content in enumerate(objects, 1):
+        body += b"%d 0 obj\n" % number + content + b"\nendobj\n"
+    table = len(body)
+    body += b"xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Root 1 0 R >>\n"
+    body += b"startxref\n%s\n%%%%EOF\n" % (b"%d" % table if startxref is None else startxref)
+    return before + body
+
+
+def document(*cases, further=(), **more):
+    return pdf([
+        b"<< /Type /Catalog /Pages 2 0 R /OpenAction 4 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Contents 5 0 R >>",
+        b"<< /S /JavaScript /JS " + SCRIPT + b" >>",
+        stream(b"BT\n[(page words)] TJ\nET"),
+        stream(PLAIN),
+        flate(HELD),
+        NOTE,
+        flate(SECOND),
+        *further,
+    ], mark(*cases), **more)
+
+
+def plain(*cases, objects=(), **more):
+    return pdf([b"<< /Type /Catalog >>", *objects], mark(*cases), **more)
+
+
+def encrypted(*cases):
+    header = encrypted_pdfs.HEADER + mark(*cases)
+    objects = encrypted_pdfs.objects_of_a_document(3, b"", ENCIPHERED)
+    body = header + b"".join(objects)
+    trailer = f"trailer\n<< /Size 6 {encrypted_pdfs.named_by_a_trailer()} >>\nstartxref\n{len(body)}\n%%EOF\n".encode()
+    offsets = encrypted_pdfs.positions(len(header), objects)
+    return body + encrypted_pdfs.cross_references(0, offsets) + trailer
+
+
+def object_stream(*cases):
+    bodies = b"<< /S /Launch /F (first inside) >> << /Note (second inside) >>"
+    places = b"20 0 21 %d " % bodies.index(b"<< /Note")
+    packed = zlib.compress(places + bodies, 9)
+    return plain(*cases, objects=[stream(packed, b"/Type/ObjStm /N 2 /First %d /Filter /FlateDecode " % len(places)), stream(PLAIN)])
+
+
+def archive(content):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as held:
+        held.writestr(zipfile.ZipInfo("in.pdf"), content, compress_type=zipfile.ZIP_DEFLATED)
+    return out.getvalue()
+
+
+def before_the_header(*cases):
+    return document(*cases, before=b"words before the header\n")
+
+
+def witness(point):
+    return f"witness-{point}"
+
+
+def inputs():
+    every = [witness(point) for point in POINTS]
+    return {
+        "points.pdf": document("points"),
+        "calls.pdf": document("calls"),
+        "without-a-mark.pdf": document(),
+        "version.pdf": plain("version", version=b"3.1"),
+        "header-not-at-the-start.pdf": before_the_header("moved"),
+        "trailer.pdf": plain("trailer", startxref=b"word"),
+        "damaged-streams.pdf": plain("damaged", objects=[stream(b"QQQQQQQQ", b"/Filter /ASCIIHexDecode "),
+                                                         stream(b"QQQQQQQQ", b"/Filter /FlateDecode ")]),
+        "filters.pdf": plain("filters", objects=[stream(PLAIN, b"/Filter /Mystery "),
+                                                 stream(b"00>", b"/Filter [/A85 /AHx /Fl] "),
+                                                 stream(b"00>", b"/Filter /AHx /Filter /AHx ")]),
+        "bad-length.pdf": plain("length", objects=[b"<< /Length 5>>\nstream\n" + PLAIN * 3 + b"\nendstream"]),
+        "names.pdf": plain("names", objects=[ESCAPED_SCRIPT, b"<< /JavaScript 9 0 R >>",
+                                             b"<< /Linearized 1 >>", b"<< /S /Launch /F (a command) >>"]),
+        "open-action.pdf": plain("action", objects=[b"<< /OpenAction << /S /GoTo >> >>"]),
+        "too-many-objects.pdf": b"%PDF-1.4\n" + mark("many")
+                                + b"".join(b"%d 0 obj<<>>endobj\n" % n for n in range(1, 65538)),
+        "encrypted.pdf": encrypted("encrypted"),
+        "nothing-extracted-from-one.pdf": document("less", *every),
+        "a-note-extracted.pdf": document("more", *every),
+        "extracted-less-after-the-first.pdf": document("later"),
+        "made-decryptable.pdf": document("decryptable"),
+        "made-undecryptable.pdf": encrypted("undecryptable"),
+        "escaped-name-cleared.pdf": plain("cleared", objects=[ESCAPED_SCRIPT]),
+        "escaped-name-set.pdf": plain("set", objects=[b"<< /S /JavaScript /JS (plain) >>"]),
+        **{f"stopped-{point}.pdf": document(f"stop-{point}", *(witness(other) for other in POINTS if other != point),
+                                         further=[ESCAPED_SCRIPT] if point == "end" else ())
+           for point in POINTS},
+        "strong-name.pdf": document("strong", *every),
+        "weak-name.pdf": document("weak", *every),
+        "content-written.pdf": document("written"),
+        "several-programs.pdf": document("several"),
+        "object-stream.pdf": object_stream("inside"),
+        "bytes-before-the-header.pdf": before_the_header("bytes"),
+        "in-an-archive.zip": archive(document("zipped", *every)),
+        "mark-only-inside-an-object.pdf": plain(*every, objects=[flate(INSIDE_ONLY)]),
+    }
+
+
+def triggered_by(name, pattern):
+    return f"Trigger.{name};Engine:56-255,Target:0;0;{pattern.hex()}"
+
+
+def place_of(content, number):
+    return content.index(b"%d 0 obj" % number) + len(b"%d 0 obj" % number)
+
+
+def size_of(content, number):
+    return place_of(content, number + 1) - place_of(content, number) - 4
+
+
+def cases():
+    """Each case's programs: the name each reports, the point, the steps, and what more it does."""
+    whole = document("points")
+    calls = document("calls")
+    moved = before_the_header("bytes")
+    obj_num, flags, phase, dumped = ("pdf_get_obj_num",), ("pdf_get_flags",), ("pdf_get_phase",), ("pdf_get_dumpedobjid",)
+
+    def size(index):
+        return ("pdf_getobjsize", index)
+
+    def identity(index):
+        return ("pdf_getobjid", index)
+
+    def marks_of(index):
+        return ("pdf_getobjflags", index)
+
+    def offset(index):
+        return ("pdf_get_offset", index)
+
+    def first_bytes(index, amount=4):
+        return ("pdf_getobj", index, amount)
+
+    def look_up(identity):
+        return ("pdf_lookupobj", identity)
+
+    def set_flags(bits):
+        return ("pdf_set_flags", bits)
+
+    def set_marks(index, bits):
+        return ("pdf_setobjflags", index, bits)
+
+    yield "points", [
+        ("Pdf.sees.before", BEFORE_THE_OBJECTS, [(obj_num, 0), (flags, 0), (dumped, NOT_HERE), (look_up(256), NOT_FOUND)]),
+        ("Pdf.sees.found", OBJECTS_FOUND,
+         [(obj_num, 9), (flags, OPEN_ACTION), (dumped, NOT_HERE), (size(0), size_of(whole, 1))]),
+        ("Pdf.sees.each", AFTER_EACH_OBJECT,
+         [(obj_num, 9), (flags, OPEN_ACTION), (dumped, 0), (size(0), 0),
+          (("file_find", HELD[:16], 16), 0)]),
+        ("Pdf.sees.end", AT_THE_END,
+         [(obj_num, 9), (flags, OPEN_ACTION), (dumped, NOT_HERE), (size(0), size_of(whole, 1))]),
+    ]
+    yield "calls", [(f"Pdf.answers.{step[0][0]}", OBJECTS_FOUND, [step]) for step in [
+        (obj_num, 9), (flags, OPEN_ACTION), (set_flags(OPEN_ACTION), 0), (look_up(8 * 256), 7),
+        (size(7), size_of(calls, 8)), (first_bytes(7), b"\n<< "), (identity(7), 8 * 256),
+        (marks_of(3), DICTIONARY | SCRIPT_OBJECT | OPENS_WITH), (set_marks(7, 0), 0), (offset(7), place_of(calls, 8)), (phase, OBJECTS_FOUND),
+        (dumped, NOT_HERE),
+    ]]
+    yield "calls", [("Pdf.past-the-objects", OBJECTS_FOUND, [
+        (size(9), 0), (identity(9), NOT_FOUND), (marks_of(9), NOT_FOUND), (offset(-1), NOT_FOUND),
+        (set_marks(9, 0), NOT_FOUND), (first_bytes(9, 1), NO_BYTES), (first_bytes(7, 1 << 20), NO_BYTES),
+        (look_up(10 * 256), NOT_FOUND),
+    ])]
+    for case, at, bits in (("version", AT_THE_END, BAD_VERSION), ("moved", AT_THE_END, NOT_AT_THE_START | OPEN_ACTION),
+                           ("trailer", AT_THE_END, BAD_TRAILER), ("damaged", AT_THE_END, BAD_STREAM_START | BAD_ASCII),
+                           ("filters", AT_THE_END, FILTER_TWICE | UNKNOWN_FILTER | MANY_FILTERS),
+                           ("length", AT_THE_END, BAD_LENGTH),
+                           ("names", AT_THE_END,
+                            NO_SUCH_OBJECT | ESCAPED_NAME | LINEARIZED | LAUNCH_ACTION),
+                           ("action", AT_THE_END, OPEN_ACTION), ("many", OBJECTS_FOUND, BAD_TRAILER | TOO_MANY_OBJECTS),
+                           ("encrypted", AT_THE_END, ENCRYPTED | DECRYPTABLE)):
+        yield case, [(f"Pdf.flags.{case}", at, [(flags, bits)])]
+    yield "less", [("Pdf.takes.an-address", OBJECTS_FOUND, [(set_marks(6, AN_ADDRESS), 0), (marks_of(6), AN_ADDRESS)])]
+    yield "more", [("Pdf.forces.a-note", OBJECTS_FOUND, [(set_marks(7, FORCE_DUMP), 0)])]
+    yield "later", [("Pdf.takes.a-later-object", AFTER_EACH_OBJECT, [(set_marks(8, AN_ADDRESS), 0)])]
+    yield "decryptable", [("Pdf.says.decryptable", OBJECTS_FOUND,
+                           [(set_flags(OPEN_ACTION | DECRYPTABLE), 0), (flags, OPEN_ACTION | DECRYPTABLE)])]
+    yield "undecryptable", [("Pdf.says.undecryptable", OBJECTS_FOUND,
+                             [(flags, ENCRYPTED | DECRYPTABLE), (set_flags(ENCRYPTED), 0)])]
+    yield "cleared", [("Pdf.clears.an-escaped-name", AT_THE_END, [(flags, ESCAPED_NAME), (set_flags(0), 0)])]
+    yield "set", [("Pdf.says.an-escaped-name", OBJECTS_FOUND, [(set_flags(ESCAPED_NAME), 0)])]
+    for point, at in POINTS.items():
+        yield f"stop-{point}", [(None, at, [], {"returns": STOP})]
+    yield "strong", [("Pdf.Strong", OBJECTS_FOUND, [])]
+    yield "weak", [("BC.Heuristics.Pdf.Weak", OBJECTS_FOUND, [])]
+    yield "written", [(None, at, [(("write", text, len(text)), len(text))])
+                      for point, at in POINTS.items() for text in [f"written at the point {point} by a program".encode()]]
+    yield "several", [
+        ("Pdf.several.changes", OBJECTS_FOUND, [(set_flags(OPEN_ACTION | LAUNCH_ACTION), 0)]),
+        ("Pdf.several.fails", OBJECTS_FOUND, [(flags, None)], {"fails": True}),
+        ("Pdf.several.names", OBJECTS_FOUND, [(obj_num, 9)]),
+        ("Pdf.several.sees-the-change", AT_THE_END, [(flags, OPEN_ACTION | LAUNCH_ACTION)]),
+    ]
+    yield "inside", [
+        ("Pdf.sees.an-object-stream", AT_THE_END,
+         [(obj_num, 5), (look_up(20 * 256), 3), (look_up(21 * 256), 4), (identity(4), 21 * 256)]),
+        ("Pdf.sees.an-object-stream-when-it-is-extracted", AFTER_EACH_OBJECT, [(obj_num, 5), (identity(3), 20 * 256)]),
+    ]
+    yield "bytes", [("Pdf.reads.before-the-header", OBJECTS_FOUND, [
+        (offset(7), place_of(moved, 8)),
+        (first_bytes(7), moved[place_of(moved, 8) - moved.index(b"%PDF"):][:4]),
+    ])]
+    yield "zipped", [("Pdf.in-an-archive", OBJECTS_FOUND, [(obj_num, 9), (offset(0), place_of(document("zipped", *map(witness, POINTS)), 1))])]
+    yield "only-inside-an-object", [("Pdf.triggered-by-an-object", OBJECTS_FOUND, [])]
+
+
+def databases():
+    programs = {}
+    for case, of_the_case in cases():
+        for name, at, steps, *more in of_the_case:
+            stem = name or f"{case}-at-{at}"
+            programs[f"{stem}.cbc"] = at_a_point(name, triggered_by(case, b"STARTS:%s:" % case.encode()), at, steps,
+                                                 **(more[0] if more else {}))
+    for point, at in POINTS.items():
+        programs[f"Pdf.ran.{point}.cbc"] = at_a_point(f"Pdf.ran.{point}", triggered_by(witness(point), b"STARTS:%s:" % witness(point).encode()), at)
+    yield from programs.items()
+    signatures = {
+        "Held.Flate": ("*", b"held in the flate stream"), "Held.Second": ("*", b"held in the second flate"),
+        "Held.Plain": ("*", PLAIN), "Held.Enciphered": ("*", ENCIPHERED),
+        "Dumped.Note": ("0", b"\n" + NOTE[:20]), "Dumped.Raw": ("0", zlib.compress(HELD, 9)),
+        **{f"Written.{point}": ("*", b"written at the point %s by" % point.encode()) for point in POINTS},
+    }
+    yield "content.ndb", "".join(f"{name}:0:{at}:{body.hex()}\n" for name, (at, body) in signatures.items())
+
+
+for name, content in (databases() if what == "databases" else inputs().items()):
+    place = destination / (name if what == "databases" else f"programs-in-pdf-{name}")
+    place.write_bytes(content if isinstance(content, bytes) else content.encode())
+PYTHON
