@@ -586,6 +586,7 @@ static const struct limit_option LIMIT_OPTIONS[] = {
 
 struct engine_settings {
     bool cache_disabled;
+    bool unsigned_programs;
     const struct limit_option *limits_given[sizeof(LIMIT_OPTIONS) / sizeof(LIMIT_OPTIONS[0])];
     long long limit_values[sizeof(LIMIT_OPTIONS) / sizeof(LIMIT_OPTIONS[0])];
     size_t limit_count;
@@ -618,17 +619,18 @@ static bool apply_engine_settings(struct cl_engine *engine, const struct engine_
 static struct cl_engine *engine_with_official_databases(const char *database_directory, const char *trust_probe,
                                                         const struct engine_settings *engine_settings)
 {
-    struct cl_engine *engine = cl_engine_new();
-    unsigned int signatures  = 0;
-    cl_error_t result        = CL_EMEM;
+    struct cl_engine *engine  = cl_engine_new();
+    unsigned int load_options = CL_DB_STDOPT | (engine_settings->unsigned_programs ? CL_DB_BYTECODE_UNSIGNED : 0);
+    unsigned int signatures   = 0;
+    cl_error_t result         = CL_EMEM;
     if (engine != NULL && !apply_engine_settings(engine, engine_settings)) {
         cl_engine_free(engine);
         return NULL;
     }
     if (engine == NULL ||
         (result = cl_engine_set_str(engine, CL_ENGINE_CVDCERTSDIR, CLAMSCAN_DEFAULT_CERTIFICATE_DIRECTORY)) != CL_SUCCESS ||
-        (result = cl_load(database_directory, engine, &signatures, CL_DB_STDOPT)) != CL_SUCCESS ||
-        (trust_probe != NULL && (result = cl_load(trust_probe, engine, &signatures, CL_DB_STDOPT)) != CL_SUCCESS) ||
+        (result = cl_load(database_directory, engine, &signatures, load_options)) != CL_SUCCESS ||
+        (trust_probe != NULL && (result = cl_load(trust_probe, engine, &signatures, load_options)) != CL_SUCCESS) ||
         (result = cl_engine_compile(engine)) != CL_SUCCESS) {
         fprintf(stderr, "clamav-observer: cannot load %s%s%s: %s\n", database_directory,
                 trust_probe != NULL ? " and " : "", trust_probe != NULL ? trust_probe : "", cl_strerror(result));
@@ -653,7 +655,7 @@ static int usage(void)
           "                       [--max-partitions N] [--max-icons-pe N] [--pcre-match-limit N]\n"
           "                       [--pcre-recmatch-limit N] [--pcre-max-file-size N]\n"
           "                       [--wall-clock-limit SECONDS] [--trust-probe HASH_DATABASE] [--disable-cache]\n"
-          "                       [--input-type CL_TYPE]\n"
+          "                       [--input-type CL_TYPE] [--unsigned-programs]\n"
           "                       INPUT REPORT [INPUT REPORT]...\n",
           stderr);
     return EXIT_OBSERVATION_FAILED;
@@ -696,7 +698,8 @@ int main(int argument_count, char **arguments)
         first_pair         = 3;
     }
     const char *trust_probe                = NULL;
-    struct engine_settings engine_settings = {.cache_disabled = false, .limit_count = 0};
+    struct engine_settings engine_settings = {
+        .cache_disabled = false, .unsigned_programs = false, .limit_count = 0};
     struct scan_settings settings = {
         .every_match = true, .raw_only = false, .alert_exceeds_max = false, .wall_clock_seconds = 0, .input_type = NULL};
     while (first_pair < argument_count && strncmp(arguments[first_pair], "--", 2) == 0) {
@@ -710,6 +713,8 @@ int main(int argument_count, char **arguments)
             settings.alert_exceeds_max = true;
         } else if (strcmp(option, "--disable-cache") == 0) {
             engine_settings.cache_disabled = true;
+        } else if (strcmp(option, "--unsigned-programs") == 0) {
+            engine_settings.unsigned_programs = true;
         } else if (strcmp(option, "--trust-probe") == 0 && first_pair + 1 < argument_count) {
             trust_probe = arguments[++first_pair];
         } else if (strcmp(option, "--input-type") == 0 && first_pair + 1 < argument_count) {

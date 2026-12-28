@@ -64,7 +64,8 @@ signature the input was built for. --scan-options gives both scanners the same s
 one argument of space-separated words: --max-files N, --max-scan-size N, --max-file-size N
 and --max-recursion N set a limit, each at most once (0 switches the first three off and
 leaves the last at its default), --alert-exceeds-max
-reports a limit reached as a detection, and --raw-only scans raw-only: every parser and heuristic off, each
+reports a limit reached as a detection, --unsigned-programs also runs the bytecode programs a
+database directory holds as files of their own, and --raw-only scans raw-only: every parser and heuristic off, each
 object typed and then matched once against the signatures for any type. The observer takes
 them as they are, and COMMAND finds them in HARNESS_SCAN_OPTIONS.
 
