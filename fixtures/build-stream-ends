@@ -1,0 +1,77 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+
+python3 -I - "$destination" "$(cd "$(dirname "$0")" && pwd)" <<'PYTHON'
+import struct
+import sys
+import zlib
+
+destination, fixtures = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, fixtures)
+from ole2_documents import Stream, ole2_document
+from zip_archives import Member, archive
+
+GENERIC = bytes.fromhex("b41a8bd6cd21b40fba5c00cd21b415cd21c3")
+SIZES = (32_767, 32_768, 32_769, 32_770, 32_868, 33_026, 33_027, 65_537, 98_322, 98_562)
+LEVELS = (1, 6, 9)
+CHECKSUM_BYTES = 4
+GZIP_TRAILER_BYTES = 8
+ROW = b"2024-01-31,warehouse,widget,12,9.99,shipped\r\n"
+REPEATED = {"blanks": b" ", "rows": ROW, "zeros": b"\x00"}
+
+
+def write(name, content):
+    with open(f"{destination}/stream-ends-{name}", "wb") as file:
+        file.write(content)
+
+
+def repetitive(kind, length):
+    unit = REPEATED[kind]
+    return (unit * (length // len(unit) + 1))[:length]
+
+
+def packed(contents, level, window_bits):
+    compressor = zlib.compressobj(level, zlib.DEFLATED, window_bits)
+    return compressor.compress(contents) + compressor.flush()
+
+
+def member(name, contents, level):
+    return Member(name, contents, flags=0, data=packed(contents, level, -zlib.MAX_WBITS))
+
+
+def gzip_file(contents):
+    header = b"\x1f\x8b\x08\x00" + bytes(6)
+    trailer = struct.pack("<II", zlib.crc32(contents), len(contents))
+    return header + packed(contents, 6, -zlib.MAX_WBITS) + trailer
+
+
+def sized_stream(contents):
+    return struct.pack("<I", len(contents)) + packed(contents, 6, zlib.MAX_WBITS)
+
+
+for level in LEVELS:
+    members = [
+        member(f"level-{level}/{kind}-{size}.txt", repetitive(kind, size), level) for kind in REPEATED for size in SIZES
+    ]
+    write(f"members-at-level-{level}.zip", archive(*members))
+
+for kind, size in (("blanks", 32_868), ("rows", 98_562), ("zeros", 33_026)):
+    whole = gzip_file(repetitive(kind, size))
+    write(f"{kind}.gz", whole)
+    write(f"{kind}-without-its-trailer.gz", whole[:-GZIP_TRAILER_BYTES])
+
+sized = [(kind, size, sized_stream(repetitive(kind, size))) for kind in REPEATED for size in (32_868, 33_026, 98_562)]
+write("streams.doc", ole2_document(*[Stream(f"{kind}-{size}", stream) for kind, size, stream in sized]))
+write(
+    "streams-without-their-checksums.doc",
+    ole2_document(*[Stream(f"{kind}-{size}", stream[:-CHECKSUM_BYTES]) for kind, size, stream in sized]),
+)
+
+contents = GENERIC + b"".join(b"%d,%s" % (number, ROW) for number in range(2_000))
+data = packed(contents, 6, -zlib.MAX_WBITS)
+write("member-cut-inside-its-data.zip", archive(Member("cut.csv", contents, flags=0, data=data[: len(data) // 2])))
+PYTHON
